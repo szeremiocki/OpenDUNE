@@ -1329,6 +1329,10 @@ bool GUI_Widget_Viewport_TileCursorActive(void)
 
 void GUI_Widget_Viewport_ReleaseCursor(void)
 {
+	/* A modal can preserve the battlefield page instead of repainting it. */
+	if (s_tileCursorShown)
+		GUI_Widget_Viewport_PlacementDirty((int16)(s_tileCursorCol << 4),
+		    (int16)((s_tileCursorRow << 4) + 40), 16, 16);
 	s_tileCursorOwns = s_tileCursorShown = false;
 	Video_Atari_PlacementHide();
 }

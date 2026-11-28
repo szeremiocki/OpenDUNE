@@ -455,6 +455,9 @@ static void Unit_PrepareSpriteChange(Unit *u, unsigned kind) {
 }
 static Widget widgets[18], *g_widgetLinkedListHead;
 static uint16 g_selectionType, g_selectionTypeNew, g_cursorDefaultSpriteID;
+#ifdef TOS
+static bool s_factoryResumePreserved;
+#endif
 static uint16 g_cursorSpriteID, g_curWidgetIndex, g_structureActivePosition;
 static uint16 g_selectionPosition, g_structureActiveType;
 static struct { uint16 layout; } g_table_structureInfo[1];
@@ -662,6 +665,16 @@ int main(void) {
         }
     }
 #ifdef TOS
+    init(SELECTIONTYPE_MENTAT, 0, true);
+    s_factoryResumePreserved = true;
+    GUI_ChangeSelectionType(SELECTIONTYPE_STRUCTURE);
+    assert(g_selectionType == SELECTIONTYPE_STRUCTURE && gameTimer && active == SCREEN_2);
+    assert(!interfaces && !fullPasses && panels == 1);
+    assert(!g_viewport_forceRedraw && !g_viewport_fadein);
+    s_factoryResumePreserved = false;
+    init(SELECTIONTYPE_MENTAT, 0, true);
+    GUI_ChangeSelectionType(SELECTIONTYPE_STRUCTURE);
+    assert(interfaces == 1 && g_viewport_forceRedraw);
     for (unsigned targeting = 0; targeting < 2; targeting++) {
         unsigned old = targeting ? SELECTIONTYPE_TARGET : SELECTIONTYPE_UNIT;
         unsigned next = targeting ? SELECTIONTYPE_UNIT : SELECTIONTYPE_TARGET;

@@ -199,6 +199,10 @@ extern void Video_Atari_PresentPaletteRange(const uint8 *palette, int from, int 
 extern bool Video_Atari_PresentChunky(const void *src, uint16 srcStride,
                                       int16 x, int16 y, uint16 width, uint16 height);
 extern bool Video_Atari_PresentFill(int16 x, int16 y, uint16 width, uint16 height, uint8 colour);
+extern bool Video_Atari_BeginFactoryPage(void);
+extern void Video_Atari_ShowFactoryPage(void);
+extern void Video_Atari_EndFactoryPage(void);
+extern void Video_Atari_DrawFactoryOutline(uint16 y);
 /* Like Video_Atari_PresentChunky(), but a source byte of 0 leaves the
  * corresponding planar pixel untouched instead of drawing it -- i.e. 0 is
  * "transparent", not "colour 0". Used for glyph rendering, where the

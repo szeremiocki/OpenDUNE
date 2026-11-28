@@ -33,6 +33,9 @@
 #include "timer.h"
 #include "tools.h"
 #include "unit.h"
+#ifdef TOS
+#include "video/video.h"
+#endif
 
 
 Structure *g_structureActive = NULL;
@@ -1568,8 +1571,15 @@ bool Structure_BuildObject(Structure *s, uint16 objectType)
 
 		if (objectType == 0xFFFF) {
 			FactoryResult res;
+			bool keepTiles = false;
 
-			Sprites_UnloadTiles();
+#ifdef TOS
+			/* Factory uses SCREEN_0, SCREEN_1 and its own WSA workspace,
+			 * leaving the live UNIT.EMC in SCREEN_2 intact. */
+			keepTiles = Video_Atari_CursorDirect();
+			if (keepTiles) GUI_Widget_Viewport_ReleaseCursor();
+#endif
+			if (!keepTiles) Sprites_UnloadTiles();
 
 			memmove(g_palette1, g_paletteActive, 256 * 3);
 
@@ -1581,11 +1591,9 @@ bool Structure_BuildObject(Structure *s, uint16 objectType)
 
 			Timer_SetTimer(TIMER_GAME, true);
 
-			Sprites_LoadTiles();
+			if (!keepTiles) Sprites_LoadTiles();
 
-			GFX_SetPalette(g_palette1);
-
-			GUI_ChangeSelectionType(SELECTIONTYPE_STRUCTURE);
+			GUI_FactoryWindow_RestoreSelection();
 
 			if (res == FACTORY_RESUME) return false;
 

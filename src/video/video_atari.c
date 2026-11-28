@@ -58,10 +58,12 @@ static uint8 * s_framebuffer = NULL;
 
 /* offset to center the 320x200 image in 320x240 display */
 static uint32 s_center_image_offset = 0;
-/* Logical screen base, fixed after Setscreen(); shaking only reprograms the
- * hardware base (Video_ST_SetBase) and never changes Logbase(). */
+/* Active planar drawing target. Factory can draw to its own page without
+ * changing Logbase(); screen shake changes only the hardware base. */
 uint8 *g_videoPlanarBase = NULL;	/* read by atari_viewport_tile.s */
 #define s_planarBase g_videoPlanarBase
+static void *s_factoryPageAllocation;
+static uint8 *s_factoryPage, *s_factoryGameplayPage;
 /* ST/STE: composite the mouse cursor directly into the planar screen */
 bool g_videoAtariCursorDirect = false;
 bool g_videoAtariMono = false;
@@ -1657,6 +1659,12 @@ void Video_Uninit(void)
 		(void)EsetShift(s_savedMode);
 	} else if (s_machine_type == MCH_ST || s_machine_type == MCH_STE || s_machine_type == MCH_MEGA_STE) {
 		int i;
+		if (s_factoryGameplayPage != NULL) Video_Atari_EndFactoryPage();
+		if (s_factoryPageAllocation != NULL) {
+			Mfree(s_factoryPageAllocation);
+			s_factoryPageAllocation = NULL;
+			s_factoryPage = NULL;
+		}
 		for (i=0; !Video_Atari_Mono() && i<16; i++) {
 			int oldColor = Setcolor(i, s_paletteBackup[i]);
 			VARIABLE_NOT_USED(oldColor);
@@ -3343,6 +3351,73 @@ static uint8 *Video_Atari_PlanarBase(void)
 {
 	if (s_planarBase != NULL) return s_planarBase;
 	return (uint8 *)Logbase() + s_center_image_offset;
+}
+
+static void Video_Atari_SelectFactoryTarget(uint8 *page)
+{
+	Video_Atari_DisplayListFlush();
+	if (g_videoScrollPending) Video_Atari_FinishScroll();
+	Video_Atari_PlacementHide();
+	Video_Atari_CursorEraseFull();
+	s_planarBase = page;
+	s_blitterTileSetup = false;
+	s_blitterHalftonePattern = NULL;
+	Atari_SupervisorExec(Video_Atari_InitBlitterDestination);
+}
+
+static void Video_Atari_FlipFactoryPage(uint8 *page)
+{
+	/* Program just after a frame boundary, then wait for the Shifter to
+	 * latch the complete address before returning. */
+	Vsync();
+	s_stScreenBase = (uint32)(size_t)page;
+	Atari_SupervisorExec(Video_ST_SetBase);
+	Vsync();
+}
+
+bool Video_Atari_BeginFactoryPage(void)
+{
+	enum { PAGE_BYTES = SCREEN_HEIGHT * ST_PLANAR_LINE_BYTES, ALIGNMENT = 256 };
+	long address;
+
+	if (!Video_Atari_CursorDirect() || s_factoryGameplayPage != NULL) return false;
+	if (s_factoryPage == NULL) {
+		address = Mxalloc(PAGE_BYTES + ALIGNMENT - 1L, MX_STRAM);
+		if (address == -32) address = Malloc(PAGE_BYTES + ALIGNMENT - 1L); /* old TOS */
+		if (address <= 0) {
+			Warning("Factory: cannot allocate a private ST-RAM screen\n");
+			return false;
+		}
+		s_factoryPageAllocation = (void *)address;
+		s_factoryPage = (uint8 *)(((uint32)address + ALIGNMENT - 1) & ~(ALIGNMENT - 1UL));
+	}
+
+	Video_Tick();
+	s_factoryGameplayPage = s_planarBase;
+	Video_Atari_SelectFactoryTarget(s_factoryPage);
+	memset(s_factoryPage, Video_Atari_Mono() && !s_monoWhiteIsOne ? 0xff : 0, PAGE_BYTES);
+	return true;
+}
+
+void Video_Atari_ShowFactoryPage(void)
+{
+	Video_Atari_DisplayListFlush();
+	if (g_videoScrollPending) Video_Atari_FinishScroll();
+	Video_Atari_CursorSync(s_factoryPage);
+	Video_Atari_FlipFactoryPage(s_factoryPage);
+}
+
+void Video_Atari_EndFactoryPage(void)
+{
+	Video_Atari_SelectFactoryTarget(s_factoryGameplayPage);
+	GFX_Screen_SetClean(SCREEN_0);
+#ifdef GFX_STORE_DIRTY_AREA_BLOCKS
+	GFX_Screen_SetCleanViewport();
+#endif
+	s_screen_needrepaint = false;
+	Video_Atari_CursorSync(s_factoryGameplayPage);
+	Video_Atari_FlipFactoryPage(s_factoryGameplayPage);
+	s_factoryGameplayPage = NULL;
 }
 
 /* Direct access to the live planar screen for callers that draw it in place. A drawn cursor
@@ -5753,6 +5828,15 @@ bool Video_Atari_PresentFill(int16 x, int16 y, uint16 width, uint16 height, uint
 		GFX_Screen_ClearDirtyRect(left, (uint16)y, right, (uint16)(y + height));
 	}
 	return true;
+}
+
+void Video_Atari_DrawFactoryOutline(uint16 y)
+{
+	/* Native pen 4 is white in both ST backends. */
+	Video_Atari_PlanarFill(71, y - 1, 34, 1, 4);
+	Video_Atari_PlanarFill(71, y + 24, 34, 1, 4);
+	Video_Atari_PlanarFill(71, y, 1, 24, 4);
+	Video_Atari_PlanarFill(104, y, 1, 24, 4);
 }
 
 /**
