@@ -437,6 +437,8 @@ static void GUI_Mentat_ShowHelpList(bool proceed)
  */
 bool GUI_Widget_Mentat_Click(Widget *w)
 {
+	bool keepTiles = false;
+
 	VARIABLE_NOT_USED(w);
 
 	g_cursorSpriteID = 0;
@@ -449,7 +451,11 @@ bool GUI_Widget_Mentat_Click(Widget *w)
 
 	Music_Play(g_table_houseInfo[g_playerHouseID].musicBriefing);
 
-	Sprites_UnloadTiles();
+#ifdef TOS
+	keepTiles = Video_Atari_CursorDirect();
+	if (keepTiles) GUI_Widget_Viewport_ReleaseCursor();
+#endif
+	if (!keepTiles) Sprites_UnloadTiles();
 
 	Timer_SetTimer(TIMER_GAME, false);
 
@@ -459,7 +465,7 @@ bool GUI_Widget_Mentat_Click(Widget *w)
 
 	Driver_Sound_Play(1, 0xFF);
 
-	Sprites_LoadTiles();
+	if (!keepTiles) Sprites_LoadTiles();
 
 	g_textDisplayNeedsUpdate = true;
 

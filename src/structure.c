@@ -1574,8 +1574,7 @@ bool Structure_BuildObject(Structure *s, uint16 objectType)
 			bool keepTiles = false;
 
 #ifdef TOS
-			/* Factory uses SCREEN_0, SCREEN_1 and its own WSA workspace,
-			 * leaving the live UNIT.EMC in SCREEN_2 intact. */
+			/* Factory does not need to discard the resident terrain. */
 			keepTiles = Video_Atari_CursorDirect();
 			if (keepTiles) GUI_Widget_Viewport_ReleaseCursor();
 #endif

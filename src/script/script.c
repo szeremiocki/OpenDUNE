@@ -700,6 +700,7 @@ uint16 Script_LoadFromFile(const char *filename, ScriptInfo *scriptInfo, const S
 			data += (length + 1) & ~1;	/* keep word aligned (68000) */
 		} else {
 			scriptInfo->text = calloc(1, length);
+			if (scriptInfo->text == NULL) goto fail;
 		}
 
 		ChunkFile_Read(index, HTOBE32(CC_TEXT), scriptInfo->text, length);
@@ -708,17 +709,14 @@ uint16 Script_LoadFromFile(const char *filename, ScriptInfo *scriptInfo, const S
 	length = ChunkFile_Seek(index, HTOBE32(CC_ORDR));
 	total += length;
 
-	if (length == 0) {
-		Script_ClearInfo(scriptInfo);
-		ChunkFile_Close(index);
-		return 0;
-	}
+	if (length == 0) goto fail;
 
 	if (data != NULL) {
 		scriptInfo->offsets = (uint16 *)data;
 		data += (length + 1) & ~1;	/* keep word aligned (68000) */
 	} else {
 		scriptInfo->offsets = calloc(1, length);
+		if (scriptInfo->offsets == NULL) goto fail;
 	}
 
 	scriptInfo->offsetsCount = (length >> 1) & 0xFFFF;
@@ -731,17 +729,14 @@ uint16 Script_LoadFromFile(const char *filename, ScriptInfo *scriptInfo, const S
 	length = ChunkFile_Seek(index, HTOBE32(CC_DATA));
 	total += length;
 
-	if (length == 0) {
-		Script_ClearInfo(scriptInfo);
-		ChunkFile_Close(index);
-		return 0;
-	}
+	if (length == 0) goto fail;
 
 	if (data != NULL) {
 		scriptInfo->start = (uint16 *)data;
 		data += (length + 1) & ~1;	/* keep word aligned (68000) */
 	} else {
 		scriptInfo->start = calloc(1, length);
+		if (scriptInfo->start == NULL) goto fail;
 	}
 
 	scriptInfo->startCount = (length >> 1) & 0xFFFF;
@@ -755,4 +750,9 @@ uint16 Script_LoadFromFile(const char *filename, ScriptInfo *scriptInfo, const S
 	}
 #endif
 	return total & 0xFFFF;
+
+fail:
+	Script_ClearInfo(scriptInfo);
+	ChunkFile_Close(index);
+	return 0;
 }

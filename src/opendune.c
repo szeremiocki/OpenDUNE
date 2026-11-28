@@ -262,6 +262,7 @@ void GameLoop_Uninit(void)
 
 	Script_ClearInfo(g_scriptStructure);
 	Script_ClearInfo(g_scriptTeam);
+	Script_ClearInfo(g_scriptUnit);
 
 	free(g_palette1); g_palette1 = NULL;
 	free(g_palette2); g_palette2 = NULL;
@@ -983,6 +984,14 @@ static void GameLoop_Main(void)
 
 	Script_LoadFromFile("TEAM.EMC", g_scriptTeam, g_scriptFunctionsTeam, NULL);
 	Script_LoadFromFile("BUILD.EMC", g_scriptStructure, g_scriptFunctionsStructure, NULL);
+#ifdef TOS
+	if (Video_Atari_CursorDirect() &&
+	    Script_LoadFromFile("UNIT.EMC", g_scriptUnit, g_scriptFunctionsUnit, NULL) == 0) {
+		Error("Cannot load UNIT.EMC\n");
+		PrepareEnd();
+		exit(EXIT_FAILURE);
+	}
+#endif
 
 	GUI_Palette_CreateRemap(HOUSE_MERCENARY);
 

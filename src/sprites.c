@@ -331,6 +331,7 @@ void Sprites_LoadTiles(void)
 	GFX_ClassifyPlanarBuildingTiles(iconMapWords);
 	GFX_InitPlanarRockArtwork(iconMapWords);
 	GFX_InitPlanarSandArtwork(iconMapWords);
+	if (Video_Atari_CursorDirect()) return;
 #endif
 	Script_LoadFromFile("UNIT.EMC", g_scriptUnit, g_scriptFunctionsUnit, GFX_Screen_Get_ByIndex(SCREEN_2));
 }
@@ -613,7 +614,6 @@ void Sprites_Init(void)
 void Sprites_Uninit(void)
 {
 	uint16 i;
-	Script_ClearInfo(g_scriptUnit);
 #ifdef TOS
 	GUI_FreeViewportSpriteCache();
 	GUI_FreeMinimapIconCache();

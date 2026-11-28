@@ -54,7 +54,7 @@ uint32 endian_bswap32(uint32 value) {
            ((value >> 8) & 0xff00) | (value >> 24);
 }
 static bool nativeST = true, exists = true, failDecode;
-static unsigned warnings, opened, closed;
+static unsigned warnings, opened, closed, failOwnedAllocation;
 static const uint8 text[] = {1, 2, 3};
 static uint16 offsets[2], data[4];
 static uint32 orderLength = sizeof(offsets), dataLength = sizeof(data);
@@ -93,6 +93,8 @@ static void Warning(const char *format, const char *filename) {
 }
 static void *test_calloc(size_t count, size_t size) {
     if (failDecode && count == 5 && size == 16)
+        return NULL;
+    if (count == 1 && failOwnedAllocation && --failOwnedAllocation == 0)
         return NULL;
     return calloc(count, size);
 }
@@ -357,6 +359,13 @@ int main(void) {
         assert(info.nativeCode == NULL && info.start == NULL);
     }
     Script_ClearInfo(NULL);
+    for (unsigned allocation = 1; allocation <= 3; allocation++) {
+        assert(Script_LoadFromFile("TEST.EMC", &info, callbacks, NULL) == 15);
+        failOwnedAllocation = allocation;
+        assert(Script_LoadFromFile("TEST.EMC", &info, callbacks, NULL) == 0);
+        assert(info.nativeCode == NULL && info.start == NULL);
+        assert(info.text == NULL && info.offsets == NULL);
+    }
     assert(Script_LoadFromFile(NULL, &info, callbacks, NULL) == 0);
     assert(Script_LoadFromFile("TEST.EMC", NULL, callbacks, NULL) == 0);
     assert(opened == closed);

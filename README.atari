@@ -154,12 +154,14 @@ Fusion does not cross C callbacks or alter scheduling and delays.
 Compilation is enabled only on ST/STE in 68000/68010 builds. The emitted
 instructions are 68000-compatible; these CPUs have no instruction cache to
 flush after generation. 68020+ builds, TT/Falcon and non-Atari targets retain
-raw decoding. Allocation failure warns and retains raw decoding. Reload and
-cleanup free the independent native image even when UNIT.EMC occupies borrowed
-SCREEN_2 storage; final unit-script cleanup is at sprite shutdown, not
-game-loop teardown. Executed out-of-range/misaligned PCs or truncated two-word
-entries report an error and unload that engine. Unreachable truncated trailing
-words do not prevent compilation.
+raw decoding. Native allocation failure warns and retains raw decoding.
+On ST/STE, UNIT.EMC now owns its bytecode and entry table on the heap, like
+BUILD.EMC and TEAM.EMC. It is loaded at startup and freed at game-loop
+teardown, so terrain reloads and SCREEN_2 scratch use do not reload or
+invalidate unit scripts. The native images remain separate allocations.
+Executed out-of-range/misaligned PCs or truncated two-word entries report
+an error and unload that engine. Unreachable truncated trailing words do
+not prevent compilation.
 
 tools/test_script_native.py runs the real compiler, emitted entries and
 assembly runner on a simulated 68000 against the C interpreter, in release

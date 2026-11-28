@@ -732,6 +732,7 @@ bool GUI_Widget_Options_Click(Widget *w)
 	WindowDesc *desc = &g_optionsWindowDesc;
 	uint16 cursor = g_cursorSpriteID;
 	bool loop;
+	bool keepTiles = false;
 
 #ifdef TOS
 	Video_Atari_PlacementHide();
@@ -740,7 +741,11 @@ bool GUI_Widget_Options_Click(Widget *w)
 
 	Sprites_SetMouseSprite(0, 0, g_sprites[0]);
 
-	Sprites_UnloadTiles();
+#ifdef TOS
+	keepTiles = Video_Atari_CursorDirect();
+	if (keepTiles) GUI_Widget_Viewport_ReleaseCursor();
+#endif
+	if (!keepTiles) Sprites_UnloadTiles();
 
 	memmove(g_palette_998A, g_paletteActive, 256 * 3);
 
@@ -824,7 +829,7 @@ bool GUI_Widget_Options_Click(Widget *w)
 
 	g_textDisplayNeedsUpdate = true;
 
-	Sprites_LoadTiles();
+	if (!keepTiles) Sprites_LoadTiles();
 	GUI_DrawInterfaceAndRadar(SCREEN_0);
 
 	UnshadeScreen();
