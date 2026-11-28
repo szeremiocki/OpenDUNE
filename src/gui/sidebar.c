@@ -44,7 +44,6 @@ static SidebarSprite *s_sprites[SIDEBAR_SPRITES];
 static uint16 *s_dst;
 static uint16 s_stride;
 static bool s_active, s_valid, s_complete;
-static uint16 s_generation;
 static int16 s_clipLeft, s_clipTop, s_clipRight, s_clipBottom;
 
 struct SidebarCaptions g_sidebarCaptions;
@@ -56,20 +55,18 @@ static struct {
 	uint16 index, type, house, objectType, mode;
 	bool down, valid;
 } s_production;
-static uint16 *s_assetBank;
+static uint16 s_assetBank[48 * 1024UL / sizeof(uint16)];
+typedef struct SidebarBankBlock {
+	struct SidebarBankBlock *next;
+	size_t freeBytes;
+	uint16 data[];
+} SidebarBankBlock;
+static SidebarBankBlock *s_assetOverflow;
 static const uint16 *s_statsBackgroundCode, *s_repairBackgroundCode, *s_titleBackgroundCode;
-static size_t s_assetBytes, s_assetUsed;
+static size_t s_assetUsed;
 static SidebarAsset *s_caption;
 static const Widget *s_captionWidget;
 static bool s_batch, s_capturing, s_preparing;
-typedef struct SidebarPrepared {
-	struct SidebarPrepared *next;
-	SidebarAsset *asset;
-	size_t pixelBytes, codeBytes;
-	bool masked;
-	uint16 data[];
-} SidebarPrepared;
-static SidebarPrepared *s_prepared, **s_preparedTail;
 static uint8 *s_chrome, *s_buttonTemplate;
 static struct {
 	int16 top, bottom, x, y;
@@ -132,6 +129,45 @@ static void GUI_Sidebar_RestoreButton(const Widget *w, int16 top, int16 bottom)
 	}
 }
 
+static uint16 *GUI_Sidebar_ReserveAssetBytes(size_t bytes)
+{
+	uint16 *start;
+
+	assert((bytes & 1) == 0);
+	if (s_assetOverflow == NULL && bytes <= sizeof(s_assetBank) - s_assetUsed) {
+		start = s_assetBank + s_assetUsed / sizeof(uint16);
+	} else {
+		SidebarBankBlock *block = s_assetOverflow;
+		if (block == NULL || block->freeBytes < bytes) {
+			/* Never move existing pixels: the BLITTER commands embed their addresses. */
+			size_t capacity = max(bytes, 8192);
+			block = malloc(sizeof(*block) + capacity);
+			if (block == NULL) {
+				Error("Out of memory extending sidebar asset bank\n");
+				exit(1);
+			}
+			block->next = s_assetOverflow;
+			block->freeBytes = capacity;
+			s_assetOverflow = block;
+		}
+		block->freeBytes -= bytes;
+		start = block->data + block->freeBytes / sizeof(uint16);
+	}
+	s_assetUsed += bytes;
+	return start;
+}
+
+static const uint16 *GUI_Sidebar_StoreAssetBlit(const uint16 *pixels, const uint16 *masks,
+                                               uint16 width, uint16 height)
+{
+	VideoAtariSidebarBlit code;
+	size_t bytes = Video_Atari_CompileSidebarBlit(&code, pixels, masks, width, width, height, 0);
+	uint16 *compiled = GUI_Sidebar_ReserveAssetBytes(bytes);
+
+	memcpy(compiled, code.words, bytes);
+	return compiled;
+}
+
 /* Geometry owns opacity: palette index zero may be an opaque black pixel. */
 static void GUI_Sidebar_AssetLoad(SidebarAsset *entry, int16 x, int16 y,
                                 int16 left, int16 top, uint16 width, uint16 height,
@@ -139,32 +175,17 @@ static void GUI_Sidebar_AssetLoad(SidebarAsset *entry, int16 x, int16 y,
 {
 	uint16 count = width / 16 * height;
 	size_t pixelsBytes = count * (masks == NULL ? 4 : 8) * sizeof(uint16);
-	SidebarPrepared *prepared = malloc(sizeof(*prepared) + pixelsBytes);
-
-	if (prepared == NULL) {
-		Error("Out of memory preparing sidebar asset\n");
-		exit(1);
-	}
+	uint16 *pixels = GUI_Sidebar_ReserveAssetBytes(pixelsBytes);
+	uint16 *expanded = masks != NULL ? pixels + count * 4 : NULL;
 	assert(left >= SIDEBAR_X && left + width <= SCREEN_WIDTH && (left & 15) == 0);
 	assert(top >= SIDEBAR_Y && top + height <= SIDEBAR_Y + SIDEBAR_HEIGHT);
 	entry->width = width; entry->height = height;
 	entry->dx = left - x; entry->dy = top - y;
-	prepared->asset = entry;
-	prepared->pixelBytes = pixelsBytes;
-	prepared->masked = masks != NULL;
-	prepared->next = NULL;
 	Video_Atari_EncodePlanarStrided((uint8 *)GFX_Screen_Get_ByIndex(SCREEN_1) +
-	    top * SCREEN_WIDTH + left, SCREEN_WIDTH, prepared->data, width, height);
+	    top * SCREEN_WIDTH + left, SCREEN_WIDTH, pixels, width, height);
 	if (masks != NULL)
-		Video_Atari_ExpandSpriteMasks(prepared->data, prepared->data + count * 4, masks, width, height);
-	{
-		VideoAtariSidebarBlit code;
-		prepared->codeBytes = Video_Atari_CompileSidebarBlit(&code, prepared->data,
-			masks != NULL ? prepared->data + count * 4 : NULL, width, width, height, 0);
-	}
-	*s_preparedTail = prepared;
-	s_preparedTail = &prepared->next;
-	s_assetBytes += pixelsBytes + prepared->codeBytes;
+		Video_Atari_ExpandSpriteMasks(pixels, expanded, masks, width, height);
+	entry->code = GUI_Sidebar_StoreAssetBlit(pixels, expanded, width, height);
 	entry->ready = true;
 }
 
@@ -187,7 +208,7 @@ bool GUI_Sidebar_FlatButtons(const Widget *w)
 }
 bool GUI_Sidebar_Valid(void)
 {
-	return s_valid && s_generation == Video_Atari_GetPaletteGeneration();
+	return s_valid;
 }
 void GUI_Sidebar_Invalidate(void) { s_valid = false; s_production.valid = false; }
 
@@ -199,12 +220,15 @@ void GUI_Sidebar_Free(void)
 	Video_Atari_DisplayListFlush();
 	memset(&s_sidebar, 0, sizeof(s_sidebar));
 	memset(&g_sidebarCaptions, 0, sizeof(g_sidebarCaptions));
-	free(s_assetBank);
-	s_assetBank = NULL;
+	while (s_assetOverflow != NULL) {
+		SidebarBankBlock *block = s_assetOverflow;
+		s_assetOverflow = block->next;
+		free(block);
+	}
 	s_statsBackgroundCode = NULL;
 	s_repairBackgroundCode = NULL;
 	s_titleBackgroundCode = NULL;
-	s_assetBytes = s_assetUsed = 0;
+	s_assetUsed = 0;
 	s_caption = NULL;
 	s_captionWidget = NULL;
 	for (i = 0; i < SIDEBAR_SPRITES; i++) {
@@ -220,15 +244,9 @@ void GUI_Sidebar_Free(void)
 
 void GUI_Sidebar_Begin(bool force)
 {
-	uint16 generation = Video_Atari_GetPaletteGeneration();
-
 	VARIABLE_NOT_USED(force);
 	assert(Video_Atari_CursorDirect() && !s_active);
-	if (generation != s_generation) {
-		GUI_Sidebar_Free();
-		s_generation = generation;
-	}
-	if (s_assetBank == NULL && Video_Atari_ViewportBlitter())
+	if (s_assetUsed == 0 && Video_Atari_ViewportBlitter())
 		GUI_Sidebar_Preload();
 	s_dst = Video_Atari_LiveBegin(SIDEBAR_X, SIDEBAR_Y, SIDEBAR_WIDTH, SIDEBAR_HEIGHT);
 	s_stride = VIDEO_ATARI_LIVE_STRIDE;
@@ -975,12 +993,13 @@ void GUI_Sidebar_Preload(void)
 	GUITextState text, chunky;
 	Screen screen;
 	uint8 *saved;
-	const uint16 *backgroundPixels = NULL;
-	const Widget *repair = GUI_Widget_Get_ByIndex(g_widgetLinkedListHead, 4);
-	size_t backgroundCodeBytes;
+	const Widget *repair;
 
 	if (!Video_Atari_CursorDirect() || !Video_Atari_ViewportBlitter() ||
 	    GUI_Widget_Get_ByIndex(g_widgetLinkedListHead, 8) == NULL) return;
+	if (s_assetUsed != 0) return;
+
+	repair = GUI_Widget_Get_ByIndex(g_widgetLinkedListHead, 4);
 	GUI_TextState_Get(&text);
 	chunky = text;
 	chunky.planarTarget = NULL;
@@ -997,74 +1016,22 @@ void GUI_Sidebar_Preload(void)
 	s_buttonTemplate = s_chrome + SIDEBAR_WIDTH * SIDEBAR_HEIGHT;
 	s_template.ready = false;
 	screen = GFX_Screen_SetActive(SCREEN_1);
-	s_generation = Video_Atari_GetPaletteGeneration();
-	s_prepared = NULL;
-	s_preparedTail = &s_prepared;
 	/* Setup selects asset interception only; it never opens a live screen/list batch. */
 	s_active = s_batch = s_preparing = true;
 	GUI_DrawText_Wrapper(NULL, 0, 0, 15, 0, 0x11);
 	GUI_Sidebar_PrepareAssets();
 	s_active = s_batch = s_preparing = false;
-	{
-		VideoAtariSidebarBlit code;
-		backgroundCodeBytes = Video_Atari_CompileSidebarBlit(&code,
-		    s_prepared->data, NULL, SIDEBAR_WIDTH, SIDEBAR_WIDTH, 1, 0);
-	}
-	s_assetBytes += backgroundCodeBytes * (repair != NULL ? 3 : 2);
-	s_assetBank = malloc(s_assetBytes);
-	if (s_assetBank == NULL) {
-		Error("Out of memory for sidebar assets (%lu bytes)\n", (unsigned long)s_assetBytes);
-		exit(1);
-	}
-	while (s_prepared != NULL) {
-		SidebarPrepared *prepared = s_prepared;
-		SidebarAsset *asset = prepared->asset;
-		VideoAtariSidebarBlit code;
-		uint16 *pixels = s_assetBank + s_assetUsed / sizeof(uint16);
-		uint16 *compiled = pixels + prepared->pixelBytes / sizeof(uint16);
-		size_t bytes;
-		memcpy(pixels, prepared->data, prepared->pixelBytes);
-		bytes = Video_Atari_CompileSidebarBlit(&code, pixels,
-		    prepared->masked ? pixels + asset->width / 16 * asset->height * 4 : NULL,
-		    asset->width, asset->width, asset->height, 0);
-		if (bytes != prepared->codeBytes) {
-			Error("Sidebar command geometry changed (%lu/%lu bytes)\n",
-			    (unsigned long)bytes, (unsigned long)prepared->codeBytes);
-			exit(1);
-		}
-		memcpy(compiled, code.words, bytes);
-		asset->code = compiled;
-		if (asset == &s_sidebar.background) backgroundPixels = pixels;
-		s_assetUsed += prepared->pixelBytes + bytes;
-		s_prepared = prepared->next;
-		free(prepared);
-	}
 	for (uint16 band = 0; band < (repair != NULL ? 3 : 2); band++) {
-		VideoAtariSidebarBlit code;
-		uint16 *compiled = s_assetBank + s_assetUsed / sizeof(uint16);
 		uint16 top = band == 0 ? SIDEBAR_STATS_Y : band == 1 ? SIDEBAR_Y : repair->offsetY - 1;
 		uint16 height = band == 0 ? SIDEBAR_STATS_HEIGHT : band == 1 ? 51 - SIDEBAR_Y : repair->height + 2;
-		size_t bytes;
 
-		assert(backgroundPixels != NULL);
-		/* Borrow the background's pixels; only the clipped copy command is new. */
-		bytes = Video_Atari_CompileSidebarBlit(&code,
-		    backgroundPixels + (top - SIDEBAR_Y) * SIDEBAR_GROUPS * 4,
-		    NULL, SIDEBAR_WIDTH, SIDEBAR_WIDTH, height, 0);
-		if (bytes != backgroundCodeBytes) {
-			Error("Sidebar background command size changed (%lu bytes)\n", (unsigned long)bytes);
-			exit(1);
-		}
-		memcpy(compiled, code.words, bytes);
+		/* The full background is the first fragment; borrow its pixels. */
+		assert(s_sidebar.background.ready);
+		const uint16 *compiled = GUI_Sidebar_StoreAssetBlit(s_assetBank + (top - SIDEBAR_Y) * SIDEBAR_GROUPS * 4,
+		    NULL, SIDEBAR_WIDTH, height);
 		if (band == 0) s_statsBackgroundCode = compiled;
 		else if (band == 1) s_titleBackgroundCode = compiled;
 		else s_repairBackgroundCode = compiled;
-		s_assetUsed += bytes;
-	}
-	if (s_assetUsed != s_assetBytes) {
-		Error("Sidebar asset bank size changed during preparation (%lu/%lu bytes)\n",
-		    (unsigned long)s_assetUsed, (unsigned long)s_assetBytes);
-		exit(1);
 	}
 	memcpy(GFX_Screen_Get_ByIndex(SCREEN_1), saved, SCREEN_WIDTH * SCREEN_HEIGHT);
 	free(saved);

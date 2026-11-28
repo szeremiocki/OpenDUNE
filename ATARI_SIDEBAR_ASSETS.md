@@ -267,15 +267,15 @@ repainting the same decoration for every caption. Each asset is captured once
 and converted once through `Video_Atari_EncodePlanarStrided()`. Geometry supplies
 opaque coverage; masked members use explicit frame/sprite/glyph coverage.
 
-Prepared pixel blocks are temporarily staged while the exact packed bank size
-is accumulated. They are then copied into the bank and each final BLITTER
-command is compiled once. There is no second rendering/conversion pass.
+Pixels and masks are encoded directly into a static 48 KiB bank, then each
+BLITTER command is compiled once using those stable source addresses.
+Oversize layouts use extra heap blocks without moving existing fragments.
 Preparation restores `SCREEN_1`, the active screen and GUI text/routing state.
 
 Preload runs after publishing interface chrome, before the native sidebar and
-viewport are drawn. The current interface-rebuild path still calls preload
-unconditionally. Ordinary health/button/percentage updates reuse the bank.
-Palette-generation changes or resource/interface rebuilding can replace it.
+viewport are drawn. Interface restoration invalidates the displayed panel
+but reuses the asset bank. Sprite resource teardown discards the bank; a
+palette change affecting the sidebar would require an explicit `GUI_Sidebar_Free()`.
 
 ## Why command playback measures about 0.224 ms
 

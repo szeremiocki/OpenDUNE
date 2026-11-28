@@ -300,6 +300,7 @@ void GUI_Mouse_Hide_InRegion(uint16 l, uint16 t, uint16 r, uint16 b) {
 void GUI_Mouse_Show_InRegion(void) { shows++; }
 void GUI_Mouse_Hide_InWidget(uint16 index) { assert(index == 6); hides++; }
 void GUI_Mouse_Show_InWidget(void) { shows++; }
+void GUI_Widget_InvalidateIdleBattle(void) {}
 uint16 Widget_SetCurrentWidget(uint16 index) {
     uint16 old = g_curWidgetIndex;
     g_curWidgetIndex = index;
@@ -905,11 +906,9 @@ int main(int argc, char **argv) {
     assert(g_curWidgetFGColourBlink==setupBlink && g_curWidgetFGColourNormal==setupNormal);
     assert(batchBegins==setupBegins && liveEnds==setupEnds);
     if(g_videoViewportBlitter) {
-        /* Each asset is sized before relocation, then compiled at its final address.
-         * One additional query sizes the three borrowed background commands. */
-        assert(encodes-setupEncodes==86 && preparedBlits-setupCompiles==86*2+3+1);
+        assert(encodes-setupEncodes==86 && preparedBlits-setupCompiles==86+3);
         assert(sidebarCaptures-setupCaptures==86);
-        assert(!s_prepared && !s_chrome && !s_buttonTemplate);
+        assert(!s_chrome && !s_buttonTemplate);
     }
     assert(!memcmp(reference,display,sizeof(display)) && !GUI_Sidebar_Valid());
     /* RESOURCE FOOTPRINT */
@@ -920,7 +919,7 @@ int main(int argc, char **argv) {
         assert(g_sidebarCaptions.action[ACTION_MOVE][0].ready);
         assert(g_sidebarCaptions.action[ACTION_MOVE][1].ready);
         assert(g_sidebarCaptions.action[ACTION_MOVE][2].ready);
-        assert(s_assetBank && s_assetUsed==s_assetBytes);
+        assert(s_assetUsed && !s_assetOverflow);
         TestBlit caption;
         memcpy(&caption,g_sidebarCaptions.action[ACTION_MOVE][0].code,sizeof(caption));
         assert(caption.width==64 && caption.height==12 && caption.stride==64 && caption.phase==0 && !caption.masks);
@@ -1210,12 +1209,21 @@ int main(int argc, char **argv) {
     g_fontNew6p=&font6;
     GUI_Sidebar_Free();
     GUI_DrawText_Wrapper(NULL,0,0,15,0,0x11);
-    generation++; mapping[29]^=1; check_panel();
+    mapping[29]^=1; check_panel();
     g_selectionType=SELECTIONTYPE_UNIT; check_panel();
-    /* Even an unchanged key must republish after interface or mapping replacement. */
-    GUI_Sidebar_Invalidate(); p=liveEnds;
-    GUI_Widget_ActionPanel_Draw(false); assert(liveEnds>p);
-    generation++; mapping[29]^=1; p=liveEnds;
+    /* Returning from a modal redraws the panel without preparing its assets again. */
+    GUI_Sidebar_Invalidate();
+    p=liveEnds;
+    unsigned returnEncodes=encodes, returnCompiles=preparedBlits, returnCaptures=sidebarCaptures;
+    generation++; /* A palette generation alone does not discard the bank. */
+    GUI_Sidebar_Preload();
+    assert(!GUI_Sidebar_Valid());
+    assert(encodes==returnEncodes && preparedBlits==returnCompiles && sidebarCaptures==returnCaptures);
+    GUI_Widget_ActionPanel_Draw(true); assert(liveEnds>p);
+    assert(GUI_Sidebar_Valid());
+    /* A changed sidebar mapping requires explicit resource invalidation. */
+    mapping[29]^=1;
+    GUI_Sidebar_Free(); p=liveEnds;
     unsigned beforeCopies=copies;
     widgets[5].state.hover2=true;
     GUI_Widget_Draw(&widgets[5]);
@@ -1437,7 +1445,7 @@ int main(int argc, char **argv) {
             harness = harness.replace("/* REAL RESOURCES */", "\n".join(setup))
             harness = harness.replace(
                 "/* RESOURCE FOOTPRINT */",
-                'if(g_videoViewportBlitter) fprintf(stderr,"Real-font/artwork fixture: asset bank %zu bytes\\n",s_assetBytes);',
+                'if(g_videoViewportBlitter) fprintf(stderr,"Real-font/artwork fixture: asset bank uses %zu bytes\\n",s_assetUsed);',
             )
         with tempfile.TemporaryDirectory(prefix="sidebar-planar-", dir=ROOT / "objs") as directory:
             source = Path(directory) / "test.c"

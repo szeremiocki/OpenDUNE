@@ -382,7 +382,7 @@ static void c2p1x1_4_st_pens(uint16 *dst, const uint8 *src, unsigned w, unsigned
 static void c2p1x1_4_st_byte_strided(uint16 *dst, const uint8 *src, unsigned w, unsigned h,
     const uint8 *map, unsigned ss, unsigned ds)
 {
-    assert(map == s_palette4BitMap);
+    assert(map == s_palette4BitMap || map == s_palette4BitDither.pens[0][0]);
     mappedEncodes++;
     for (unsigned y = 0; y < h; y++, src += ss, dst += ds / 2) {
         memset(dst, 0, w / 2);
@@ -687,8 +687,8 @@ static void check_fused_colour(void)
             unsigned mapped = mappedEncodes, pens = penEncodes;
             for (unsigned i = 0; i < sizeof(out) / sizeof(*out); i++) out[i] = 0xa55a;
             Video_Atari_PreparePlanar(&source, NULL, out + 1);
-            assert(mappedEncodes - mapped == (policy == 0 ? 1u : 0u));
-            assert(penEncodes - pens == (policy == 0 ? 0u : 1u));
+            assert(mappedEncodes - mapped == (policy != 1 ? 1u : 0u));
+            assert(penEncodes - pens == (policy == 1 ? 1u : 0u));
             for (unsigned row = 0; row < 3; row++)
                 for (unsigned col = 0; col < width; col++) {
                     unsigned colour = sourcePixels.bytes[row * source.stride + col];

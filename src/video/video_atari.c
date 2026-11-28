@@ -3887,11 +3887,11 @@ static void Video_Atari_ComposeColourTile(const uint16 *pixels, const uint16 *ma
 static void Video_Atari_ConvertColour(const AtariDitherSource *source,
 	const AtariDitherLookup *lookup, uint16 *pixels, uint16 stride)
 {
-	(void)lookup;
+	const uint8 *palette = lookup != NULL ? lookup->pens[0][0] : s_palette4BitMap;
 	if (source->stride == SCREEN_WIDTH && stride == 80)
-		c2p1x1_4_st_byte(pixels, source->pixels, source->width, source->height, s_palette4BitMap);
+		c2p1x1_4_st_byte(pixels, source->pixels, source->width, source->height, palette);
 	else c2p1x1_4_st_byte_strided(pixels, source->pixels, source->width, source->height,
-		s_palette4BitMap, source->stride, stride * 2);
+		palette, source->stride, stride * 2);
 }
 
 static void Video_Atari_PrepareMonoCustom(const AtariDitherSource *source,
@@ -3920,8 +3920,7 @@ static void Video_Atari_PrepareColour(const AtariDitherSource *source,
 
 	if ((lookup == NULL || lookup == &s_palette4BitDither) && s_palette4BitDither.flat &&
 	    (source->width & 15) == 0 && ((size_t)source->pixels & 1) == 0 &&
-	    (source->stride & 1) == 0 &&
-	    memcmp(s_palette4BitDither.pens[0][0], s_palette4BitMap, sizeof(s_palette4BitMap)) == 0) {
+	    (source->stride & 1) == 0) {
 		Video_Atari_ConvertColour(source, &s_palette4BitDither, pixels, stride);
 		return;
 	}
