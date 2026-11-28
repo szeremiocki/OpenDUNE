@@ -15,6 +15,58 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class ViewportPhaseReversalTest(unittest.TestCase):
+    def test_planar_page_rle(self):
+        gui = (ROOT / "src/gui/gui.c").read_text()
+        video = (ROOT / "src/video/video_atari.c").read_text()
+        production = "\n".join((
+            function(gui, "GUI_ScreenChromePack"),
+            function(video, "Video_Atari_DecodePlanarRle"),
+        ))
+        harness = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+typedef uint16_t uint16;
+enum { ATARI_PLANAR_PAGE_BYTES = 32000 };
+static uint16 page[16000], decoded[16000], stream[16002];
+/* PRODUCTION */
+int main(void) {
+    uint16 bytes;
+    for (unsigned i = 0; i < 16000; i++) page[i] = i;
+    stream[16001] = 0xbeef;
+    bytes = GUI_ScreenChromePack(page, stream);
+    assert(bytes == 32002 && stream[16001] == 0xbeef);
+    assert(Video_Atari_DecodePlanarRle(decoded, stream, bytes));
+    assert(memcmp(page, decoded, sizeof(page)) == 0);
+
+    /* A repeated native background need not be all zeroes. */
+    for (unsigned i = 640; i < 15996; i += 4) {
+        page[i] = 0x0000; page[i + 1] = 0xffff;
+        page[i + 2] = 0x0000; page[i + 3] = 0x5555;
+    }
+    bytes = GUI_ScreenChromePack(page, stream);
+    assert(bytes < 1400);
+    assert(Video_Atari_DecodePlanarRle(NULL, stream, bytes));
+    assert(Video_Atari_DecodePlanarRle(decoded, stream, bytes));
+    assert(memcmp(page, decoded, sizeof(page)) == 0);
+    assert(!Video_Atari_DecodePlanarRle(NULL, stream, bytes - 2));
+    stream[0] = 0;
+    assert(!Video_Atari_DecodePlanarRle(NULL, stream, bytes));
+    stream[0] = 0xffff;
+    assert(!Video_Atari_DecodePlanarRle(NULL, stream, bytes));
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="planar-page-rle-") as directory:
+            source = Path(directory) / "test.c"
+            binary = Path(directory) / "test"
+            source.write_text(harness.replace("/* PRODUCTION */", production))
+            compiler = shlex.split(os.environ.get("CC", "cc"))
+            subprocess.run([*compiler, "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror",
+                            str(source), "-o", str(binary)], check=True)
+            subprocess.run([str(binary)], check=True)
+
     def test_interface_publication_precedes_native_full_redraw(self):
         gui = (ROOT / "src/gui/gui.c").read_text()
         harness = r"""
@@ -35,27 +87,34 @@ typedef struct { int unused; } Widget;
 typedef struct { struct { uint16 type; } o; } Structure;
 typedef struct { int unused; } Unit;
 static Screen active;
-static bool direct, g_viewport_forceRedraw, g_textDisplayNeedsUpdate;
+static bool direct, cached, g_viewport_forceRedraw, g_textDisplayNeedsUpdate;
 static uint8 front[152], back[152], sprite, *g_sprites[12], g_remap[256], g_palette1[768];
 static uint16 g_playerHouseID, g_playerCredits = 123;
 static Widget widgets[2], *g_widgetLinkedListHead = widgets;
-static unsigned draws, copies, hidden;
+static unsigned draws, copies, hidden, loads, buttons;
 static Screen GFX_Screen_SetActive(Screen screen) {
     Screen old = active; active = screen; return old;
 }
 #ifdef TOS
 static bool Video_Atari_CursorDirect(void) { return direct; }
 static void GUI_Sidebar_Invalidate(void) {}
+static bool GUI_PrepareCreditsCaption(void) { return true; }
+static void GUI_PresentCreditsCaption(void) { assert(active == SCREEN_0 && copies == 1); }
+static bool GUI_ScreenChromePresent(void) {
+    assert(hidden == 1 && active == SCREEN_0);
+    if (!cached) return false;
+    memset(front, 0, sizeof(front)); front[150] = 42; copies++;
+    return true;
+}
+static void GUI_Widget_Viewport_ShowMinimap(void) {}
+static void GUI_Sidebar_Preload(void) {}
 #endif
 static void Sprites_LoadImage(const char *name, Screen screen, uint8 *palette) {
     assert(!strcmp(name, "SCREEN.CPS") && screen == SCREEN_1 && palette == NULL);
+    loads++;
     memset(back, 0, sizeof(back)); back[150] = 42; back[151] = 43;
 }
-static void GUI_DrawSprite(Screen screen, const uint8 *asset, uint16 id, uint8 house,
-                           int x, int y, uint16 window, int flags) {
-    assert(screen == SCREEN_1 && asset == &sprite && id == 11);
-    assert(house == GUI_SPRITE_COLOUR_EMBEDDED && x == 192 && !y && !window && !flags);
-}
+static void GUI_DrawCreditsCaption(void) { assert(active == SCREEN_1); }
 static void GUI_Palette_RemapScreen(int x, int y, int width, int height,
                                     Screen screen, const uint8 *mapping) {
     assert(!x && !y && width == 320 && height == 200 && screen == SCREEN_1 && mapping == g_remap);
@@ -83,7 +142,9 @@ static Widget *GUI_Widget_Get_ByIndex(Widget *head, uint16 index) {
     assert(head == widgets && (index == 1 || index == 2)); return widgets + index - 1;
 }
 static void GUI_Widget_Draw(Widget *widget) {
-    assert((widget == widgets || widget == widgets + 1) && active == SCREEN_1);
+    assert((widget == widgets || widget == widgets + 1) && active == (cached ? SCREEN_0 : SCREEN_1));
+    if (cached) assert(copies == 1 && hidden == 1);
+    buttons++;
 }
 static Structure *Structure_Find(PoolFindStruct *find) {
     assert(find->houseID == HOUSE_INVALID); return NULL;
@@ -108,7 +169,9 @@ static void GUI_SetPaletteAnimated(uint8 *palette, int ticks) {
     assert(palette == g_palette1 && ticks == 15 && copies == 1);
 }
 static void GUI_Mouse_Show_Safe(void) {
-    assert(hidden == 1 && draws == 1);
+    assert(hidden == 1);
+    if (direct && copies == 0) { hidden--; return; }
+    assert(draws == 1);
     for (unsigned i = 0; i < 150; i++) assert(front[i] == i % 15 + 1);
     assert(front[150] == 42 && front[151] == (direct ? 44 : 43));
     hidden--;
@@ -127,10 +190,12 @@ int main(void) {
         /* Both initial entry and return from a screen that replaced the battlefield.
          * No units exist to repair missing terrain after this function returns. */
         for (unsigned entry = 0; entry < 2; entry++) {
+            cached = direct && entry != 0;
             memset(front, 99, sizeof(front));
-            draws = copies = hidden = 0; active = SCREEN_2;
+            draws = copies = hidden = loads = buttons = 0; active = SCREEN_2;
             GUI_DrawInterfaceAndRadar(SCREEN_0);
             assert(draws == 1 && copies == 1 && !hidden && active == SCREEN_2);
+            assert(loads == (unsigned)!cached && buttons == 2);
             assert(!g_viewport_forceRedraw && g_textDisplayNeedsUpdate);
         }
         if (!direct) {

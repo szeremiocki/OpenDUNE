@@ -4442,6 +4442,170 @@ static void GUI_PresentCreditsCaption(void)
 	Video_Atari_PresentPlanarText(frame->pixels, frame->pixels + (size_t)(frame->width / 4) * frame->height,
 	    frame->width, frame->height, 192, 0);
 }
+
+enum {
+	CHROME_HEIGHT = 42,
+	CHROME_VX = 240, CHROME_VY = 40, CHROME_VW = 16, CHROME_VH = SCREEN_HEIGHT - CHROME_VY,
+	CHROME_HX = 256, CHROME_HY = 125, CHROME_HW = 64, CHROME_HH = 11,
+	CHROME_HOUSES = HOUSE_ORDOS + 1
+};
+
+typedef struct ScreenChromeHeader {
+	char magic[4];
+	uint32 format, mapping;
+	uint8 colours[32];
+	struct { uint32 offset, bytes; } pages[CHROME_HOUSES];
+} ScreenChromeHeader;
+
+static bool GUI_ScreenChromePrepare(uint8 *raw)
+{
+	uint16 x, y;
+	for (y = 0; y < SCREEN_HEIGHT; y++) {
+		for (x = 0; x < SCREEN_WIDTH; x++) {
+			uint8 c = raw[y * (uint32)SCREEN_WIDTH + x];
+			bool ribbon = (y >= CHROME_VY && x >= CHROME_VX && x < CHROME_VX + CHROME_VW) ||
+			    (x >= CHROME_HX && y >= CHROME_HY && y < CHROME_HY + CHROME_HH);
+			bool label = y >= 3 && y <= 12 &&
+			    ((x >= 21 && x <= 87) || (x >= 111 && x <= 174) || (x >= 203 && x <= 253));
+			if ((y >= CHROME_HEIGHT && !ribbon && c != 0) ||
+			    (c >= 0x90 && c <= 0x96 && !ribbon && !label)) return false;
+		}
+	}
+
+	/* Keep button borders and the counter frame. Draw the localized labels
+	 * over neutral backing, not over the English lettering and its shadow. */
+	for (y = 2; y < 14; y++) {
+		uint8 *row = raw + y * SCREEN_WIDTH;
+		if (y >= 3) {
+			memset(row + 21, 0x73, 68);
+			memset(row + 110, 0x73, 66);
+		}
+		memset(row + 200, 0x73, 56);
+	}
+	return true;
+}
+
+static void GUI_ScreenChromeEncode(const uint8 *raw, uint16 *page, uint8 colours[32], uint16 house)
+{
+	uint8 band[4 * SCREEN_WIDTH];
+	uint16 y, i;
+
+	for (y = 0; y < SCREEN_HEIGHT; y += 4) {
+		const AtariDitherSource source = {band, SCREEN_WIDTH, 4, SCREEN_WIDTH, 0, y, 1, 1};
+		for (i = 0; i < sizeof(band); i++) {
+			uint8 c = raw[y * (uint32)SCREEN_WIDTH + i];
+			if (c >= 0x90 && c <= 0x96) c += house * 16;
+			band[i] = c;
+			colours[c >> 3] |= 1u << (c & 7);
+		}
+		Video_Atari_PreparePlanar(&source, NULL, page + y * (SCREEN_WIDTH / 4));
+	}
+}
+
+static uint16 GUI_ScreenChromePack(const uint16 *page, uint16 *stream)
+{
+	const uint16 *end = page + ATARI_PLANAR_PAGE_BYTES / 2;
+	uint16 *out = stream;
+	while (page < end) {
+		const uint16 *start = page;
+		uint16 count;
+		if (end - page >= 8 && memcmp(page, page + 4, 8) == 0) {
+			page += 8;
+			while (page < end && memcmp(start, page, 8) == 0) page += 4;
+			*out++ = 0x8000 | ((page - start) / 4);
+			memcpy(out, start, 8);
+			out += 4;
+		} else {
+			do {
+				page += 4;
+			} while (page < end && (end - page < 8 || memcmp(page, page + 4, 8) != 0));
+			count = (page - start) / 4;
+			*out++ = count;
+			memcpy(out, start, (size_t)count * 8);
+			out += count * 4;
+		}
+	}
+	/* A repeat of at least two groups saves more than a new literal header costs. */
+	return (out - stream) * 2;
+}
+
+static bool GUI_ScreenChromeBuild(const char *name, uint32 format, bool mono, uint16 selected)
+{
+	ScreenChromeHeader header = {{'S', 'C', 'R', '1'}, format, 0, {0}, {{0, 0}}};
+	uint32 offset = sizeof(header);
+	uint16 i, variants = mono ? 1 : CHROME_HOUSES, *page, *stream;
+	uint8 *raw;
+	FILE *file;
+	bool saved, shown;
+
+	if (Sprites_LoadImage("SCREEN.CPS", SCREEN_1, NULL) != SCREEN_HEIGHT * SCREEN_WIDTH / 8000)
+		return false;
+	raw = GFX_Screen_Get_ByIndex(SCREEN_1);
+	if (!GUI_ScreenChromePrepare(raw)) {
+		Warning("SCREEN.CPS does not match the cached chrome layout; using original art\n");
+		return false;
+	}
+	page = malloc(ATARI_PLANAR_PAGE_BYTES + (size_t)ATARI_PLANAR_RLE_MAX_BYTES);
+	if (page == NULL) {
+		Warning("Cannot allocate planar RLE cache builder; using original art\n");
+		return false;
+	}
+	stream = page + ATARI_PLANAR_PAGE_BYTES / 2;
+	file = fopendatadir(SEARCHDIR_PERSONAL_DATA_DIR, name, "wb");
+	saved = file != NULL && fwrite(&header, sizeof(header), 1, file) == 1;
+	/* Encode the active house last so its stream is ready even if writing fails.
+	 * Mono keeps the original ramp and stores its native dither only once. */
+	for (i = 1; i <= variants; i++) {
+		uint16 house = (selected + i) % variants;
+		uint16 bytes;
+		if (!saved && house != selected) continue;
+		GUI_ScreenChromeEncode(raw, page, header.colours, house);
+		bytes = GUI_ScreenChromePack(page, stream);
+		header.pages[house].offset = offset;
+		header.pages[house].bytes = bytes;
+		offset += bytes;
+		if (saved) saved = fwrite(stream, 1, bytes, file) == bytes;
+	}
+	if (file != NULL) {
+		header.mapping = Video_Atari_PlanarMappingHash(header.colours);
+		if (saved) saved = fseek(file, 0, SEEK_SET) == 0 && fwrite(&header, sizeof(header), 1, file) == 1;
+		if (fclose(file) != 0) saved = false;
+		if (!saved) File_Delete_Personal(name);
+	}
+	if (!saved) Warning("Cannot write planar screen chrome %s\n", name);
+	shown = Video_Atari_PresentPlanarRlePage(stream, header.pages[selected].bytes);
+	free(page);
+	return shown;
+}
+
+static bool GUI_ScreenChromePresent(void)
+{
+	bool mono = Video_Atari_Mono(), hit = false;
+	uint16 house = mono ? 0 : g_playerHouseID;
+	const char *name = mono ? "SCREEN.RLM" : "SCREEN.RLP";
+	VideoAtariPlanarCacheInfo native;
+	ScreenChromeHeader header;
+	uint16 *stream;
+	FILE *file;
+
+	if (house >= CHROME_HOUSES || (!mono && g_remap[0x90] != 0x90 + house * 16)) return false;
+	stream = GFX_Screen_Get_ByIndex(SCREEN_1);
+	Video_Atari_GetPlanarCacheInfo(&native);
+	file = fopendatadir(SEARCHDIR_PERSONAL_DATA_DIR, name, "rb");
+	if (file != NULL) {
+		hit = fread(&header, sizeof(header), 1, file) == 1 && memcmp(header.magic, "SCR1", 4) == 0 &&
+		    header.format == native.format && header.mapping == Video_Atari_PlanarMappingHash(header.colours) &&
+		    header.pages[house].offset >= sizeof(header) &&
+		    header.pages[house].offset <= sizeof(header) + (CHROME_HOUSES - 1UL) * ATARI_PLANAR_RLE_MAX_BYTES &&
+		    header.pages[house].bytes > 0 && header.pages[house].bytes <= ATARI_PLANAR_RLE_MAX_BYTES &&
+		    fseek(file, header.pages[house].offset, SEEK_SET) == 0 &&
+		    fread(stream, 1, header.pages[house].bytes, file) == header.pages[house].bytes;
+		fclose(file);
+		if (hit) hit = Video_Atari_PresentPlanarRlePage(stream, header.pages[house].bytes);
+		if (!hit) Warning("Rebuilding incompatible or incomplete %s\n", name);
+	}
+	return hit || GUI_ScreenChromeBuild(name, native.format, mono, house);
+}
 #endif
 
 /**
@@ -4453,6 +4617,7 @@ void GUI_DrawInterfaceAndRadar(Screen screenID)
 	PoolFindStruct find;
 	Screen oldScreenID;
 	Widget *w;
+	bool planarChrome = false;
 #ifdef TOS
 	bool directViewport = Video_Atari_CursorDirect();
 	bool planarCaption = directViewport && GUI_PrepareCreditsCaption();
@@ -4464,14 +4629,25 @@ void GUI_DrawInterfaceAndRadar(Screen screenID)
 
 	g_viewport_forceRedraw = true;
 
-	Sprites_LoadImage("SCREEN.CPS", SCREEN_1, NULL);
 #ifdef TOS
-	if (!planarCaption)
+	if (planarCaption) {
+		GFX_Screen_SetActive(SCREEN_0);
+		GUI_Mouse_Hide_Safe();
+		planarChrome = GUI_ScreenChromePresent();
+		if (!planarChrome) {
+			GUI_Mouse_Show_Safe();
+			GFX_Screen_SetActive(SCREEN_1);
+		}
+	}
 #endif
-	GUI_DrawCreditsCaption();
-
-	GUI_Palette_RemapScreen(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, SCREEN_1, g_remap);
-
+	if (!planarChrome) {
+		Sprites_LoadImage("SCREEN.CPS", SCREEN_1, NULL);
+#ifdef TOS
+		if (!planarCaption)
+#endif
+		GUI_DrawCreditsCaption();
+		GUI_Palette_RemapScreen(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, SCREEN_1, g_remap);
+	}
 
 	g_textDisplayNeedsUpdate = true;
 
@@ -4526,9 +4702,10 @@ void GUI_DrawInterfaceAndRadar(Screen screenID)
 	if (screenID == SCREEN_0) {
 		GFX_Screen_SetActive(SCREEN_0);
 
-		GUI_Mouse_Hide_Safe();
-
-		GUI_Screen_Copy(0, 0, 0, 0, SCREEN_WIDTH / 8, SCREEN_HEIGHT, SCREEN_1, SCREEN_0);
+		if (!planarChrome) {
+			GUI_Mouse_Hide_Safe();
+			GUI_Screen_Copy(0, 0, 0, 0, SCREEN_WIDTH / 8, SCREEN_HEIGHT, SCREEN_1, SCREEN_0);
+		}
 #ifdef TOS
 		if (planarCaption) GUI_PresentCreditsCaption();
 #endif

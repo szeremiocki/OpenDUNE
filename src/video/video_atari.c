@@ -3441,6 +3441,52 @@ void Video_Atari_LiveEnd(uint16 x, uint16 y, uint16 width, uint16 height)
 	if (s_viewportBlitter) Video_Atari_CursorSync(Video_Atari_PlanarBase());
 }
 
+/* A command counts eight-byte groups. Bit 15 repeats one group; otherwise
+ * the groups are literal. A NULL destination validates before any writes. */
+static bool Video_Atari_DecodePlanarRle(uint16 *dst, const uint16 *src, uint16 bytes)
+{
+	uint16 remaining = ATARI_PLANAR_PAGE_BYTES / 8;
+	const uint16 *end = src + bytes / 2;
+
+	while (src < end) {
+		uint16 command = *src++, count = command & 0x7fff;
+		bool repeat = (command & 0x8000) != 0;
+		uint16 words;
+		if (count == 0 || count > remaining) return false;
+		words = repeat ? 4 : count * 4;
+		if (end - src < words) return false;
+		if (dst != NULL) {
+			if (repeat) {
+				uint16 a = src[0], b = src[1], c = src[2], d = src[3], n = count;
+				do {
+					*dst++ = a; *dst++ = b; *dst++ = c; *dst++ = d;
+				} while (--n != 0);
+			} else {
+				memcpy(dst, src, (size_t)count * 8);
+				dst += words;
+			}
+		}
+		src += words;
+		remaining -= count;
+	}
+	return remaining == 0;
+}
+
+bool Video_Atari_PresentPlanarRlePage(const uint16 *stream, uint16 bytes)
+{
+	uint16 *dst;
+	if (bytes > ATARI_PLANAR_RLE_MAX_BYTES || (bytes & 1) != 0 ||
+	    !Video_Atari_DecodePlanarRle(NULL, stream, bytes)) return false;
+
+	Video_Atari_DisplayListFlush();
+	if (g_videoScrollPending) Video_Atari_FinishScroll();
+	Video_Atari_PlacementHide();
+	dst = Video_Atari_LiveBegin(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT);
+	Video_Atari_DecodePlanarRle(dst, stream, bytes);
+	Video_Atari_LiveEnd(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT);
+	return true;
+}
+
 static void Video_Atari_PublishSpriteRows(uint8 *, const uint16 *, const uint16 *,
 	uint16, uint16, uint16, uint16, uint16, uint16, bool, bool, const uint16 *, uint16);
 

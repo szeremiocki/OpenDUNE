@@ -203,6 +203,8 @@ extern bool Video_Atari_BeginFactoryPage(void);
 extern void Video_Atari_ShowFactoryPage(void);
 extern void Video_Atari_EndFactoryPage(void);
 extern void Video_Atari_DrawFactoryOutline(uint16 y);
+enum { ATARI_PLANAR_PAGE_BYTES = 32000, ATARI_PLANAR_RLE_MAX_BYTES = ATARI_PLANAR_PAGE_BYTES + 2 };
+extern bool Video_Atari_PresentPlanarRlePage(const uint16 *stream, uint16 bytes);
 /* Like Video_Atari_PresentChunky(), but a source byte of 0 leaves the
  * corresponding planar pixel untouched instead of drawing it -- i.e. 0 is
  * "transparent", not "colour 0". Used for glyph rendering, where the
