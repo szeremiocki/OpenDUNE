@@ -7,6 +7,9 @@
 
 /* Four words: top-left/right, then bottom-left/right physical spans. */
 extern void Video_Atari_MonoPenWords(uint8 pen, int16 x, int16 y, uint16 words[4]);
+extern bool Video_Atari_MonoWhiteIsOne(void);
+extern uint8 Video_Atari_MonoPaletteCoverage(uint8 colour);
+extern void Video_Atari_MonoColourWords(uint8 colour, uint16 y, uint16 words[4]);
 
 /* Each byte holds TL, TR, BL, BR in bits 3..0, indexed by source parity/colour. */
 typedef struct AtariMonoLookup {

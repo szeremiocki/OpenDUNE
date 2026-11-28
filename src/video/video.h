@@ -264,6 +264,12 @@ extern bool Video_Atari_PresentPlanarRect(const uint16 *pixels, uint16 srcStride
                                          uint16 x, uint16 y, uint16 width, uint16 height);
 extern bool Video_Atari_PresentPlanarSubRect(const uint16 *pixels, uint16 srcStride, uint16 srcX,
                                             uint16 x, uint16 y, uint16 width, uint16 height);
+typedef struct VideoAtariRadarMask {
+	uint16 keep[16], set[16];
+} VideoAtariRadarMask;
+/* Publish 64-pixel rows; mask indices are edge/side and logical screen Y parity. */
+extern void Video_Atari_PublishRadarRows(const uint16 pixels[][16], uint16 x, uint16 y,
+	uint16 height, uint16 top, uint16 bottom, const VideoAtariRadarMask masks[2]);
 
 /* Shift a rectangle of the planar screen in place; see the definition in
  * video_atari.c for the full contract (group-aligned geometry only,

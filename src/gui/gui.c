@@ -1947,48 +1947,16 @@ void GUI_InitMinimapIconCache(void)
 	}
 }
 
-bool GUI_DrawMinimapIcon(uint16 spriteID, uint16 x, uint16 y)
+const uint8 *GUI_GetMinimapIcon(uint16 spriteID, uint16 *size, uint16 *mask)
 {
 	const MinimapIcon *icon;
-	const WidgetProperties *widget = &g_widgetProperties[3];
-	const uint8 *src;
-	uint8 *dst;
-	uint16 size;
 
-	if (spriteID < MINIMAP_ICON_FIRST || spriteID >= MINIMAP_ICON_FIRST + MINIMAP_ICON_COUNT ||
-	    !GFX_Screen_IsActive(SCREEN_1)) return false;
+	if (spriteID < MINIMAP_ICON_FIRST || spriteID >= MINIMAP_ICON_FIRST + MINIMAP_ICON_COUNT) return NULL;
 	icon = &s_minimapIcons[spriteID - MINIMAP_ICON_FIRST];
-	size = icon->size;
-	if (size == 0 || (uint32)x + size > (uint32)widget->width * 8 || (uint32)y + size > widget->height ||
-	    (uint32)widget->xBase * 8 + x + size > SCREEN_WIDTH ||
-	    (uint32)widget->yBase + y + size > SCREEN_HEIGHT) return false;
-	src = icon->pixels;
-	dst = (uint8 *)GFX_Screen_Get_ByIndex(SCREEN_1) +
-	      (uint32)(widget->yBase + y) * SCREEN_WIDTH + widget->xBase * 8 + x;
-	if (size == 2 && icon->mask == 0xf) {
-		dst[0] = src[0];
-		dst[1] = src[1];
-		dst[SCREEN_WIDTH] = src[2];
-		dst[SCREEN_WIDTH + 1] = src[3];
-	} else if (size == 3 && icon->mask == 0x1ff) {
-		dst[0] = src[0];
-		dst[1] = src[1];
-		dst[2] = src[2];
-		dst[SCREEN_WIDTH] = src[3];
-		dst[SCREEN_WIDTH + 1] = src[4];
-		dst[SCREEN_WIDTH + 2] = src[5];
-		dst[SCREEN_WIDTH * 2] = src[6];
-		dst[SCREEN_WIDTH * 2 + 1] = src[7];
-		dst[SCREEN_WIDTH * 2 + 2] = src[8];
-	} else {
-		uint16 row, col, mask = icon->mask;
-		for (row = 0; row < size; row++, dst += SCREEN_WIDTH) {
-			for (col = 0; col < size; col++, src++, mask >>= 1) {
-				if ((mask & 1) != 0) dst[col] = *src;
-			}
-		}
-	}
-	return true;
+	if (icon->size == 0) return NULL;
+	*size = icon->size;
+	*mask = icon->mask;
+	return icon->pixels;
 }
 
 typedef struct ViewportSpriteMask {
@@ -4473,6 +4441,9 @@ void GUI_DrawInterfaceAndRadar(Screen screenID)
 
 	g_textDisplayNeedsUpdate = true;
 
+#ifdef TOS
+	if (!directViewport)
+#endif
 	GUI_Widget_Viewport_RedrawMap(SCREEN_ACTIVE);
 
 #ifdef TOS
@@ -4530,6 +4501,7 @@ void GUI_DrawInterfaceAndRadar(Screen screenID)
 #ifdef TOS
 		/* SCREEN_1 has neither the native sidebar nor the battlefield. */
 		if (directViewport) {
+			GUI_Widget_Viewport_ShowMinimap();
 			GUI_Sidebar_Preload();
 			GUI_Widget_ActionPanel_Draw(true);
 			GUI_DrawScreen(SCREEN_0);
@@ -7747,6 +7719,7 @@ void GUI_DrawScreen(Screen screenID)
 	static uint32 s_timerViewportMessage = 0;
 	bool hasScrolled = false;
 	bool viewportPlanarShifted = false;
+	bool viewportMoved;
 	Screen oldScreenID;
 	uint16 xpos;
 #ifdef TOS
@@ -7769,7 +7742,8 @@ void GUI_DrawScreen(Screen screenID)
 	Animation_Tick();
 	Unit_Sort();
 
-	if (!g_viewport_forceRedraw && g_viewportPosition != g_minimapPosition) {
+	viewportMoved = g_viewportPosition != g_minimapPosition;
+	if (!g_viewport_forceRedraw && viewportMoved) {
 		uint16 viewportX = Tile_GetPackedX(g_viewportPosition);
 		uint16 viewportY = Tile_GetPackedY(g_viewportPosition);
 		int16 xOffset = Tile_GetPackedX(g_minimapPosition) - viewportX; /* Horizontal offset between viewport and minimap. */
@@ -7900,7 +7874,10 @@ void GUI_DrawScreen(Screen screenID)
 	GFX_Screen_SetActive(oldScreenID);
 
 	Map_SetSelectionObjectPosition(g_selectionRectanglePosition);
-	Map_UpdateMinimapPosition(g_minimapPosition, false);
+#ifdef TOS
+	if (!nativeViewport || viewportMoved)
+#endif
+		Map_UpdateMinimapPosition(g_minimapPosition, false);
 
 #ifdef TOS
 	if (!GUI_Widget_Viewport_TileCursorActive() &&

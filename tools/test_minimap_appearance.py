@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def function(source, name):
-    start = re.search(r"^(?:static )?(?:bool|void) " + name + r"\(", source, re.M).start()
+    start = re.search(r"^(?:static (?:inline )?)?(?:bool|void|uint8) " + name + r"\([^;]*?\)\n\{", source, re.M).start()
     return source[start:source.index("\n}", start) + 2]
 
 
@@ -24,27 +24,43 @@ class MinimapAppearanceTest(unittest.TestCase):
         end = source.index("\nbool GUI_Widget_Viewport_IsPlanar(", start)
         cache = "#ifdef TOS\n" + source[start:end] + "\n#endif\n"
         renderer = "\n".join(function(source, name) for name in (
+            "Minimap_Merge", "Minimap_PaletteKey", "Minimap_Put", "Minimap_PrepareOutlineMasks",
+            "Minimap_MarkOutlineBand", "Minimap_Publish",
             "GUI_Widget_Viewport_DrawTileInternal", "GUI_Widget_Viewport_DrawTile",
             "GUI_Widget_Viewport_DrawTileForce"))
+        renderer = "#ifdef TOS\n" + renderer.replace("static bool GUI_Widget_Viewport_DrawTileInternal",
+            "#endif\nstatic bool GUI_Widget_Viewport_DrawTileInternal", 1)
+        renderer += "\n#ifdef TOS\n" + "\n".join(function(source, name) for name in (
+            "Minimap_Rim", "Minimap_Rebuild", "Minimap_UpdatePalette",
+            "GUI_Widget_Viewport_SetMinimapOutline", "GUI_Widget_Viewport_RefreshMinimapPalette",
+            "GUI_Widget_Viewport_RepublishMinimap",
+            "GUI_Widget_Viewport_ShowMinimap")) + "\n#endif\n"
         bits = "\n".join(re.findall(
             r"^#define BitArray_(?:Test|Set|Clear)\(.*$",
             (ROOT / "src/tools.h").read_text(), re.M))
+        video = (ROOT / "src/video/video_atari.c").read_text()
+        writer = "\n".join(function(video, name) for name in (
+            "Video_Atari_MonoWhiteIsOne", "Video_Atari_CopyRadarWords", "Video_Atari_PublishRadarRows"))
         harness = r"""
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
+#define lengthof(a) (sizeof(a) / sizeof((a)[0]))
 typedef uint8_t uint8;
 typedef uint16_t uint16;
 typedef uint32_t uint32;
 #define SCREEN_0 0
 #define SCREEN_1 1
 #define SCREEN_ACTIVE 2
+#define SCREEN_WIDTH 320
 #define DRAWSPRITE_FLAG_WIDGETPOS 1
 #define UNIT_SANDWORM 3
 #define LST_ENTIRELY_MOUNTAIN 2
 #define Tile_GetPackedX(p) ((p) & 63)
 #define Tile_GetPackedY(p) ((p) >> 6)
+#define min(a,b) ((a) < (b) ? (a) : (b))
+#define max(a,b) ((a) > (b) ? (a) : (b))
 typedef struct { struct { uint16 type, houseID; } o; } Unit;
 typedef struct { struct { uint16 houseID; } o; } Structure;
 typedef struct {
@@ -54,7 +70,8 @@ typedef struct {
 static Tile g_map[4096];
 static uint8 g_displayedMinimap[512];
 static struct { uint16 mapScale; } g_scenario;
-static struct { uint16 minX, minY; } g_mapInfos[3];
+typedef struct { uint16 minX, minY, sizeX, sizeY; } MapInfo;
+static MapInfo g_mapInfos[3] = {{0, 0, 62, 62}, {0, 0, 32, 32}, {0, 0, 21, 21}};
 static struct { struct { bool radarActivated; } flags; } house, *g_playerHouse = &house;
 static uint16 g_playerHouseID;
 static bool g_debugScenario, direct = true, iconsReady = true;
@@ -80,7 +97,6 @@ Structure *Structure_Get_ByPackedTile(uint16 p) {
     return g_map[p].hasStructure ? &structure : 0;
 }
 bool Video_Atari_CursorDirect(void) { return direct; }
-bool GFX_Screen_IsActive(int screen) { return active == screen; }
 void GFX_PutPixel(uint16 x, uint16 y, uint8 c) {
     assert(x < 320 && y < 200);
     screens[active][y * 320 + x] = c;
@@ -92,11 +108,61 @@ void icon(uint16 id, uint16 x, uint16 y) {
         for (c = 0; c < size; c++)
             GFX_PutPixel(256 + x + c, 136 + y + r, id);
 }
-bool GUI_DrawMinimapIcon(uint16 id, uint16 x, uint16 y) {
-    if (!iconsReady || active != SCREEN_1) return false;
-    icon(id, x, y);
-    return true;
+#ifdef TOS
+static bool mono, s_monoWhiteIsOne = true;
+static uint16 generation, g_minimapPosition;
+static uint8 changedColour, changedPen;
+static unsigned classifications;
+static bool Video_Atari_Mono(void) { return mono; }
+static uint8 Video_Atari_GetPalettePen(uint8 c) { return c == changedColour ? changedPen : c & 15; }
+static uint16 Video_Atari_GetPaletteGeneration(void) { return generation; }
+static void *GFX_Screen_Get_ByIndex(int screen) { return screens[screen]; }
+static void Video_Atari_MonoMaskWords(uint16 mask, uint16 words[4]) {
+    unsigned b;
+    words[0] = words[1] = 0;
+    for (b = 0; b < 16; b++)
+        if (mask & (0x8000u >> b)) words[b / 8] |= 0xc000u >> (2 * (b & 7));
+    words[2] = words[0]; words[3] = words[1];
 }
+static uint8 Video_Atari_MonoPaletteCoverage(uint8 c) { return Video_Atari_GetPalettePen(c); }
+static void Video_Atari_MonoColourWords(uint8 pen, uint16 y, uint16 words[4]) {
+    (void)y;
+    words[0] = words[1] = words[2] = words[3] =
+        (Video_Atari_GetPalettePen(pen) != 0) == s_monoWhiteIsOne ? 0xffff : 0;
+}
+static uint16 shown[64][16];
+static uint16 frame[200][80];
+static unsigned presentations, groups, lastY;
+typedef struct VideoAtariRadarMask { uint16 keep[16], set[16]; } VideoAtariRadarMask;
+#define ST_PLANAR_LINE_BYTES 160
+static uint8 *Video_Atari_PlanarBase(void) { return (uint8 *)frame; }
+static void Video_Atari_DisplayListFlush(void) {}
+static void Video_Atari_RestoreTileCursor(void) {}
+static void GFX_Screen_ClearDirtyRect(unsigned x, unsigned y, unsigned right, unsigned bottom) {
+    assert(x == 256 && right == 320 && y >= 136 && bottom <= 200);
+}
+static void Video_Atari_PlanarFinishRun(uint8 *base, uint16 x, uint16 y, uint16 width, uint16 height) {
+    unsigned row;
+    assert(base == (uint8 *)frame && x == 256 && width == 64 && y >= 136 && y + height <= 200);
+    for (row = 0; row < height; row++) {
+        memcpy(shown[y - 136 + row], &frame[y + row][mono ? 32 : 64], (mono ? 8 : 16) * 2);
+        if (mono) memcpy(shown[y - 136 + row] + 8, &frame[y + row][72], 8 * 2);
+    }
+    presentations++;
+    groups += width / 16 * height;
+    lastY = y - 136;
+}
+/* WRITER */
+static const uint8 *GUI_GetMinimapIcon(uint16 id, uint16 *size, uint16 *mask) {
+    static uint8 pixels[9];
+    if (!iconsReady) return 0;
+    classifications++;
+    *size = g_scenario.mapScale + 1;
+    *mask = (1u << (*size * *size)) - 1;
+    memset(pixels, id, sizeof(pixels));
+    return pixels;
+}
+#endif
 #define GUI_SPRITE_COLOUR_EMBEDDED 0xfe
 void GUI_DrawSprite(int screen, uint8 *sprite, uint16 id, uint8 house, uint16 x, uint16 y, int w, int f) {
     (void)screen; (void)id; (void)house; (void)w; (void)f;
@@ -105,6 +171,121 @@ void GUI_DrawSprite(int screen, uint8 *sprite, uint16 id, uint8 house, uint16 x,
 /* BITS */
 /* CACHE */
 /* RENDERER */
+#ifdef TOS
+static uint8 pen_at(const uint16 *row, unsigned x) {
+    unsigned p, value = 0;
+    for (p = 0; p < 4; p++)
+        if (row[(x / 16) * 4 + p] & (0x8000u >> (x & 15))) value |= 1u << p;
+    return value;
+}
+static void check_shifted_outline(void) {
+    GUI_Widget_Viewport_InvalidateMinimap();
+    memset(s_minimapPlanar, 0, sizeof(s_minimapPlanar));
+    g_scenario.mapScale = 1;
+    s_minimapOutline = 17; /* x = 34, right edge exactly at 63. */
+    Minimap_MarkOutlineBand(17, 17);
+    Minimap_Publish();
+    assert(pen_at(shown[0], 33) == 0 && pen_at(shown[0], 34) == 15);
+    assert(pen_at(shown[0], 48) == 15 && pen_at(shown[1], 48) == 0);
+    assert(pen_at(shown[1], 62) == 0 && pen_at(shown[1], 63) == 15);
+
+    GUI_Widget_Viewport_InvalidateMinimap();
+    g_scenario.mapScale = 2;
+    s_minimapOutline = 19; /* A loaded position can put the right side offscreen. */
+    Minimap_MarkOutlineBand(19, 19);
+    Minimap_Publish();
+    assert(pen_at(shown[0], 63) == 15 && pen_at(shown[1], 63) == 0);
+    assert(pen_at(shown[1], 57) == 15);
+    Minimap_MarkOutlineBand(19, 6);
+    s_minimapOutline = 6;
+    Minimap_Publish();
+    assert(pen_at(shown[1], 57) == 0);
+    assert(pen_at(shown[1], 18) == 15 && pen_at(shown[1], 62) == 15);
+    g_scenario.mapScale = 0;
+}
+static void check_solid_mono_outline(void) {
+    unsigned polarity, half, row;
+    mono = true;
+    changedColour = 15; changedPen = 0; /* The outline must ignore the palette. */
+    for (polarity = 0; polarity < 2; polarity++) {
+        s_monoWhiteIsOne = polarity;
+        GUI_Widget_Viewport_InvalidateMinimap();
+        memset(s_minimapPlanar, polarity ? 0 : 0xff, sizeof(s_minimapPlanar));
+        s_minimapOutline = 7; /* A 15-pixel outline crosses physical word boundaries. */
+        Minimap_MarkOutlineBand(7, 7);
+        Minimap_Publish();
+        for (row = 0; row < 2; row++) {
+            for (half = 0; half <= 8; half += 8) {
+                uint16 bits = shown[row][half + 1]; /* Logical pixels 8..15. */
+                assert(bits == ((row == 0) == polarity ? 0xffff : 0));
+                bits = shown[row][half];
+                assert((bits & 3) == (polarity ? 3 : 0)); /* The left side. */
+                assert((bits & 12) == (polarity ? 0 : 12)); /* Background. */
+            }
+        }
+    }
+    changedColour = 0;
+    mono = false;
+}
+static void check_paint(void) {
+    unsigned backend;
+    for (backend = 0; backend < 2; backend++) {
+        mono = backend;
+        GUI_Widget_Viewport_InvalidateMinimap();
+        memset(shown, 0, sizeof(shown));
+        memset(s_minimapPlanar, 0, sizeof(s_minimapPlanar));
+        s_minimapOutline = 0;
+        Minimap_MarkOutlineBand(0, 0);
+        Minimap_Publish();
+        Minimap_Put(0, 0, 0); /* Edit under the outline. */
+        presentations = groups = 0;
+        Minimap_Publish();
+        assert(presentations == 1 && groups == 4);
+        assert(mono ? (shown[0][0] & 0xc000) == 0xc000 : pen_at(shown[0], 0) == 15);
+        Minimap_MarkOutlineBand(0, 0xffff);
+        s_minimapOutline = 0xffff;
+        Minimap_Publish();
+        assert(mono ? (shown[0][0] & 0xc000) == 0 : pen_at(shown[0], 0) == 0);
+        presentations = groups = 0;
+        Minimap_Put(15, 3, 7);
+        Minimap_Put(16, 3, 7);
+        Minimap_Publish();
+        assert(presentations == 1 && groups == 4);
+        assert(mono ? (shown[3][1] & 3) == 3 && (shown[3][2] & 0xc000) == 0xc000 :
+               pen_at(shown[3], 15) == 7 && pen_at(shown[3], 16) == 7);
+    }
+    mono = false;
+    GUI_Widget_Viewport_InvalidateMinimap();
+    g_scenario.mapScale = 1;
+    g_minimapPosition = 3 * 64 + 3;
+    GUI_Widget_Viewport_ShowMinimap();
+    presentations = classifications = 0;
+    GUI_Widget_Viewport_ShowMinimap(); /* Factory return with resident radar. */
+    assert(presentations == 1 && classifications == 0);
+    {
+        uint8 background = pen_at(s_minimapPlanar[6], 6);
+        presentations = groups = 0;
+        GUI_Widget_Viewport_SetMinimapOutline(g_minimapPosition + 1);
+        assert(presentations == 1 && groups == 20 * 4 && lastY == 6);
+        assert(pen_at(shown[6], 6) == background && pen_at(shown[6], 8) == 15);
+    }
+    Minimap_Put(0, 40, 7); /* A sparse tile update outside the scrolling band. */
+    presentations = groups = 0;
+    GUI_Widget_Viewport_SetMinimapOutline(g_minimapPosition + 1 + 64);
+    assert(presentations == 2 && groups == 22 * 4 + 4);
+    assert(pen_at(shown[6], 8) == pen_at(s_minimapPlanar[6], 8));
+    assert(pen_at(shown[8], 8) == 15 && pen_at(shown[40], 0) == 7);
+    generation++;
+    changedColour = 255; changedPen = 4;
+    GUI_Widget_Viewport_RefreshMinimapPalette();
+    assert(classifications == 0);
+    generation++;
+    changedColour = 48; changedPen = 2;
+    GUI_Widget_Viewport_RefreshMinimapPalette();
+    assert(classifications > 0 && pen_at(shown[0], 0) == 2);
+    changedPen = changedColour = 0;
+}
+#endif
 static bool expectSkip(void) {
 #ifdef TOS
     return true;
@@ -137,6 +318,11 @@ int main(void) {
         spriteBytes[i] = i;
         g_sprites[i] = &spriteBytes[i];
     }
+#ifdef TOS
+    check_paint();
+    check_shifted_outline();
+    check_solid_mono_outline();
+#endif
     for (scale = 0; scale < 3; scale++) {
         reset();
         g_scenario.mapScale = scale;
@@ -154,7 +340,13 @@ int main(void) {
         repeated(p);
         unit.o.type = UNIT_SANDWORM;
         assert(GUI_Widget_Viewport_DrawTile(p));
-        if (scale == 0) assert(screens[SCREEN_1][139 * 320 + 259] == 255);
+        if (scale == 0) {
+#ifdef TOS
+            assert(pen_at(s_minimapPlanar[3], 3) == 15);
+#else
+            assert(screens[SCREEN_1][139 * 320 + 259] == 255);
+#endif
+        }
         repeated(p); /* Includes opaque logical colour 255 at scale 0. */
         g_map[p].hasUnit = false;
         assert(GUI_Widget_Viewport_DrawTile(p));
@@ -178,7 +370,7 @@ int main(void) {
         BitArray_Clear(g_displayedMinimap, p);
         i = writes;
         assert(GUI_Widget_Viewport_DrawTileForce(p));
-        assert(writes > i);
+        assert(writes == i || !expectSkip());
         repeated(p);
 #ifdef TOS
         GUI_Widget_Viewport_InvalidateMinimap();
@@ -186,8 +378,12 @@ int main(void) {
         repeated(p);
 #endif
         active = SCREEN_0;
+#ifdef TOS
+        repeated(p);
+#else
         assert(GUI_Widget_Viewport_DrawTile(p));
         assert(GUI_Widget_Viewport_DrawTile(p));
+#endif
         active = SCREEN_1;
         repeated(p);
     }
@@ -205,15 +401,23 @@ int main(void) {
     assert(GUI_Widget_Viewport_DrawTile(p));
     reset();
     g_scenario.mapScale = 1; iconsReady = false;
+#ifdef TOS
+    assert(!GUI_Widget_Viewport_DrawTile(p));
+#else
     assert(GUI_Widget_Viewport_DrawTile(p));
     repeated(p);
+#endif
     assert(!GUI_Widget_Viewport_DrawTile(4096));
     assert(!GUI_Widget_Viewport_DrawTile(63));
     reset();
     g_map[p].isUnveiled = g_playerHouse->flags.radarActivated = true;
     g_table_landscapeInfo[0].radarColour = 0;
     assert(GUI_Widget_Viewport_DrawTile(p));
+#ifdef TOS
+    assert(pen_at(s_minimapPlanar[3], 3) == 0);
+#else
     assert(screens[SCREEN_1][139 * 320 + 259] == 0);
+#endif
     repeated(p);
     reset();
     g_scenario.mapScale = 1;
@@ -229,7 +433,7 @@ int main(void) {
 }
 """
         harness = harness.replace("/* BITS */", bits).replace("/* CACHE */", cache)
-        harness = harness.replace("/* RENDERER */", renderer)
+        harness = harness.replace("/* WRITER */", writer).replace("/* RENDERER */", renderer)
         with tempfile.TemporaryDirectory(prefix="minimap-appearance-") as directory:
             test = Path(directory) / "test.c"
             test.write_text(harness)

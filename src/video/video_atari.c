@@ -18,6 +18,7 @@
 #include "../config.h"
 #include "../gfx.h"
 #include "../gui/gui.h"
+#include "../gui/widget.h"
 #include "../input/input.h"
 #include "../input/mouse.h"
 #include "../inifile.h"
@@ -740,6 +741,26 @@ void Video_Atari_MonoPenWords(uint8 pen, int16 x, int16 y, uint16 words[4])
 		if (!s_monoWhiteIsOne) bits = ~bits;
 		words[row * 2] = words[row * 2 + 1] = bits;
 	}
+}
+
+bool Video_Atari_MonoWhiteIsOne(void)
+{
+	return s_monoWhiteIsOne;
+}
+
+uint8 Video_Atari_MonoPaletteCoverage(uint8 colour)
+{
+	return s_paletteMonoCoverage[colour];
+}
+
+void Video_Atari_MonoColourWords(uint8 colour, uint16 y, uint16 words[4])
+{
+	uint32 even = s_paletteMonoPacked.cells[y & 1][0][colour];
+	uint32 odd = s_paletteMonoPacked.cells[y & 1][1][colour];
+	uint16 top = ((even >> 14) & 12) | ((odd >> 16) & 3);
+	uint16 bottom = ((even << 2) & 12) | (odd & 3);
+	words[0] = words[1] = top * 0x1111u;
+	words[2] = words[3] = bottom * 0x1111u;
 }
 
 static void Video_Atari_PaintColour(uint16 *dst, uint16 stride, uint16 x, uint16 y,
@@ -1815,6 +1836,7 @@ static const void *s_curKeySprite = NULL;
 static uint16 s_curKeyW = 0, s_curKeyH = 0, s_curKeyShift = 0, s_curKeyPal = 0xffff;
 static int16 s_curKeyDx = 0, s_curKeyDy = 0;
 static uint16 s_paletteGeneration = 0;
+static bool s_minimapPaletteChanged;
 static uint16 s_curSelectedIcon = 0xffff;
 static int16 s_curIconLeft, s_curIconTop;
 
@@ -2704,7 +2726,6 @@ static void Video_Atari_PlanarFinishRun(uint8 *base, uint16 x, uint16 y, uint16 
 
 static void Video_Atari_BlitterStart(void);
 static uint8 *Video_Atari_PlanarBase(void);
-extern bool GUI_Widget_Viewport_TileCursorActive(void);
 
 typedef struct PlacementTint {
 	uint8 *dst;
@@ -3446,6 +3467,45 @@ static void Video_Atari_PublishPlanarRun(uint8 *base, const uint8 *pixels, uint1
 		(x >> s_planarBackend->xShift), ST_PLANAR_LINE_BYTES,
 		pixels, srcStride, width / 16, height);
 	Video_Atari_PlanarFinishRun(base, x, y, width, height);
+}
+
+static inline void Video_Atari_CopyRadarWords(uint16 *dst, const uint16 *src,
+	const VideoAtariRadarMask *mask, uint16 count)
+{
+	uint16 i;
+	if (mask == NULL) {
+		memcpy(dst, src, count * sizeof(*dst));
+		return;
+	}
+	for (i = 0; i < count; i++)
+		dst[i] = (src[i] & mask->keep[i]) | mask->set[i];
+}
+
+void Video_Atari_PublishRadarRows(const uint16 pixels[][16], uint16 x, uint16 y,
+	uint16 height, uint16 top, uint16 bottom, const VideoAtariRadarMask masks[2])
+{
+	uint8 *base = Video_Atari_PlanarBase();
+	const bool mono = Video_Atari_Mono();
+	uint8 *row = base + (uint32)y * ST_PLANAR_LINE_BYTES;
+	const uint16 offset = mono ? x / 4 : x / 2;
+	uint16 line;
+
+	Video_Atari_DisplayListFlush();
+	for (line = y; line < y + height; line++, pixels++, row += ST_PLANAR_LINE_BYTES) {
+		uint16 *dst = (uint16 *)(row + offset);
+		const VideoAtariRadarMask *mask = NULL;
+		if (line >= top && line <= bottom) mask = &masks[line != top && line != bottom];
+		if (mono) {
+			Video_Atari_CopyRadarWords(dst, *pixels, mask, 8);
+			Video_Atari_CopyRadarWords(dst + ST_PLANAR_LINE_BYTES / 4, *pixels + 8, mask, 8);
+		} else {
+			Video_Atari_CopyRadarWords(dst, *pixels, mask, 16);
+		}
+	}
+
+	Video_Atari_PlanarFinishRun(base, x, y, 64, height);
+	Video_Atari_RestoreTileCursor();
+	GFX_Screen_ClearDirtyRect(x, y, x + 64, y + height);
 }
 
 /* Source and destination have matching group phase; strides count bytes per logical row. */
@@ -6108,6 +6168,9 @@ void Video_Tick(void)
 				uint16 top = (s_screen_needrepaint || area == NULL) ? 0 : area->top;
 				Video_Atari_ConvertRun(frameBase, data, SCREEN_WIDTH,
 					0, top, SCREEN_WIDTH, height, 0, top);
+				if (Video_Atari_CursorDirect() && GFX_PlanarTilesReady() &&
+				    g_selectionType > SELECTIONTYPE_MENTAT && g_selectionType <= SELECTIONTYPE_DEBUG)
+					GUI_Widget_Viewport_RepublishMinimap();
 				Video_Atari_DirtySweepRecord(s_screen_needrepaint ? DIRTY_SWEEP_REPAINT : DIRTY_SWEEP_LEGACY,
 				                            (uint32)height * SCREEN_WIDTH, 1);
 			} else {
@@ -6155,6 +6218,14 @@ void Video_Tick(void)
 #endif
 
 l_overlays:
+	if (s_minimapPaletteChanged) {
+		s_minimapPaletteChanged = false;
+		/* Do not draw over modal screens; the interface redraw refreshes the radar. */
+		if (!s_presentMode && s_curDirect && GFX_PlanarTilesReady() &&
+		    g_selectionType > SELECTIONTYPE_MENTAT && g_selectionType <= SELECTIONTYPE_DEBUG)
+			GUI_Widget_Viewport_RefreshMinimapPalette();
+	}
+
 	if (s_showFPS) {
 		int line, plane;
 		uint16 * screenwords;
@@ -6276,7 +6347,10 @@ void Video_SetPalette(void *palette, int from, int length)
 		if (changedFrom >= 0)
 			Video_Atari_UpdatePaletteLookups(changedFrom, changedTo - changedFrom + 1);
 		/* invalidate the cached bitplane form of the mouse cursor */
-		if (changedFrom >= 0) s_paletteGeneration++;
+		if (changedFrom >= 0) {
+			s_paletteGeneration++;
+			s_minimapPaletteChanged = true;
+		}
 		/* Eagerly rebuild the persistent per-icon pre-shift cache too: it
 		 * has no per-call key check like the slow path, so without this it
 		 * would otherwise go on serving stale pen values until the next

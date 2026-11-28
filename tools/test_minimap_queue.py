@@ -51,8 +51,11 @@ static bool unchanged;
 static uint8 colours[4096], painted[4096];
 #ifdef TOS
 static uint32 g_timerGUI, s_minimapLastUpdate;
-static bool s_minimapUpdateStarted, direct;
+static bool s_minimapUpdateStarted, direct, planarViewport;
 static bool Video_Atari_CursorDirect(void) { return direct; }
+static void Minimap_UpdatePalette(void) {}
+static unsigned publishes;
+static void GUI_Widget_Viewport_SetMinimapOutline(uint16 packed) { (void)packed; publishes++; }
 /* CADENCE */
 #endif
 static Screen GFX_Screen_SetActive(Screen s) { return s; }
@@ -101,6 +104,8 @@ static void reset(void) {
     g_timerGUI = s_minimapLastUpdate = 0;
     s_minimapUpdateStarted = false;
     direct = true;
+    planarViewport = false;
+    publishes = 0;
 #endif
 }
 int main(void) {
@@ -190,6 +195,13 @@ int main(void) {
     consume();
     assert(copies == 1 && copyHeight == 3);
 #ifdef TOS
+    reset();
+    planarViewport = true;
+    colours[65] = 123;
+    Map_MarkTileDirty(65);
+    consume();
+    assert(painted[65] == 123 && copies == 0 && publishes == 1);
+
     reset();
     consumeNow();
     assert(!s_minimapUpdateStarted);

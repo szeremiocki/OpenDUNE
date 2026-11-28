@@ -27,6 +27,7 @@
 #include "timer.h"
 #include "tools.h"
 #include "unit.h"
+#include "video/video.h"
 #include "wsa.h"
 
 
@@ -391,8 +392,16 @@ bool House_UpdateRadarState(House *h)
 
 	if (h->flags.radarActivated == activate) return false;
 
-	wsa = WSA_LoadFile("STATIC.WSA", GFX_Screen_Get_ByIndex(SCREEN_1), GFX_Screen_GetSize_ByIndex(SCREEN_1), true, false);
-	frameCount = WSA_GetFrameCount(wsa);
+#ifdef TOS
+	if (Video_Atari_CursorDirect()) {
+		GUI_Widget_Viewport_InvalidateMinimap();
+		/* Keep the radar's interface background in SCREEN_1 intact. */
+		wsa = WSA_LoadFile("STATIC.WSA", NULL, 0, true, true);
+	} else
+#endif
+	{
+		wsa = WSA_LoadFile("STATIC.WSA", GFX_Screen_Get_ByIndex(SCREEN_1), GFX_Screen_GetSize_ByIndex(SCREEN_1), true, false);
+	}
 
 	g_textDisplayNeedsUpdate = true;
 

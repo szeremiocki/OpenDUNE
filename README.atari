@@ -644,7 +644,7 @@ publication masks. Pending battlefield publication is retired at scope entry;
 tile, sprite and glyph publishers then skip redundant dirty-rectangle clears.
 Marks crossing the battlefield boundary retain their topbar/sidebar portions.
 The scope ends after composition, so dialogs and other screens
-keep their existing publication. Minimap SCREEN_1 publication is unchanged.
+keep their existing publication. The ST/STE minimap has its own planar buffer.
 The Atari sandworm drawing pass checks its reserved unit slots (16 and 17)
 in slot order instead of searching the active unit list. It retains the
 used/type, on-map, dirty, fog and current/trailing-position drawing checks.
@@ -1234,10 +1234,15 @@ Unaligned positions retain the chunky cache; unsupported assets, widget
 sizes and other machines retain their existing rendering paths.
 
 Minimap 2x2 and 3x3 icons are decoded once on ST/STE into a 336-byte
-logical-pixel cache. Opaque icons use four or nine direct SCREEN_1 stores;
-transparent icons retain their exact opacity. Radar classification
-and logical pixel colours are preserved.
-Unsupported icons and other machines retain the generic sprite renderer.
+logical-pixel cache with opacity masks. A retained 2 KiB planar bitmap holds
+the radar itself, independently of SCREEN_1. Updates publish dirty rows
+directly from that buffer using cached top/bottom and side masks for the
+viewport outline. The masks come from two fixed 64-bit patterns per map
+scale, shifted to the viewport's X position. ST-Low packs the mapped pen
+into four planes; ST-High uses solid white and shares the same mask across
+both physical scanlines. Moving the outline dirties the
+rows spanning both positions; writing those rows with the new masks also
+erases the old outline. Other machines retain the chunky renderer.
 
 Pending minimap tile notifications are coalesced using the existing dirty
 bitset. Repeated notifications before a tile is processed take only one
@@ -1245,12 +1250,11 @@ queue entry and one preparation pass. No extra memory is needed.
 
 ST/STE also remembers each tile's last rendered minimap icon or logical
 pixel colour in a 4.5 KiB appearance cache. Unchanged appearances skip
-pixel writes and do not expand the rows published through c2p. Terrain
-and object classification still runs, so actual radar changes remain
-immediate. Full reconstruction, scenario/scale changes and icon-cache
-reloads invalidate the cache; moving the white viewport outline forces
-restoration of its previous tiles. Single changed rows are published too.
-Other machines retain their original tile rendering.
+pixel writes. Scenario resets, radar power changes, icon-cache reloads and
+changes to used palette mappings can rebuild the radar. Returning from the
+factory republishes the retained radar rather than rebuilding the map when
+its contents are still valid. Radar power transitions play STATIC.WSA over
+the radar, using the existing planar WSA cache loader and encoder.
 
 Ordinary ST/STE minimap batches run at most twice per second, using a
 30-tick interval on the 60 Hz GUI clock. Notifications remain pending

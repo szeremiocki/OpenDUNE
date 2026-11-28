@@ -34,6 +34,9 @@
 #include "../tools.h"
 #include "../unit.h"
 #include "../video/video.h"
+#ifdef TOS
+#include "../video/atari_mono.h"
+#endif
 
 #if defined(TOS) && defined(VIEWPORT_DEBUG_DAMAGE)
 #include "../input/input.h"
@@ -84,6 +87,19 @@ static uint8 s_minimapAppearanceValid[64 * 64 / 8];
 static uint16 s_minimapAppearanceScale;
 static uint32 s_minimapLastUpdate;
 static bool s_minimapUpdateStarted;
+#define MINIMAP_X 256
+#define MINIMAP_Y 136
+#define MINIMAP_SIZE 64
+#define MINIMAP_WORDS (MINIMAP_SIZE / 4)
+static uint16 s_minimapPlanar[MINIMAP_SIZE][MINIMAP_WORDS];
+static uint8 s_minimapDirty[MINIMAP_SIZE];
+static uint8 s_minimapPens[256], s_minimapColours[32];
+static uint8 s_minimapRim[MINIMAP_SIZE * 4];
+static uint16 s_minimapPalette, s_minimapOutline = 0xffff;
+static VideoAtariRadarMask s_minimapOutlineMasks[2];
+static uint16 s_minimapMaskLeft = 0xffff, s_minimapMaskScale, s_minimapMaskPalette;
+static bool s_minimapReady, s_minimapPending;
+static void Minimap_UpdatePalette(void);
 
 #ifdef VIEWPORT_DEBUG_DAMAGE
 static volatile bool s_damageDebugEnabled;
@@ -200,6 +216,10 @@ static void GUI_Widget_Viewport_DebugEnd(void)
 
 void GUI_Widget_Viewport_InvalidateMinimap(void)
 {
+	s_minimapMaskLeft = 0xffff;
+	s_minimapReady = false;
+	s_minimapPending = false;
+	memset(s_minimapDirty, 0, sizeof(s_minimapDirty));
 	memset(s_minimapAppearanceValid, 0, sizeof(s_minimapAppearanceValid));
 	s_minimapAppearanceScale = g_scenario.mapScale;
 	s_minimapLastUpdate = 0;
@@ -1933,35 +1953,56 @@ void GUI_Widget_Viewport_Draw(bool forceRedraw, bool hasScrolled, bool planarShi
 			if (!init) {
 				init = true;
 
-				oldScreenID2 = GFX_Screen_SetActive(SCREEN_1);
-
-				GUI_Mouse_Hide_InWidget(3);
+#ifdef TOS
+				if (planarViewport) Minimap_UpdatePalette();
+				else
+#endif
+				{
+					oldScreenID2 = GFX_Screen_SetActive(SCREEN_1);
+					GUI_Mouse_Hide_InWidget(3);
+				}
 			}
 
 			if (GUI_Widget_Viewport_DrawTile(curPos))
 			{
+#ifdef TOS
+				if (planarViewport) continue;
+#endif
 				y = Tile_GetPackedY(curPos) - g_mapInfos[g_scenario.mapScale].minY; /* +136 */
 				y *= (g_scenario.mapScale + 1);
 				if (y > maxY) maxY = y;
 				if (y < minY) minY = y;
 			}
 
+#ifdef TOS
+			if (!planarViewport)
+#endif
 			if (!update && BitArray_Test(g_displayedMinimap, curPos)) update = true;
 		}
 
+#ifdef TOS
+		if (!planarViewport)
+#endif
 		if (update) Map_UpdateMinimapPosition(g_minimapPosition, true);
 
 		if (init) {
-			if (hasScrolled) {	/* force copy of the whole map (could be of the white rectangle) */
-				minY = 0;
-				maxY = 63 - g_scenario.mapScale;
+#ifdef TOS
+			if (planarViewport) {
+				GUI_Widget_Viewport_SetMinimapOutline(g_minimapPosition);
+			} else
+#endif
+			{
+				if (hasScrolled) {	/* The white rectangle may have moved. */
+					minY = 0;
+					maxY = 63 - g_scenario.mapScale;
+				}
+				/* MiniMap : redraw only lines that changed */
+				if (minY <= maxY) GUI_Screen_Copy(32, 136 + minY, 32, 136 + minY, 8, maxY + 1 + g_scenario.mapScale - minY, SCREEN_ACTIVE, SCREEN_0);
+
+				GFX_Screen_SetActive(oldScreenID2);
+
+				GUI_Mouse_Show_InWidget();
 			}
-			/* MiniMap : redraw only line that changed */
-			if (minY <= maxY) GUI_Screen_Copy(32, 136 + minY, 32, 136 + minY, 8, maxY + 1 + g_scenario.mapScale - minY, SCREEN_ACTIVE, SCREEN_0);
-
-			GFX_Screen_SetActive(oldScreenID2);
-
-			GUI_Mouse_Show_InWidget();
 		}
 
 #ifdef TOS
@@ -2097,6 +2138,136 @@ void GUI_Widget_Viewport_Draw(bool forceRedraw, bool hasScrolled, bool planarShi
  * @param forceDraw Repaint even when the cached appearance is unchanged.
  * @return True when pixels were drawn, false when no publication is needed.
  */
+#ifdef TOS
+static void Minimap_Merge(uint16 *row, uint16 group, uint16 mask, uint8 pen, uint16 y)
+{
+	uint16 *dst = row + group * 4;
+	uint16 plane;
+	if (Video_Atari_Mono()) {
+		uint16 words[4], bits[4];
+		Video_Atari_MonoMaskWords(mask, bits);
+		Video_Atari_MonoColourWords(pen, MINIMAP_Y + y, words);
+		dst = row + group * 2;
+		dst[0] = (dst[0] & ~bits[0]) | (words[0] & bits[0]);
+		dst[1] = (dst[1] & ~bits[1]) | (words[1] & bits[1]);
+		dst[8] = (dst[8] & ~bits[2]) | (words[2] & bits[2]);
+		dst[9] = (dst[9] & ~bits[3]) | (words[3] & bits[3]);
+		return;
+	}
+	for (plane = 0; plane < 4; plane++, pen >>= 1)
+		dst[plane] = (dst[plane] & ~mask) | ((pen & 1) != 0 ? mask : 0);
+}
+
+static uint8 Minimap_PaletteKey(uint8 colour)
+{
+	return Video_Atari_Mono() ? Video_Atari_MonoPaletteCoverage(colour) : Video_Atari_GetPalettePen(colour);
+}
+
+static void Minimap_Put(uint16 x, uint16 y, uint8 colour)
+{
+	uint8 key = Minimap_PaletteKey(colour);
+	s_minimapPens[colour] = key;
+	BitArray_Set(s_minimapColours, colour);
+	Minimap_Merge(s_minimapPlanar[y], x >> 4, 0x8000u >> (x & 15), Video_Atari_Mono() ? colour : key, y);
+	s_minimapDirty[y] = 1;
+	s_minimapPending = true;
+}
+
+static void Minimap_PrepareOutlineMasks(uint16 left, uint16 mapScale)
+{
+	/* At x = 0, bit 63 is the leftmost pixel. Each pair is {edge, sides}. */
+	static const uint64_t templates[3][2] = {
+		{UINT64_MAX << (64 - 15), (UINT64_C(1) << 63) | (UINT64_C(1) << (64 - 15))},
+		{UINT64_MAX << (64 - 30), (UINT64_C(1) << 63) | (UINT64_C(1) << (64 - 30))},
+		{UINT64_MAX << (64 - 45), (UINT64_C(1) << 63) | (UINT64_C(1) << (64 - 45))}
+	};
+	const bool mono = Video_Atari_Mono();
+	const uint16 palette = mono ? 0 : s_minimapPalette;
+	uint16 fill[4], shape, i;
+
+	if (left == s_minimapMaskLeft && mapScale == s_minimapMaskScale &&
+	    palette == s_minimapMaskPalette) return;
+	s_minimapMaskLeft = left;
+	s_minimapMaskScale = mapScale;
+	s_minimapMaskPalette = palette;
+
+	if (mono) {
+		fill[0] = Video_Atari_MonoWhiteIsOne() ? 0xffff : 0;
+	} else {
+		uint8 pen = Video_Atari_GetPalettePen(15);
+		for (i = 0; i < 4; i++) fill[i] = (pen & (1u << i)) ? 0xffff : 0;
+	}
+
+	for (shape = 0; shape < 2; shape++) {
+		VideoAtariRadarMask *mask = &s_minimapOutlineMasks[shape];
+		uint64_t coverage = templates[mapScale][shape] >> left;
+		uint16 group;
+		for (group = 0; group < 4; group++, coverage <<= 16) {
+			uint16 bits = coverage >> 48;
+			if (mono) {
+				uint16 expanded[4];
+				Video_Atari_MonoMaskWords(bits, expanded);
+				/* Solid white uses identical masks on both physical scanlines. */
+				for (i = 0; i < 2; i++) {
+					mask->keep[group * 2 + i] = ~expanded[i];
+					mask->set[group * 2 + i] = expanded[i] & fill[0];
+				}
+			} else {
+				for (i = 0; i < 4; i++) {
+					mask->keep[group * 4 + i] = ~bits;
+					mask->set[group * 4 + i] = bits & fill[i];
+				}
+			}
+		}
+	}
+}
+
+static void Minimap_MarkOutlineBand(uint16 previous, uint16 next)
+{
+	const MapInfo *map = &g_mapInfos[g_scenario.mapScale];
+	uint16 scale = g_scenario.mapScale + 1;
+	const uint16 positions[] = {previous, next};
+	uint16 top = MINIMAP_SIZE, end = 0, i;
+
+	for (i = 0; i < lengthof(positions); i++) {
+		uint16 packed = positions[i], y;
+		if (packed == 0xffff || !Map_IsValidPosition(packed)) continue;
+		y = (Tile_GetPackedY(packed) - map->minY) * scale;
+		top = min(top, y);
+		end = max(end, min(MINIMAP_SIZE, y + 10 * scale));
+	}
+	if (top >= end) return;
+
+	/* One wide copy costs less setup than separate runs along the borders. */
+	memset(s_minimapDirty + top, 1, end - top);
+	s_minimapPending = true;
+}
+
+static void Minimap_Publish(void)
+{
+	uint16 y = 0, top = MINIMAP_SIZE, bottom = MINIMAP_SIZE;
+	uint16 scale = g_scenario.mapScale + 1;
+	const MapInfo *map = &g_mapInfos[g_scenario.mapScale];
+	if (s_minimapOutline != 0xffff && Map_IsValidPosition(s_minimapOutline)) {
+		uint16 left = (Tile_GetPackedX(s_minimapOutline) - map->minX) * scale;
+		top = (Tile_GetPackedY(s_minimapOutline) - map->minY) * scale;
+		bottom = top + 10 * scale - 1;
+		Minimap_PrepareOutlineMasks(left, g_scenario.mapScale);
+	}
+	while (y < MINIMAP_SIZE) {
+		uint16 end = y;
+		if (!s_minimapDirty[y]) { y++; continue; }
+		do {
+			s_minimapDirty[end++] = 0;
+		} while (end < MINIMAP_SIZE && s_minimapDirty[end]);
+		Video_Atari_PublishRadarRows(s_minimapPlanar + y, MINIMAP_X, MINIMAP_Y + y,
+		    end - y, MINIMAP_Y + top, MINIMAP_Y + bottom, s_minimapOutlineMasks);
+		y = end;
+	}
+	s_minimapPending = false;
+}
+#endif
+
 static bool GUI_Widget_Viewport_DrawTileInternal(uint16 packed, bool forceDraw)
 {
 	uint16 x;
@@ -2118,7 +2289,11 @@ static bool GUI_Widget_Viewport_DrawTileInternal(uint16 packed, bool forceDraw)
 
 	mapScale = g_scenario.mapScale + 1;
 
-	if (mapScale == 0 || BitArray_Test(g_displayedMinimap, packed)) return false;
+	if (mapScale == 0) return false;
+#ifdef TOS
+	if (!Video_Atari_CursorDirect())
+#endif
+	if (BitArray_Test(g_displayedMinimap, packed)) return false;
 
 	if ((g_map[packed].isUnveiled && g_playerHouse->flags.radarActivated) || g_debugScenario) {
 		uint16 type = Map_GetLandscapeType(packed);
@@ -2176,7 +2351,7 @@ static bool GUI_Widget_Viewport_DrawTileInternal(uint16 packed, bool forceDraw)
 	}
 
 #ifdef TOS
-	cacheAppearance = Video_Atari_CursorDirect() && GFX_Screen_IsActive(SCREEN_1);
+	cacheAppearance = Video_Atari_CursorDirect();
 	appearance = spriteID == 0xFFFF ? colour & 0xFF : spriteID;
 	if (cacheAppearance) {
 		if (s_minimapAppearanceScale != g_scenario.mapScale) GUI_Widget_Viewport_InvalidateMinimap();
@@ -2196,15 +2371,31 @@ static bool GUI_Widget_Viewport_DrawTileInternal(uint16 packed, bool forceDraw)
 	x -= g_mapInfos[g_scenario.mapScale].minX;
 	y -= g_mapInfos[g_scenario.mapScale].minY;
 
-	if (spriteID != 0xFFFF) {
-		x *= g_scenario.mapScale + 1;
-		y *= g_scenario.mapScale + 1;
 #ifdef TOS
-		if (!GUI_DrawMinimapIcon(spriteID, x, y))
+	if (Video_Atari_CursorDirect()) {
+		if (spriteID != 0xffff) {
+			uint16 size, mask, row, col;
+			const uint8 *pixels = GUI_GetMinimapIcon(spriteID, &size, &mask);
+			if (pixels == NULL) return false;
+			x *= mapScale;
+			y *= mapScale;
+			if (x + size > MINIMAP_SIZE || y + size > MINIMAP_SIZE) return false;
+			for (row = 0; row < size; row++)
+				for (col = 0; col < size; col++, pixels++, mask >>= 1)
+					if ((mask & 1) != 0) Minimap_Put(x + col, y + row, *pixels);
+		} else {
+			Minimap_Put(x, y, colour);
+		}
+	} else
 #endif
-		GUI_DrawSprite(SCREEN_ACTIVE, g_sprites[spriteID], spriteID, GUI_SPRITE_COLOUR_EMBEDDED, x, y, 3, DRAWSPRITE_FLAG_WIDGETPOS);
-	} else {
-		GFX_PutPixel(x + 256, y + 136, colour & 0xFF);
+	{
+		if (spriteID != 0xFFFF) {
+			x *= mapScale;
+			y *= mapScale;
+			GUI_DrawSprite(SCREEN_ACTIVE, g_sprites[spriteID], spriteID, GUI_SPRITE_COLOUR_EMBEDDED, x, y, 3, DRAWSPRITE_FLAG_WIDGETPOS);
+		} else {
+			GFX_PutPixel(x + 256, y + 136, colour & 0xFF);
+		}
 	}
 #ifdef TOS
 	if (cacheAppearance) {
@@ -2226,6 +2417,90 @@ bool GUI_Widget_Viewport_DrawTileForce(uint16 packed)
 	return GUI_Widget_Viewport_DrawTileInternal(packed, true);
 }
 
+#ifdef TOS
+static void Minimap_Rim(bool capture)
+{
+	const MapInfo *map = &g_mapInfos[g_scenario.mapScale];
+	const uint8 *chrome = GFX_Screen_Get_ByIndex(SCREEN_1);
+	uint16 width = map->sizeX * (g_scenario.mapScale + 1);
+	uint16 height = map->sizeY * (g_scenario.mapScale + 1);
+	uint16 x, y, i = 0;
+	for (y = 0; y < MINIMAP_SIZE; y++) {
+		for (x = y < height ? width : 0; x < MINIMAP_SIZE; x++, i++) {
+			if (capture) s_minimapRim[i] = chrome[(uint32)(MINIMAP_Y + y) * SCREEN_WIDTH + MINIMAP_X + x];
+			Minimap_Put(x, y, s_minimapRim[i]);
+		}
+	}
+}
+
+static void Minimap_Rebuild(void)
+{
+	uint16 y, g, i;
+	uint8 pen = Video_Atari_Mono() ? 0 : Video_Atari_GetPalettePen(0);
+	GUI_Widget_Viewport_InvalidateMinimap();
+	memset(s_minimapColours, 0, sizeof(s_minimapColours));
+	BitArray_Set(s_minimapColours, 0);
+	s_minimapPens[0] = Minimap_PaletteKey(0);
+	s_minimapPalette = Video_Atari_GetPaletteGeneration();
+	for (y = 0; y < MINIMAP_SIZE; y++)
+		for (g = 0; g < 4; g++) Minimap_Merge(s_minimapPlanar[y], g, 0xffff, pen, y);
+	for (i = 0; i < 4096; i++) GUI_Widget_Viewport_DrawTileForce(i);
+	Minimap_Rim(false);
+	s_minimapReady = true;
+}
+
+static void Minimap_UpdatePalette(void)
+{
+	uint16 generation = Video_Atari_GetPaletteGeneration(), i;
+	if (!s_minimapReady || s_minimapPalette == generation) return;
+	s_minimapPalette = generation;
+	for (i = 0; i < 256; i++) {
+		if (BitArray_Test(s_minimapColours, i) && s_minimapPens[i] != Minimap_PaletteKey(i)) {
+			Minimap_Rebuild();
+			memset(s_minimapDirty, 1, sizeof(s_minimapDirty));
+			s_minimapPending = true;
+			return;
+		}
+	}
+	Minimap_MarkOutlineBand(s_minimapOutline, s_minimapOutline);
+}
+
+void GUI_Widget_Viewport_SetMinimapOutline(uint16 packed)
+{
+	if (!s_minimapReady) return;
+	if (!s_minimapPending && s_minimapOutline == packed &&
+	    s_minimapPalette == Video_Atari_GetPaletteGeneration()) return;
+	Minimap_UpdatePalette();
+	if (packed != s_minimapOutline) {
+		Minimap_MarkOutlineBand(s_minimapOutline, packed);
+		s_minimapOutline = packed;
+	}
+	if (s_minimapPending) Minimap_Publish();
+}
+
+void GUI_Widget_Viewport_RefreshMinimapPalette(void)
+{
+	GUI_Widget_Viewport_SetMinimapOutline(s_minimapOutline);
+}
+
+void GUI_Widget_Viewport_RepublishMinimap(void)
+{
+	if (!s_minimapReady) return;
+	Minimap_UpdatePalette();
+	memset(s_minimapDirty, 1, sizeof(s_minimapDirty));
+	Minimap_Publish();
+}
+
+void GUI_Widget_Viewport_ShowMinimap(void)
+{
+	if (!s_minimapReady) Minimap_Rebuild();
+	Minimap_UpdatePalette();
+	Minimap_Rim(true);
+	s_minimapOutline = g_minimapPosition;
+	GUI_Widget_Viewport_RepublishMinimap();
+}
+#endif
+
 /**
  * Redraw the whole map.
  *
@@ -2237,6 +2512,12 @@ void GUI_Widget_Viewport_RedrawMap(Screen screenID)
 	uint16 i;
 
 #ifdef TOS
+	if (Video_Atari_CursorDirect()) {
+		Minimap_Rebuild();
+		s_minimapOutline = g_minimapPosition;
+		GUI_Widget_Viewport_RepublishMinimap();
+		return;
+	}
 	GUI_Widget_Viewport_InvalidateMinimap();
 #endif
 	if (screenID == SCREEN_0) oldScreenID = GFX_Screen_SetActive(SCREEN_1);
