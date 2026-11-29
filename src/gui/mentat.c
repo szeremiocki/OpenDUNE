@@ -83,11 +83,19 @@ static uint16 s_numberHelpSubjects;
 #ifdef TOS
 static GUI_PlanarSprite s_planarFrames[MENTAT_PARTS][MENTAT_FRAMES];
 static uint16 s_framePaletteGeneration;
+static struct MentatPlanarShoulder {
+	const uint8 *sprite;
+	uint16 *pixels;
+	uint16 generation, left, top, width, height, x, y, groups, rows;
+	int16 shoulderX, shoulderY;
+} s_planarShoulder;
 
 void GUI_Mentat_FreePlanarFrames(void)
 {
 	uint16 part, i;
 
+	free(s_planarShoulder.pixels);
+	memset(&s_planarShoulder, 0, sizeof(s_planarShoulder));
 	for (part = 0; part < MENTAT_PARTS; part++)
 		for (i = 0; i < MENTAT_FRAMES; i++) {
 			free(s_planarFrames[part][i].pixels);
@@ -1392,7 +1400,6 @@ static bool GUI_Mentat_DrawInfo(char *text, uint16 left, uint16 top, uint16 heig
 typedef struct MentatPlanarOverlay {
 	uint16 *pixels;
 	uint16 *masks;
-	uint16 *shoulderMasks;
 	uint16 width, height, lines;
 	bool ready;
 } MentatPlanarOverlay;
@@ -1402,14 +1409,81 @@ static void GUI_Mentat_FreePlanarOverlay(MentatPlanarOverlay *overlay)
 	if (overlay == NULL) return;
 	free(overlay->pixels);
 	free(overlay->masks);
-	free(overlay->shoulderMasks);
 	free(overlay);
+}
+
+static bool GUI_Mentat_PreparePlanarShoulder(void)
+{
+	uint8 *sprite = g_sprites[397 + g_playerHouseID * 15];
+	uint16 left = g_curWidgetXBase << 3, top = g_curWidgetYBase;
+	uint16 width = g_curWidgetWidth << 3, height = g_curWidgetHeight;
+	uint16 generation = Video_Atari_GetPaletteGeneration();
+	int16 x = g_shoulderLeft - left, y = g_shoulderTop - top;
+	int16 right = x + Sprite_GetWidth(sprite), bottom = y + Sprite_GetHeight(sprite);
+	int16 clipX = x > 0 ? x : 0, clipY = y > 0 ? y : 0;
+	uint16 first = clipX & ~15, firstRow = clipY & ~3;
+	uint16 stride, rows, groups, row, col, cells;
+	uint16 *pixels, *masks;
+	uint8 *chunky;
+
+	if (s_planarShoulder.sprite == sprite && s_planarShoulder.generation == generation &&
+	    s_planarShoulder.left == left && s_planarShoulder.top == top &&
+	    s_planarShoulder.width == width && s_planarShoulder.height == height &&
+	    s_planarShoulder.shoulderX == x && s_planarShoulder.shoulderY == y) return true;
+
+	free(s_planarShoulder.pixels);
+	memset(&s_planarShoulder, 0, sizeof(s_planarShoulder));
+	if (right > (int16)width) right = width;
+	if (bottom > (int16)height) bottom = height;
+	if (right <= clipX || bottom <= clipY) return true;
+	stride = ((right + 15) & ~15) - first;
+	rows = bottom - firstRow;
+	groups = stride >> 4;
+	cells = groups * rows;
+	chunky = calloc(stride, rows);
+	pixels = malloc((size_t)cells * 5 * sizeof(*pixels));
+	if (chunky == NULL || pixels == NULL) {
+		free(chunky);
+		free(pixels);
+		return false;
+	}
+
+	GUI_DrawSpriteOpacity(chunky, stride, rows, sprite, x - first, y - firstRow);
+	masks = pixels + cells * 4;
+	for (row = 0; row < rows; row++) {
+		for (col = 0; col < groups; col++) {
+			const uint8 *src = chunky + (uint32)row * stride + col * 16;
+			uint16 bit, mask = 0;
+			for (bit = 0; bit < 16; bit++)
+				mask = (mask << 1) | (first + col * 16 + bit < width && src[bit] != 0);
+			*masks++ = mask;
+		}
+	}
+	memset(chunky, 0, (size_t)stride * rows);
+	GUI_DrawSpriteToBuffer(chunky, stride, rows, sprite, x - first, y - firstRow);
+	/* Group/4-row alignment keeps the original panel-relative dither phase. */
+	Video_Atari_EncodePlanar(chunky, pixels, stride, rows);
+	free(chunky);
+
+	s_planarShoulder.sprite = sprite;
+	s_planarShoulder.pixels = pixels;
+	s_planarShoulder.generation = generation;
+	s_planarShoulder.left = left;
+	s_planarShoulder.top = top;
+	s_planarShoulder.width = width;
+	s_planarShoulder.height = height;
+	s_planarShoulder.shoulderX = x;
+	s_planarShoulder.shoulderY = y;
+	s_planarShoulder.x = first;
+	s_planarShoulder.y = firstRow;
+	s_planarShoulder.groups = groups;
+	s_planarShoulder.rows = rows;
+	return true;
 }
 
 static MentatPlanarOverlay *GUI_Mentat_CreatePlanarOverlay(void)
 {
 	MentatPlanarOverlay *overlay = calloc(1, sizeof(*overlay));
-	uint8 *opacity = NULL;
 	uint32 size;
 
 	if (overlay != NULL) {
@@ -1418,25 +1492,10 @@ static MentatPlanarOverlay *GUI_Mentat_CreatePlanarOverlay(void)
 		size = (uint32)overlay->width * overlay->height;
 		overlay->pixels = malloc(size / 2);
 		overlay->masks = malloc(size / 8);
-		overlay->shoulderMasks = calloc(size / 8, 1);
-		opacity = calloc(size, 1);
 		if (overlay->pixels != NULL && overlay->masks != NULL &&
-		    overlay->shoulderMasks != NULL && opacity != NULL) {
-			uint16 row, x, groups = overlay->width >> 4;
-			GUI_DrawSpriteOpacity(opacity, overlay->width, overlay->height,
-			                     g_sprites[397 + g_playerHouseID * 15],
-			                     g_shoulderLeft - (g_curWidgetXBase << 3), g_shoulderTop - g_curWidgetYBase);
-			for (row = 0; row < overlay->height; row++) {
-				for (x = 0; x < (g_curWidgetWidth << 3); x++) {
-					if (opacity[row * overlay->width + x] != 0)
-						overlay->shoulderMasks[row * groups + (x >> 4)] |= 0x8000u >> (x & 15);
-				}
-			}
-			free(opacity);
+		    GUI_Mentat_PreparePlanarShoulder())
 			return overlay;
-		}
 	}
-	free(opacity);
 	GUI_Mentat_FreePlanarOverlay(overlay);
 	Warning("Mentat planar overlay: out of memory; retaining original WSA playback\n");
 	return NULL;
@@ -1445,26 +1504,53 @@ static MentatPlanarOverlay *GUI_Mentat_CreatePlanarOverlay(void)
 static bool GUI_Mentat_BuildPlanarOverlay(MentatPlanarOverlay *overlay, char *text, uint16 lines)
 {
 	uint16 row, x, groups = overlay->width >> 4;
-	uint8 *source = (uint8 *)GFX_Screen_Get_ByIndex(SCREEN_2) +
-	    g_curWidgetYBase * SCREEN_WIDTH + (g_curWidgetXBase << 3);
 
 	if (overlay->ready && overlay->lines == lines) return false;
-	for (row = 0; row < overlay->height; row++)
-		memset(source + row * SCREEN_WIDTH, 0, overlay->width);
-	GUI_Mentat_DrawInfo(text, (g_curWidgetXBase << 3) + 5, g_curWidgetYBase + 3, 8, 0, lines, 0x31);
-	GUI_DrawSprite(SCREEN_2, g_sprites[397 + g_playerHouseID * 15], 397 + g_playerHouseID * 15,
-	               GUI_SPRITE_COLOUR_EMBEDDED, g_shoulderLeft, g_shoulderTop, 0, 0);
-	memcpy(overlay->masks, overlay->shoulderMasks, (uint32)groups * overlay->height * sizeof(*overlay->masks));
-	for (row = 0; row < overlay->height; row++) {
-		for (x = 0; x < (g_curWidgetWidth << 3); x++) {
-			if (source[row * SCREEN_WIDTH + x] != 0)
-				overlay->masks[row * groups + (x >> 4)] |= 0x8000u >> (x & 15);
+	memset(overlay->masks, 0, (uint32)groups * overlay->height * sizeof(*overlay->masks));
+	if (lines != 0) {
+		uint8 *source = (uint8 *)GFX_Screen_Get_ByIndex(SCREEN_2) +
+		    g_curWidgetYBase * SCREEN_WIDTH + (g_curWidgetXBase << 3);
+		for (row = 0; row < overlay->height; row++)
+			memset(source + row * SCREEN_WIDTH, 0, overlay->width);
+		GUI_Mentat_DrawInfo(text, (g_curWidgetXBase << 3) + 5, g_curWidgetYBase + 3, 8, 0, lines, 0x31);
+		for (row = 0; row < overlay->height; row++) {
+			for (x = 0; x < (g_curWidgetWidth << 3); x++) {
+				if (source[row * SCREEN_WIDTH + x] != 0)
+					overlay->masks[row * groups + (x >> 4)] |= 0x8000u >> (x & 15);
+			}
 		}
+		Video_Atari_EncodePlanarStrided(source, SCREEN_WIDTH, overlay->pixels, overlay->width, overlay->height);
+	} else {
+		memset(overlay->pixels, 0, (uint32)overlay->width * overlay->height / 2);
 	}
-	Video_Atari_EncodePlanarStrided(source, SCREEN_WIDTH, overlay->pixels, overlay->width, overlay->height);
+	if (s_planarShoulder.pixels != NULL) {
+		uint16 shoulderGroups = s_planarShoulder.groups, rows = s_planarShoulder.rows;
+		const uint16 *masks = s_planarShoulder.pixels + (uint32)shoulderGroups * rows * 4;
+		uint16 *dst = overlay->masks + s_planarShoulder.y * groups + (s_planarShoulder.x >> 4);
+		uint16 *pixels = overlay->pixels +
+		    Video_Atari_PlanarOffset(groups * 4, s_planarShoulder.x, s_planarShoulder.y);
+		Video_Atari_MergePlanarRows(pixels, groups * 4, s_planarShoulder.pixels,
+		    shoulderGroups * 4, masks, shoulderGroups, shoulderGroups, rows);
+		for (row = 0; row < rows; row++)
+			for (x = 0; x < shoulderGroups; x++)
+				dst[row * groups + x] |= masks[row * shoulderGroups + x];
+	}
 	overlay->lines = lines;
 	overlay->ready = true;
 	return true;
+}
+
+static bool GUI_Mentat_PresentPlanarFrame(void *wsa, MentatPlanarOverlay *overlay, char *text, uint16 lines)
+{
+	bool force = GUI_Mentat_BuildPlanarOverlay(overlay, text, lines);
+	bool presented;
+
+	GUI_Mouse_Hide_InWidget(g_curWidgetIndex);
+	presented = WSA_PresentPlanar(wsa, g_curWidgetXBase << 3, g_curWidgetYBase,
+	                            overlay->pixels, overlay->masks, force);
+	GUI_Mouse_Show_InWidget();
+	if (!presented) Warning("Mentat planar WSA presentation failed\n");
+	return presented;
 }
 
 #endif
@@ -1524,6 +1610,13 @@ uint16 GUI_Mentat_Loop(const char *wsaFilename, char *pictureDetails, char *text
 	}
 #endif
 	animationPlaying = wsa != NULL;
+	frame = 0;
+#ifdef TOS
+	if (overlay != NULL &&
+	    WSA_DisplayFrame(wsa, 0, g_curWidgetXBase << 3, g_curWidgetYBase, SCREEN_2) &&
+	    GUI_Mentat_PresentPlanarFrame(wsa, overlay, NULL, 0))
+		frame = 1;
+#endif
 
 	step = 0;
 	if (wsa == NULL) {
@@ -1541,8 +1634,7 @@ uint16 GUI_Mentat_Loop(const char *wsaFilename, char *pictureDetails, char *text
 
 	mentatSpeakingMode = 2;
 	lines = 0;
-	frame = 0;
-	g_timerTimeout = 0;
+	g_timerTimeout = frame != 0 ? 7 : 0;
 	descTick = g_timerGUI + 30;
 
 	Input_History_Clear();
@@ -1696,12 +1788,7 @@ uint16 GUI_Mentat_Loop(const char *wsaFilename, char *pictureDetails, char *text
 
 #ifdef TOS
 		if (overlay != NULL) {
-			bool force = GUI_Mentat_BuildPlanarOverlay(overlay, pictureDetails, lines);
-			GUI_Mouse_Hide_InWidget(g_curWidgetIndex);
-			if (!WSA_PresentPlanar(wsa, g_curWidgetXBase << 3, g_curWidgetYBase,
-			                      overlay->pixels, overlay->masks, force))
-				Warning("Mentat planar WSA presentation failed\n");
-			GUI_Mouse_Show_InWidget();
+			GUI_Mentat_PresentPlanarFrame(wsa, overlay, pictureDetails, lines);
 			dirty = false;
 			continue;
 		}

@@ -1427,6 +1427,8 @@ int main(int argc, char **argv) {
         start = source.index("typedef struct MentatPlanarOverlay")
         end = source.index("\n#endif", start)
         production = source[start:end]
+        shoulder = source[source.index("static struct MentatPlanarShoulder"):source.index("\nvoid GUI_Mentat_FreePlanarFrames")]
+        draw_frame = function(source, "GUI_Mentat_DrawFrame")
         animation = function(source, "GUI_Mentat_Animation")
         opacity = function((ROOT / "src/gui/gui.c").read_text(), "GUI_DrawSpriteOpacity")
         harness = r"""
@@ -1445,6 +1447,7 @@ enum { SCREEN_WIDTH = 320, SCREEN_HEIGHT = 200, SCREEN_0 = 0, SCREEN_2 = 2 };
 #define GUI_SPRITE_COLOUR_EMBEDDED 0xfe
 #define GUI_SPRITE_ID_UNKNOWN 0xffff
 enum { HOUSE_HARKONNEN, HOUSE_ATREIDES, HOUSE_ORDOS };
+enum { MENTAT_EYES, MENTAT_MOUTH, MENTAT_OTHER };
 static uint16 g_curWidgetWidth = 23, g_curWidgetHeight = 112;
 static uint16 g_curWidgetXBase = 16, g_curWidgetYBase = 48;
 static uint16 g_shoulderLeft = 131, g_shoulderTop = 58, g_playerHouseID;
@@ -1455,11 +1458,14 @@ static uint32 g_timerGUI;
 static bool g_disableOtherMovement, g_interrogation;
 static uint8 s_eyesLeft = 40, s_eyesTop = 80, s_eyesRight = 60, s_eyesBottom = 88;
 static uint8 s_mouthLeft = 40, s_mouthTop = 96, s_mouthRight = 60, s_mouthBottom = 104;
-static unsigned descriptions, shoulders, encodes;
+static unsigned descriptions, shoulders, encodes, shoulderEncodes, presents;
+static uint16 generation;
+static uint16 g_curWidgetIndex = 8;
 static unsigned otherDraws;
 #define Warning(...) assert(false)
 static uint8 Sprite_GetWidth(uint8 *src) { assert(src == &sprite); return 96; }
 static uint8 Sprite_GetHeight(uint8 *src) { assert(src == &sprite); return 48; }
+static uint16 Video_Atari_GetPaletteGeneration(void) { return generation; }
 static void *GFX_Screen_Get_ByIndex(unsigned index) { assert(index == 2); return screen; }
 static void GUI_Mouse_Hide_InRegion(unsigned left, unsigned top, unsigned right, unsigned bottom) {
     (void)left; (void)top; (void)right; (void)bottom;
@@ -1488,16 +1494,20 @@ static void GUI_DrawSprite(unsigned screenID, const uint8 *src, unsigned id,
         if (x == s_otherLeft && y == s_otherTop) otherDraws++;
         return;
     }
-    assert(screenID == 2 && src == &sprite && id == 397 && colour == 0xfe && window == 0 && flags == 0);
+    assert(false);
+    (void)window; (void)flags;
+}
+static void GUI_DrawSpriteToBuffer(uint8 *dst, uint16 width, uint16 height, const uint8 *src, int16 x, int16 y) {
+    assert(src == &sprite && width == 112 && height == 50 && x == 3 && y == 2);
     shoulders++;
-    screen[y * 320 + x] = 12;
-    screen[y * 320 + x + 1] = 0; /* Opaque colour 0. */
-    screen[(y + 1) * 320 + x] = 31;
-    screen[(y + 1) * 320 + x + 2] = 81;
+    dst[y * width + x] = 12;
+    dst[y * width + x + 1] = 0; /* Opaque colour 0. */
+    dst[(y + 1) * width + x] = 31;
+    dst[(y + 1) * width + x + 2] = 81;
 }
 static void GUI_DrawSpriteMask(uint8 *dst, uint16 width, uint16 height, const uint8 *src,
                                int x, int y, int flags, ...) {
-    assert(src == &sprite && width == 192 && height == 112 && x == 3 && y == 10);
+    assert(src == &sprite && width == 112 && height == 50 && x == 3 && y == 2);
     assert(flags == DRAWSPRITE_FLAG_REMAP);
     va_list ap;
     va_start(ap, flags);
@@ -1508,10 +1518,7 @@ static void GUI_DrawSpriteMask(uint8 *dst, uint16 width, uint16 height, const ui
     dst[y * width + x] = dst[y * width + x + 1] = 1;
     dst[(y + 1) * width + x] = dst[(y + 1) * width + x + 2] = 1;
 }
-static void Video_Atari_EncodePlanarStrided(const uint8 *src, uint16 stride, uint16 *dst,
-                                           uint16 width, uint16 height) {
-    assert(stride == 320 && width == 192 && height == 112);
-    encodes++;
+static void encode(const uint8 *src, uint16 stride, uint16 *dst, uint16 width, uint16 height) {
     memset(dst, 0, width * height / 2);
     for (unsigned y = 0; y < height; y++)
         for (unsigned x = 0; x < width; x++)
@@ -1519,14 +1526,55 @@ static void Video_Atari_EncodePlanarStrided(const uint8 *src, uint16 stride, uin
                 if ((src[y * stride + x] == 12 ? 0 : src[y * stride + x] & 15) & (1u << p))
                     dst[y * (width / 4) + (x / 16) * 4 + p] |= 0x8000u >> (x & 15);
 }
+static void Video_Atari_EncodePlanarStrided(const uint8 *src, uint16 stride, uint16 *dst,
+                                           uint16 width, uint16 height) {
+    assert(stride == 320 && width == 192 && height == 112);
+    encodes++;
+    encode(src, stride, dst, width, height);
+}
+static void Video_Atari_EncodePlanar(const uint8 *src, uint16 *dst, uint16 width, uint16 height) {
+    assert(width == 112 && height == 50);
+    shoulderEncodes++;
+    encode(src, width, dst, width, height);
+}
+static uint32 Video_Atari_PlanarOffset(uint16 stride, uint16 x, uint16 y) {
+    return y * stride + x / 4;
+}
+static void Video_Atari_MergePlanarRows(uint16 *dst, uint16 dstStride,
+       const uint16 *src, uint16 srcStride, const uint16 *masks, uint16 maskStride,
+       uint16 groups, uint16 height) {
+    for (unsigned y = 0; y < height; y++)
+        for (unsigned group = 0; group < groups; group++)
+            for (unsigned p = 0; p < 4; p++) {
+                uint16 mask = masks[y * maskStride + group];
+                uint16 *d = dst + y * dstStride + group * 4 + p;
+                *d = (*d & ~mask) | (src[y * srcStride + group * 4 + p] & mask);
+            }
+}
+static void GUI_Mouse_Hide_InWidget(uint16 widget) { assert(widget == 8); }
+static void GUI_Mouse_Show_InWidget(void) {}
+static bool WSA_PresentPlanar(void *wsa, uint16 x, uint16 y, const uint16 *pixels,
+                              const uint16 *masks, bool force) {
+    assert(wsa == &sprite && x == 128 && y == 48 && force);
+    assert(descriptions == 0 && encodes == 0);
+    assert(masks[3 * 12] == 0 && masks[10 * 12] == 0x1800);
+    assert(pixels[(11 * 12) * 4] == 0x1400);
+    presents++;
+    return true;
+}
 /* OPACITY */
+/* DRAW FRAME */
 /* ANIMATION */
+/* SHOULDER */
 /* OVERLAY */
 int main(void) {
     memset(screen, 0x55, sizeof(screen));
     g_sprites[397] = &sprite;
     MentatPlanarOverlay *overlay = GUI_Mentat_CreatePlanarOverlay();
     assert(overlay && overlay->width == 192 && overlay->height == 112);
+    assert(GUI_Mentat_PresentPlanarFrame(&sprite, overlay, NULL, 0));
+    assert(presents == 1 && shoulders == 1 && shoulderEncodes == 1);
+    assert(screen[51 * 320 + 133] == 0x55);
     assert(GUI_Mentat_BuildPlanarOverlay(overlay, "test", 1));
     for (unsigned y = 0; y < 112; y++)
         for (unsigned x = 0; x < 192; x++) {
@@ -1542,9 +1590,17 @@ int main(void) {
     assert(encodes == 1 && descriptions == 1 && shoulders == 1);
     assert(GUI_Mentat_BuildPlanarOverlay(overlay, "test", 2));
     assert(overlay->masks[11 * 12] & (0x8000u >> 6));
-    assert(encodes == 2 && descriptions == 2 && shoulders == 2);
+    assert(encodes == 2 && descriptions == 2 && shoulders == 1);
     GUI_Mentat_FreePlanarOverlay(overlay);
     GUI_Mentat_FreePlanarOverlay(NULL);
+    overlay = GUI_Mentat_CreatePlanarOverlay();
+    assert(overlay && shoulderEncodes == 1);
+    GUI_Mentat_FreePlanarOverlay(overlay);
+    generation++;
+    overlay = GUI_Mentat_CreatePlanarOverlay();
+    assert(overlay && shoulderEncodes == 2);
+    GUI_Mentat_FreePlanarOverlay(overlay);
+    free(s_planarShoulder.pixels);
     /* Foreground animation must not rebuild the WSA overlay. */
     g_playerHouseID = HOUSE_ATREIDES;
     s_otherLeft = 72; s_otherTop = 152;
@@ -1565,8 +1621,9 @@ int main(void) {
     return 0;
 }
 """
-        harness = (harness.replace("/* OPACITY */", opacity)
-                   .replace("/* ANIMATION */", animation).replace("/* OVERLAY */", production))
+        harness = (harness.replace("/* OPACITY */", opacity).replace("/* DRAW FRAME */", draw_frame)
+                   .replace("/* ANIMATION */", animation).replace("/* SHOULDER */", shoulder)
+                   .replace("/* OVERLAY */", production))
         with tempfile.TemporaryDirectory(prefix="mentat-overlay-") as directory:
             c_file, binary = Path(directory) / "test.c", Path(directory) / "test"
             c_file.write_text(harness)
