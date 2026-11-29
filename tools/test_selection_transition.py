@@ -181,6 +181,85 @@ int main(void) {
                             "-DTOS", str(c_file), "-o", str(binary)], check=True)
             subprocess.run([str(binary)], check=True)
 
+    def test_options_resume_preserves_native_battlefield(self):
+        source = (ROOT / "src/gui/widget_click.c").read_text()
+        harness = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+typedef uint16_t uint16;
+typedef struct { int unused; } Widget, WindowDesc;
+enum { SCREEN_0, TIMER_GAME, GM_NORMAL, GM_RESTART, GM_PICKHOUSE,
+       STR_ARE_YOU_SURE_YOU_WISH_TO_RESTART, STR_ARE_YOU_SURE_YOU_WISH_TO_PICK_A_NEW_HOUSE,
+       STR_ARE_YOU_SURE_YOU_WANT_TO_QUIT_PLAYING };
+static WindowDesc g_optionsWindowDesc;
+static Widget options, modal, *g_widgetLinkedListTail = &modal;
+static uint16 g_cursorSpriteID, keys[2];
+static unsigned reads, restores, rebuilds, normal, clears, loads, unloads;
+static bool direct, loaded, g_running = true, g_textDisplayNeedsUpdate;
+static int g_gameMode;
+static char g_palette_998A[768], g_paletteActive[768];
+#define Sprites_SetMouseSprite(...) ((void)0)
+#define Driver_Voice_Play(...) ((void)0)
+#define Driver_Voice_IsPlaying() false
+#define Timer_SetTimer(...) ((void)0)
+#define GUI_DrawText_Wrapper(...) ((void)0)
+#define ShadeScreen() ((void)0)
+#define UnshadeScreen() ((void)0)
+#define GUI_Window_BackupScreen(d) ((void)(d))
+#define GUI_Window_Create(d) ((void)(d))
+#define GUI_Window_RestoreScreen(d) ((void)(d), restores++)
+#define Video_Atari_PlacementHide() ((void)0)
+#define GUI_Widget_Viewport_ReleaseCursor() ((void)0)
+#define Video_Atari_CursorDirect() direct
+#define GUI_Widget_GameControls_Click(w) ((void)(w))
+#define Driver_Music_FadeOut() ((void)0)
+#define Sound_Output_Feedback(...) ((void)0)
+#define GUI_PaletteAnimate() ((void)0)
+#define GameOptions_Save() ((void)0)
+#define Structure_Recount() ((void)0)
+#define Unit_Recount() ((void)0)
+#define Sprites_LoadTiles() (loads++)
+#define Sprites_UnloadTiles() (unloads++)
+#define Input_History_Clear() (clears++)
+static bool sleepIdle(void) { return true; }
+static uint16 GUI_Widget_HandleEvents(Widget *w) { assert(w == &modal && reads < 2); return keys[reads++]; }
+static Widget *GUI_Widget_Get_ByIndex(Widget *w, uint16 key) { assert(key & 0x8000); return w; }
+static bool GUI_Widget_SaveLoad_Click(bool save) { assert(!save && restores); return loaded; }
+static bool GUI_YesNo(int str) { assert(str == STR_ARE_YOU_SURE_YOU_WISH_TO_RESTART); return true; }
+static void GUI_DrawInterfaceAndRadar(int screen) { assert(screen == SCREEN_0 && restores); rebuilds++; }
+static void GUI_Widget_MakeNormal(Widget *w, bool click) { assert(w == &options && !click && restores); normal++; }
+static void GUI_Widget_MakeSelected(Widget *w, bool click) { assert(w == &modal && !click && rebuilds); }
+/* PRODUCTION */
+static void check(bool native, unsigned key, bool load_succeeds, bool preserve) {
+    direct = native; loaded = load_succeeds; g_gameMode = GM_NORMAL;
+    reads = restores = rebuilds = normal = clears = loads = unloads = 0;
+    keys[0] = 0x801e + key; keys[1] = 0x8023;
+    assert(!GUI_Widget_Options_Click(&options));
+    assert(restores == reads && rebuilds == !preserve && normal == preserve && clears == preserve);
+    assert(loads == !native && unloads == !native);
+}
+int main(void) {
+    check(true, 5, false, true);  /* Resume. */
+    check(true, 2, false, true);  /* Game Controls, then Resume. */
+    check(true, 0, true, false);  /* Successful load. */
+    check(true, 0, false, false); /* Load did not complete, then Resume. */
+    check(true, 3, false, false); /* Confirm restart. */
+    check(false, 5, false, false);
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="options-resume-") as directory:
+            c_file = Path(directory) / "test.c"
+            binary = Path(directory) / "test"
+            c_file.write_text(harness.replace("/* PRODUCTION */",
+                                             function(source, "GUI_Widget_Options_Click")))
+            compiler = shlex.split(os.environ.get("CC", "cc"))
+            subprocess.run([*compiler, "-std=c99", "-Wall", "-Wextra", "-Werror",
+                            "-DTOS", str(c_file), "-o", str(binary)], check=True)
+            subprocess.run([str(binary)], check=True)
+
     def test_map_boundaries_yield_scroll_input_and_cursor(self):
         viewport = (ROOT / "src/gui/viewport.c").read_text()
         handler = function((ROOT / "src/gui/widget.c").read_text(), "GUI_Widget_HandleEvents")
