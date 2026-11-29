@@ -35,6 +35,20 @@ typedef struct WSAFlags {
 	BIT_U8 hasPalette:1;                                    /*!< Indicates if the WSA has a palette stored. */
 }  WSAFlags;
 
+/* Values are also layout bits in the PWS5 header. */
+typedef enum WSAPlanarLayout {
+	WSA_PLANAR_COMPACT = 0,
+	WSA_PLANAR_INTRO_CENTER = 4,
+	WSA_PLANAR_INTRO_LEFT = 8
+} WSAPlanarLayout;
+
+static WSAPlanarLayout WSA_ResolvePlanarLayout(WSAPlanarLayout layout, uint16 width, uint16 height)
+{
+	if (width == 304 && height == 120) return layout;
+	if (width == SCREEN_WIDTH && layout == WSA_PLANAR_INTRO_LEFT) return layout;
+	return WSA_PLANAR_COMPACT;
+}
+
 /**
  * The header of a WSA file that is being read.
  */
@@ -51,7 +65,7 @@ typedef struct WSAHeader {
 	uint16 lengthHeader;									/*!< length of file header (8 or 10) */
 #ifdef TOS
 	struct WSAPlanarRecording *planar;
-	bool intro;
+	WSAPlanarLayout intro;
 #endif
 } WSAHeader;
 
@@ -164,7 +178,7 @@ static void WSA_SavePlanar(WSAHeader *header, const char *name)
 	    fwrite_le_uint16(header->width, file) &&
 	    fwrite_le_uint16(header->height, file) &&
 	    fwrite_le_uint16((header->flags.noAnimation ? 1 : 0) |
-	        (header->flags.hasNoFirstFrame ? 2 : 0) | (header->intro ? 4 : 0), file) &&
+	        (header->flags.hasNoFirstFrame ? 2 : 0) | header->intro, file) &&
 	    fwrite_le_uint32(recording->native.format, file) &&
 	    fwrite_le_uint32(recording->mapping, file) &&
 	    fwrite(recording->colours, 1, sizeof(recording->colours), file) == sizeof(recording->colours);
@@ -181,7 +195,7 @@ static void WSA_SavePlanar(WSAHeader *header, const char *name)
 }
 
 static void *WSA_LoadPlanar(const char *filename, const char *name, void *wsa, uint32 wsaSize,
-	bool intro, bool firstOnly)
+	WSAPlanarLayout intro, bool firstOnly)
 {
 	FILE *file = fopendatadir(SEARCHDIR_PERSONAL_DATA_DIR, name, "rb");
 	WSAPlanarRecording *recording = NULL;
@@ -212,11 +226,11 @@ static void *WSA_LoadPlanar(const char *filename, const char *name, void *wsa, u
 	if (size < 52 || !fread_le_uint16(&frames, file) || !fread_le_uint16(&width, file) ||
 	    !fread_le_uint16(&height, file) || !fread_le_uint16(&flags, file) ||
 	    frames == 0 || frames > 0x7fff || width == 0 || width > SCREEN_WIDTH ||
-	    height == 0 || height > SCREEN_HEIGHT || flags > 7 ||
+	    height == 0 || height > SCREEN_HEIGHT || flags > 15 ||
 	    !fread_le_uint32(&format, file) || !fread_le_uint32(&mapping, file) ||
 	    fread(colours, 1, sizeof(colours), file) != sizeof(colours)) goto fail;
-	intro = intro && width == 304 && height == 120;
-	if (((flags & 4) != 0) != intro) {
+	intro = WSA_ResolvePlanarLayout(intro, width, height);
+	if ((flags & 12) != intro) {
 		failure = "incompatible intro canvas layout";
 		goto fail;
 	}
@@ -466,7 +480,7 @@ static uint16 WSA_GotoNextFrame(void *wsa, uint16 frame, uint8 *dst)
  * @return Address of loaded WSA file, or NULL.
  */
 static void *WSA_LoadFileInternal(const char *filename, void *wsa, uint32 wsaSize,
-	bool reserveDisplayFrame, bool allowPlanar, bool intro, bool firstOnly)
+	bool reserveDisplayFrame, bool allowPlanar, WSAPlanarLayout intro, bool firstOnly)
 {
 	WSAFlags flags;
 	WSAFileHeader fileheader;
@@ -526,7 +540,7 @@ static void *WSA_LoadFileInternal(const char *filename, void *wsa, uint32 wsaSiz
 		File_Close(fileno);
 		return NULL;
 	}
-	intro = intro && fileheader.width == 304 && fileheader.height == 120;
+	intro = WSA_ResolvePlanarLayout(intro, fileheader.width, fileheader.height);
 
 	lengthPalette = 0;
 	if (fileheader.hasPalette) {
@@ -653,20 +667,25 @@ static void *WSA_LoadFileInternal(const char *filename, void *wsa, uint32 wsaSiz
 
 void *WSA_LoadFile(const char *filename, void *wsa, uint32 wsaSize, bool reserveDisplayFrame, bool allowPlanar)
 {
-	return WSA_LoadFileInternal(filename, wsa, wsaSize, reserveDisplayFrame, allowPlanar, false, false);
+	return WSA_LoadFileInternal(filename, wsa, wsaSize, reserveDisplayFrame, allowPlanar, WSA_PLANAR_COMPACT, false);
 }
 
 #ifdef TOS
-void *WSA_LoadIntro(const char *filename, bool reserveDisplayFrame)
+void *WSA_LoadIntro(const char *filename, bool reserveDisplayFrame, uint16 x)
 {
-	return WSA_LoadFileInternal(filename, NULL, 1, reserveDisplayFrame, true, true, false);
+	if (x != 0 && x != 8) {
+		Warning("Intro WSA %s: unsupported native x position\n", filename);
+		return NULL;
+	}
+	return WSA_LoadFileInternal(filename, NULL, 1, reserveDisplayFrame, true,
+	    x == 8 ? WSA_PLANAR_INTRO_CENTER : WSA_PLANAR_INTRO_LEFT, false);
 }
 
 bool WSA_PresentPlanarPreview(const char *filename, void *workspace, uint32 workspaceSize,
 	uint16 x, uint16 y, uint16 width, uint16 height)
 {
 	WSAHeader *header = WSA_LoadFileInternal(filename, workspace, workspaceSize,
-	    false, true, false, true);
+	    false, true, WSA_PLANAR_COMPACT, true);
 	bool presented = false;
 	if (header != NULL && header->planar != NULL) {
 		if (header->width == width && header->height == height)
@@ -680,9 +699,9 @@ bool WSA_PresentPlanarPreview(const char *filename, void *workspace, uint32 work
 }
 
 static void WSA_EncodePlanarFrame(WSAPlanarRecording *recording, const uint8 *chunky,
-	uint16 *pixels, uint16 width, uint16 height, bool intro)
+	uint16 *pixels, uint16 width, uint16 height, WSAPlanarLayout intro)
 {
-	uint16 row, x, left = intro ? 8 : 0;
+	uint16 row, x, left = intro == WSA_PLANAR_INTRO_CENTER ? 8 : 0;
 	const AtariDitherSource source = {chunky, intro ? SCREEN_WIDTH : width,
 	    height, SCREEN_WIDTH, -(int16)left, 0, 1, 1};
 	for (row = 0; row < height; row++) {
@@ -694,8 +713,11 @@ static void WSA_EncodePlanarFrame(WSAPlanarRecording *recording, const uint8 *ch
 	Video_Atari_PreparePlanar(&source, NULL, pixels);
 	if (intro) {
 		/* Border black is a native pen, not the current mapping of slot zero. */
-		Video_Atari_PaintPlanar(pixels, SCREEN_WIDTH / 4, 0, 0, 8, height, NULL, 0, 0, 0, 0);
-		Video_Atari_PaintPlanar(pixels, SCREEN_WIDTH / 4, 312, 0, 8, height, NULL, 0, 0, 0, 0);
+		if (left != 0)
+			Video_Atari_PaintPlanar(pixels, SCREEN_WIDTH / 4, 0, 0, left, height, NULL, 0, 0, 0, 0);
+		if (left + width < SCREEN_WIDTH)
+			Video_Atari_PaintPlanar(pixels, SCREEN_WIDTH / 4, left + width, 0,
+			    SCREEN_WIDTH - left - width, height, NULL, 0, 0, 0, 0);
 	}
 }
 
@@ -737,7 +759,7 @@ static bool WSA_PreparePlanarSeeded(void *wsa, uint16 width, uint16 height, cons
 	if (recording->frames[0] == NULL) goto cleanup;
 
 	memcpy(saved, header->buffer, header->bufferLength);
-	image = chunky + (header->intro ? 8 : 0);
+	image = chunky + (header->intro == WSA_PLANAR_INTRO_CENTER ? 8 : 0);
 	if (seed != NULL) {
 		uint16 row;
 		for (row = 0; row < height; row++)
@@ -867,7 +889,7 @@ bool WSA_PresentPlanarRegion(void *wsa, uint16 x, uint16 y,
 	if (header->intro) WSA_RetainIntroFrame(header);
 	return Video_Atari_PresentPlanarSubRect(
 	    header->planar->pixels + (uint32)top * header->planar->groups * 4,
-	    header->planar->groups * 8, left + (header->intro ? 8 : 0),
+	    header->planar->groups * 8, left + (header->intro == WSA_PLANAR_INTRO_CENTER ? 8 : 0),
 	    x + left, y + top, width, height);
 }
 
@@ -884,7 +906,7 @@ bool WSA_PresentPlanar(void *wsa, uint16 x, uint16 y,
 	    (overlay == NULL) != (masks == NULL)) return false;
 	recording = header->planar;
 	if (header->intro) {
-		if (x != 8 || overlay != NULL) {
+		if (x != (header->intro == WSA_PLANAR_INTRO_CENTER ? 8 : 0) || overlay != NULL) {
 			Warning("Intro WSA %s: unsupported native publication\n", header->filename);
 			return false;
 		}
@@ -1034,7 +1056,8 @@ bool WSA_DisplayFrame(void *wsa, uint16 frameNext, uint16 posX, uint16 posY, Scr
 	if (frameNext >= header->frames) return false;
 #ifdef TOS
 	if (header->planar != NULL && header->intro &&
-	    (posX != 8 || (uint32)posY + header->height > SCREEN_HEIGHT)) {
+	    (posX != (header->intro == WSA_PLANAR_INTRO_CENTER ? 8 : 0) ||
+	     (uint32)posY + header->height > SCREEN_HEIGHT)) {
 		Warning("Intro WSA %s: unsupported screen position\n", header->filename);
 		return false;
 	}
@@ -1047,14 +1070,35 @@ bool WSA_DisplayFrame(void *wsa, uint16 frameNext, uint16 posX, uint16 posY, Scr
 		dst += posX + posY * SCREEN_WIDTH;
 	}
 
+#ifdef TOS
+	if (header->planar != NULL && header->intro) {
+		WSAPlanarRecording *recording = header->planar;
+		if (GFX_Screen_Get_ByIndex(screenID) == GFX_Screen_Get_ByIndex(SCREEN_0)) {
+			uint16 *screen = Video_Atari_LiveBegin(0, posY, SCREEN_WIDTH, header->height);
+			if (recording->screen != screen) {
+				WSA_RetainIntroFrame(header);
+				/* Seed live playback from the verified frame, not the off-screen accumulator. */
+				memcpy(screen, header->frameCurrent == header->frames ?
+				    recording->frames[0] : recording->pixels,
+				    (uint32)recording->groups * header->height * 8);
+				recording->screen = screen;
+			}
+		} else {
+			WSA_RetainIntroFrame(header);
+		}
+	}
+#endif
+
 	if (header->frameCurrent == header->frames) {
 #ifdef TOS
 		if (header->planar != NULL) {
+			WSAPlanarRecording *recording = header->planar;
 			uint16 row;
-			memcpy(header->planar->pixels, header->planar->frames[0],
-			       (uint32)header->planar->groups * header->height * 8);
+			if (recording->screen == NULL)
+				memcpy(recording->pixels, recording->frames[0],
+				    (uint32)recording->groups * header->height * 8);
 			for (row = 0; row < header->height; row++)
-				header->planar->dirty[row] = (1UL << header->planar->groups) - 1;
+				recording->dirty[row] = (1UL << recording->groups) - 1;
 		} else
 #endif
 		{
@@ -1069,23 +1113,6 @@ bool WSA_DisplayFrame(void *wsa, uint16 frameNext, uint16 posX, uint16 posY, Scr
 
 		header->frameCurrent = 0;
 	}
-
-#ifdef TOS
-	if (header->planar != NULL && header->intro) {
-		WSAPlanarRecording *recording = header->planar;
-		if (GFX_Screen_Get_ByIndex(screenID) == GFX_Screen_Get_ByIndex(SCREEN_0)) {
-			uint16 *screen = Video_Atari_LiveBegin(0, posY, SCREEN_WIDTH, header->height);
-			if (recording->screen != screen) {
-				WSA_RetainIntroFrame(header);
-				memcpy(screen, recording->pixels,
-				    (uint32)recording->groups * header->height * 8);
-				recording->screen = screen;
-			}
-		} else {
-			WSA_RetainIntroFrame(header);
-		}
-	}
-#endif
 
 	frameDiff = abs(header->frameCurrent - frameNext);
 	direction = 1;

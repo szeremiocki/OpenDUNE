@@ -27,7 +27,7 @@ extern bool WSA_DisplayFrame(void *wsa, uint16 frameNext, uint16 posX, uint16 po
  * canvas; other geometries stay compact. SCREEN_0 becomes the XOR accumulator
  * for a padded canvas until an offscreen operation.
  * The caller must not overwrite that window during direct playback. */
-extern void *WSA_LoadIntro(const char *filename, bool reserveDisplayFrame);
+extern void *WSA_LoadIntro(const char *filename, bool reserveDisplayFrame, uint16 x);
 /* Publish frame 0 into an exact-size preview pane. On a miss, prepare and save
  * the full animation for other callers, then publish only its first image. */
 extern bool WSA_PresentPlanarPreview(const char *filename, void *workspace, uint32 workspaceSize,

@@ -1157,6 +1157,16 @@ static void Video_Atari_HwPaletteRamp(const uint8 *target, int16 ticksOfAnimatio
 	int i;
 	bool progress;
 
+	if (ticksOfAnimation == 0) {
+		for (i = 0; i < 16; i++) {
+			const uint8 *pen = target + i * 3;
+			if (memcmp(s_hwPalette + i * 3, pen, 3) != 0)
+				Setcolor(i, Video_Atari_HwColorWord(pen[0], pen[1], pen[2]));
+		}
+		memcpy(s_hwPalette, target, sizeof(s_hwPalette));
+		return;
+	}
+
 	for (i = 0; i < 16*3; i++) {
 		int16 diff = (int16)target[i] - (int16)s_hwPalette[i];
 		if (diff < 0) diff = -diff;
@@ -1302,36 +1312,15 @@ bool Video_Atari_TryPaletteFadeUniform(uint8 *data, const uint8 *palette, int16 
 #endif
 
 	if (toUniform < 0 && fromUniform < 0) {
-		/* Neither end of the fade is a uniform colour - falls back to the
-		 * original software-only quantize path below, which only ever
-		 * rebuilds the chunky->pen LUT and never touches Setcolor(). That
-		 * path implicitly
-		 * assumes the 16 hardware registers already sit at the fixed
-		 * catalog brightness (their historical, pre-hw-fade invariant).
-		 * If a previous uniform-target fade-out (or an Options-menu shade)
-		 * left the registers anywhere else - e.g. ramped down to literal
-		 * black - restore them to the catalog now, instantly, so the
-		 * fallback quantize path still displays correctly. */
+		/* Neither end of the fade is uniform. The software quantizer
+		 * assumes the hardware pens are at their catalog brightness. */
 		uint8 catalogHw[16*3];
-		bool atCatalog = true;
-
 		for (i = 0; i < 16; i++) {
 			catalogHw[i*3+0] = (s_palette4BitPC[i*4+0] >> 3) & 7;
 			catalogHw[i*3+1] = (s_palette4BitPC[i*4+1] >> 3) & 7;
 			catalogHw[i*3+2] = (s_palette4BitPC[i*4+2] >> 3) & 7;
 		}
-		for (i = 0; i < 16*3 && atCatalog; i++) {
-			if (s_hwPalette[i] != catalogHw[i]) atCatalog = false;
-		}
-		if (!atCatalog) {
-#ifdef PALETTE_FADE_DEBUG
-			Warning("PaletteFade: restoring hw registers to catalog (fallback path)\n");
-#endif
-			memcpy(s_hwPalette, catalogHw, sizeof(s_hwPalette));
-			for (i = 0; i < 16; i++) {
-				Setcolor(i, Video_Atari_HwColorWord(s_hwPalette[i*3+0], s_hwPalette[i*3+1], s_hwPalette[i*3+2]));
-			}
-		}
+		Video_Atari_HwPaletteRamp(catalogHw, 0);
 		return false;	/* not a uniform-target fade */
 	}
 

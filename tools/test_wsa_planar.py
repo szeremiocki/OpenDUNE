@@ -167,6 +167,7 @@ int main(void) {
     def test_native_intro_playback_budget_and_tail_pacing(self):
         source = (ROOT / "src/cutscene.c").read_text()
         playback = function(source, "GameLoop_PlayAnimation")
+        intro = function(source, "GameLoop_GameIntroAnimation")
         harness = r"""
 #include <assert.h>
 #include <stdarg.h>
@@ -187,8 +188,18 @@ static uint16 s_subtitleIndex;
 static uint8 palette[768], g_palette_998A[768];
 uint8 *g_palette1 = palette;
 static uint8 screens[4][64000];
-static bool direct = true, skip;
+static bool direct = true, skip, mono, title;
+static unsigned paletteRestores, presentsTicks;
+uint8 g_paletteActive[256 * 3];
 bool g_canSkipIntro;
+enum { SELECTIONTYPE_INTRO, SELECTIONTYPE_MENTAT };
+const HouseAnimation_Animation g_table_houseAnimation_animation[HOUSEANIMATION_MAX][32] = {
+    [HOUSEANIMATION_INTRO] = {{"", 20, 10, HOUSEANIM_FLAGS_DISPLAYFRAME},
+        {"INTRO1", 30, 0, HOUSEANIM_FLAGS_MODE2 | HOUSEANIM_FLAGS_POS0_0 |
+                         HOUSEANIM_FLAGS_DISPLAYFRAME}}
+};
+const HouseAnimation_Subtitle g_table_houseAnimation_subtitle[HOUSEANIMATION_MAX][32] = {0};
+const HouseAnimation_SoundEffect g_table_houseAnimation_soundEffect[HOUSEANIMATION_MAX][90] = {0};
 static char logs[4096];
 static void Warning(const char *format, ...) {
     va_list ap; va_start(ap, format);
@@ -206,23 +217,50 @@ static void sleepIdle(void) {
 }
 static bool Video_Atari_CursorDirect(void) { return direct; }
 static void Video_Atari_PresentPalette(uint8 *p) { assert(p == g_palette1); }
+static bool Video_Atari_Mono(void) { return mono; }
+static bool Video_Atari_PresentEnter(void) { return direct; }
+static void Video_Atari_PresentLeave(void) {}
+static void GUI_ChangeSelectionType(int selection) { (void)selection; }
+static void Gameloop_Logos(void) { g_paletteActive[0] = 0; }
+static void Music_Play(int song) { assert(song == 0x1B); }
+static void Driver_Music_FadeOut(void) {}
+static void GameLoop_PrepareAnimation(const HouseAnimation_Subtitle *s, uint16 id,
+                                      const HouseAnimation_SoundEffect *e, bool staticPalette) {
+    assert(s && e && id == 0x4A && staticPalette);
+}
+static void GameLoop_FinishAnimation(void) {}
 void *GFX_Screen_Get_ByIndex(Screen screen) { return screens[screen]; }
 uint16 GFX_Screen_GetSize_ByIndex(Screen screen) { (void)screen; return 64000; }
 static void GUI_ClearScreen(Screen screen) { (void)screen; }
-static void GameLoop_PlaySubtitle(uint8 step) { assert(step == 0); }
+static void GameLoop_PlaySubtitle(uint8 step) {
+    if (title && step == 0) {
+        assert(loads == 0);
+        assert(paletteRestores == (mono ? 0u : 1u));
+        presentsTicks++;
+    } else {
+        assert(step == (title ? 1 : 0));
+    }
+}
 static uint16 GameLoop_PalettePart_Update(bool finish) { (void)finish; speechPumps++; return 0; }
 static void GameLoop_CopySubtitlePalette(uint8 *p) { (void)p; }
 static void GUI_SetPaletteAnimated(uint8 *p, int16 ticks) {
-    (void)p; (void)ticks; wallMs += paletteMs; sleepIdle();
+    if (ticks == 0) {
+        assert(title && !mono && loads == 0 && presentsTicks == 0 && p == g_palette1);
+        memcpy(g_paletteActive, p, sizeof(g_paletteActive));
+        paletteRestores++;
+        return;
+    }
+    wallMs += paletteMs; sleepIdle();
 }
 static uint16 Input_Keyboard_NextKey(void) { return skip || shownCount >= skipAfter; }
 void *WSA_LoadFile(const char *name, void *wsa, uint32 size, bool reserve, bool allow) {
     (void)size; (void)reserve; (void)allow;
-    assert(!strcmp(name, "INTRO8A.WSA"));
+    assert(!strcmp(name, title ? "INTRO1.WSA" : "INTRO8A.WSA"));
     wallMs += loadMs; loads++;
     return wsa == NULL ? screens[SCREEN_3] : wsa;
 }
-void *WSA_LoadIntro(const char *name, bool reserve) {
+void *WSA_LoadIntro(const char *name, bool reserve, uint16 x) {
+    assert(x == (title ? 0 : 8));
     return WSA_LoadFile(name, NULL, 1, reserve, true);
 }
 bool WSA_IsContinuation(void *wsa) { (void)wsa; return false; }
@@ -231,9 +269,11 @@ bool WSA_PreparePlanarContinuation(void *wsa, const char *const *parents, uint16
 }
 WSAFrameFormat WSA_GetFrameFormat(void *wsa) { assert(wsa); return WSA_FRAME_PLANAR; }
 uint16 WSA_GetFrameCount(void *wsa) { assert(wsa); return sourceFrames; }
-void WSA_Unload(void *wsa) { assert(wsa); }
+void WSA_Unload(void *wsa) { (void)wsa; }
 bool WSA_DisplayFrame(void *wsa, uint16 frame, uint16 x, uint16 y, Screen screen) {
-    assert(wsa && x == 8 && y == 24);
+    if (wsa == NULL) return false;
+    assert(wsa && x == (title ? 0 : 8) && y == (title ? 0 : 24));
+    if (title && !mono) assert(paletteRestores == 1 && g_paletteActive[0] == g_palette1[0]);
     if (frame >= sourceFrames) return false;
     wallMs += drawMs;
     if (frame == 1) wallMs += stallMs;
@@ -262,10 +302,12 @@ static void GUI_Screen_FadeIn2(int x, int y, int width, int height,
     GUI_Screen_FadeIn(1, y, x / 8, y, width / 8, height, src, dst);
 }
 /* PLAYBACK */
+/* INTRO */
 static void reset(void) {
     g_timerGUI = g_timerTimeout = wallMs = processedTicks = 0;
     shownCount = loads = fades = speechPumps = frameAttempt = 0;
     loadMs = dissolveMs = stallMs = paletteMs = 0;
+    paletteRestores = presentsTicks = 0;
     sourceFrames = 16; drawMs = 1; skip = false; skipAfter = 128; g_canSkipIntro = true;
     logs[0] = '\0';
 }
@@ -316,6 +358,16 @@ int main(void) {
     GameLoop_PlayAnimation(scene, false);
     assert(shownCount == 15 && logs[0] == '\0');
     assert(shown[2] - shown[1] < 20);
+    title = true;
+    reset();
+    g_palette1[0] = 42;
+    GameLoop_GameIntroAnimation();
+    assert(paletteRestores == 1 && presentsTicks == 10 && shownCount == sourceFrames && fades == 0);
+    mono = true;
+    reset();
+    g_paletteActive[0] = 0;
+    GameLoop_GameIntroAnimation();
+    assert(paletteRestores == 0 && presentsTicks == 10 && g_paletteActive[0] == 0 && shownCount == sourceFrames);
     return 0;
 }
 """
@@ -323,7 +375,8 @@ int main(void) {
                    .replace("HOUSE_HEADER", str(ROOT / "src/house.h"))
                    .replace("WSA_HEADER", str(ROOT / "src/wsa.h"))
                    .replace("MATH_HEADER", str(ROOT / "src/os/math.h"))
-                   .replace("/* PLAYBACK */", playback))
+                   .replace("/* PLAYBACK */", playback)
+                   .replace("/* INTRO */", intro))
         with tempfile.TemporaryDirectory(prefix="intro-timing-") as directory:
             c_file, binary = Path(directory) / "test.c", Path(directory) / "test"
             c_file.write_text(harness)
@@ -333,6 +386,102 @@ int main(void) {
                                       *flags, "-I", str(ROOT / "include"), str(c_file),
                                       "-o", str(binary)], check=True)
             subprocess.run([str(binary)], check=True)
+
+    def test_static_logo_planar_cache(self):
+        source = (ROOT / "src/cutscene.c").read_text()
+        production = source[source.index("typedef struct LogoCacheHeader"):
+                            source.index("\n#endif", source.index("typedef struct LogoCacheHeader"))]
+        harness = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+typedef uint8_t uint8;
+typedef uint16_t uint16;
+typedef uint32_t uint32;
+typedef struct { uint32 format; } VideoAtariPlanarCacheInfo;
+enum { SCREEN_1 = 1, SCREEN_2 = 2, SCREEN_WIDTH = 320, SCREEN_HEIGHT = 200,
+       ATARI_PLANAR_RLE_MAX_BYTES = 32002, FILE_MODE_READ = 0, FILE_INVALID = 255,
+       SEARCHDIR_PERSONAL_DATA_DIR = 0 };
+#define READ_LE_UINT16(p) ((p)[0] | ((p)[1] << 8))
+#define Warning(...) ((void)0)
+static uint16 screens[2][32000];
+static uint8 g_palette_998A[768], assetColour = 7, mappedColour;
+static bool mono, embedded = true, writable = true;
+static unsigned loads, rleShows;
+static void *GFX_Screen_Get_ByIndex(int screen) { return screens[screen - 1]; }
+static uint8 File_Open(const char *name, int mode) {
+    assert(strcmp(name, "AND.ENG") == 0 && mode == FILE_MODE_READ);
+    return 0;
+}
+static uint32 File_Read(uint8 file, void *out, uint32 bytes) {
+    assert(file == 0);
+    memset(out, 0, bytes);
+    if (bytes == 10) ((uint8 *)out)[9] = embedded ? 3 : 0;
+    else { assert(bytes == 768 && embedded); ((uint8 *)out)[0] = assetColour; }
+    return bytes;
+}
+static void File_Close(uint8 file) { assert(file == 0); }
+static FILE *fopendatadir(int dir, const char *name, const char *mode) {
+    assert(dir == SEARCHDIR_PERSONAL_DATA_DIR);
+    assert(strcmp(name, mono ? "ANDENG.RLM" : "ANDENG.RLP") == 0);
+    return mode[0] == 'w' && !writable ? NULL : fopen(name, mode);
+}
+static void File_Delete_Personal(const char *name) { remove(name); }
+static bool Video_Atari_Mono(void) { return mono; }
+static void Video_Atari_GetPlanarCacheInfo(VideoAtariPlanarCacheInfo *info) {
+    info->format = mono ? 1 : 4;
+}
+static void Video_Atari_PresentPalette(const uint8 *palette) { mappedColour = palette[0]; }
+static uint32 Video_Atari_PlanarMappingHash(const uint8 *used) {
+    assert(used[0] == 1 && used[31] == 0);
+    return mappedColour;
+}
+static unsigned Sprites_LoadImage(const char *name, int screen, uint8 *palette) {
+    assert(strcmp(name, "AND.ENG") == 0 && screen == SCREEN_1);
+    if (embedded) palette[0] = assetColour;
+    memset(screens[0], 0, sizeof(screens[0]));
+    loads++;
+    return 8;
+}
+static void Video_Atari_EncodePlanar(const uint8 *raw, uint16 *page, uint16 w, uint16 h) {
+    assert(raw == (uint8 *)screens[0] && page == screens[1] && w == 320 && h == 200);
+    page[0] = mappedColour;
+}
+static uint16 Video_Atari_PackPlanarRlePage(const uint16 *page, uint16 *stream) {
+    stream[0] = page[0];
+    return 2;
+}
+static bool Video_Atari_PresentPlanarRlePage(const uint16 *stream, uint16 bytes) {
+    if (bytes != 2 || stream[0] != mappedColour) return false;
+    rleShows++;
+    return true;
+}
+/* LOGO */
+int main(void) {
+    assert(GameLoop_PresentPlanarLogo("AND.ENG") && loads == 1 && rleShows == 1);
+    g_palette_998A[0] = 2;
+    assert(GameLoop_PresentPlanarLogo("AND.ENG") && loads == 1 && rleShows == 2);
+    assert(g_palette_998A[0] == 7);
+    assetColour = 8;
+    assert(GameLoop_PresentPlanarLogo("AND.ENG") && loads == 2 && rleShows == 3);
+    FILE *cache = fopen("ANDENG.RLP", "wb");
+    assert(cache && fclose(cache) == 0);
+    assert(GameLoop_PresentPlanarLogo("AND.ENG") && loads == 3 && rleShows == 4);
+    mono = true; writable = false; embedded = false; g_palette_998A[0] = 9;
+    assert(GameLoop_PresentPlanarLogo("AND.ENG") && loads == 4 && rleShows == 5);
+    assert(mappedColour == 9);
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="planar-logo-") as directory:
+            c_file, binary = Path(directory) / "test.c", Path(directory) / "test"
+            c_file.write_text(harness.replace("/* LOGO */", production))
+            compiler = shlex.split(os.environ.get("CC", "cc"))
+            subprocess.run(compiler + ["-std=c99", "-O2", "-Wall", "-Wextra", "-Werror",
+                                       str(c_file), "-o", str(binary)], check=True)
+            subprocess.run([str(binary)], cwd=directory, check=True)
 
     def test_original_and_planar_replay(self):
         video = (ROOT / "src/video/video_atari.c").read_text()
@@ -403,7 +552,7 @@ static void checked_free(void *p) {
 #include "CODEC_HEADER"
 static unsigned decompressions, imageCopies;
 static void *counted_memcpy(void *dst, const void *src, size_t size) {
-    if (size == 19200) imageCopies++;
+    if (size == 19200 || size == 17920) imageCopies++;
     return memcpy(dst, src, size);
 }
 static uint16 counted_format80(uint8 *dst, const uint8 *src, uint16 size) {
@@ -443,7 +592,7 @@ static void Video_Atari_PublishNativeRect(const uint16 *, const uint16 *,
 #define Video_Atari_RestoreTileCursor() ((void)0)
 enum { MCH_ST, MCH_STE, MCH_MEGA_STE, MCH_TT, MCH_FALCON };
 static int s_machine_type = MCH_STE;
-static bool s_presentMode, s_screen_needrepaint;
+static bool s_presentMode, s_screen_needrepaint, s_minimapPaletteChanged;
 static unsigned s_paletteGeneration;
 #define s_palette4BitMap pens
 static uint8 s_paletteMonoCoverage[256];
@@ -828,6 +977,36 @@ static void check_padded_image(WSAHeader *wsa) {
                 assert(native_pixel(wsa->planar->pixels, 80, x, row, p) == expected);
             }
 }
+static void exercise_left_intro(const char *name) {
+    memset(screens[SCREEN_1], 0, sizeof(screens[SCREEN_1]));
+    for (unsigned i = 0; i < 16000; i++) visible[i] = 0xa55a;
+    WSAHeader *original = WSA_LoadFile(name, NULL, 1, false, false);
+    WSAHeader *compact = WSA_LoadFile(name, NULL, 1, true, true);
+    assert(original && compact && compact->intro == WSA_PLANAR_COMPACT);
+    WSA_Unload(compact);
+    unsigned beforeWrites = cacheWrites;
+    WSAHeader *live = WSA_LoadIntro(name, true, 0);
+    assert(live && live->intro == WSA_PLANAR_INTRO_LEFT && live->planar->groups == 20);
+    assert(live->planar->composed == NULL && cacheWrites == beforeWrites + 1);
+    WSA_Unload(live);
+    live = WSA_LoadIntro(name, true, 0);
+    assert(live && live->intro == WSA_PLANAR_INTRO_LEFT && cacheWrites == beforeWrites + 1);
+    assert(!WSA_DisplayFrame(live, 0, 8, 24, SCREEN_0));
+    unsigned copies = imageCopies, runs = copyRuns, presents = publications;
+    for (unsigned step = 0; step <= live->frames; step++) {
+        unsigned frame = step % live->frames;
+        assert(WSA_DisplayFrame(original, frame, 0, 0, SCREEN_1));
+        unsigned reads = fileReads, decodes = decompressions, conversions = encodes;
+        assert(WSA_DisplayFrame(live, frame, 0, 0, SCREEN_0));
+        assert(live->planar->screen == visible);
+        assert(imageCopies == copies + 1);
+        assert(copyRuns == runs && publications == presents);
+        assert(fileReads == reads && decompressions == decodes && encodes == conversions);
+        check_window(live, 0, 0, true);
+    }
+    WSA_Unload(live);
+    WSA_Unload(original);
+}
 static void exercise_padded_intro(const char *name, const char *const *parents, unsigned count) {
     cursorActive = false;
     memset(screens, 0, sizeof(screens));
@@ -840,7 +1019,7 @@ static void exercise_padded_intro(const char *name, const char *const *parents, 
     assert(compact->planar && compact->planar->groups == 19 && !compact->intro);
     WSA_Unload(compact);
     unsigned beforeWarnings = warnings, beforeWrites = cacheWrites;
-    WSAHeader *prepared = WSA_LoadIntro(name, true);
+    WSAHeader *prepared = WSA_LoadIntro(name, true, 8);
     assert(prepared && prepared->intro && warnings == beforeWarnings + 1);
     if (count != 0) assert(WSA_PreparePlanarContinuation(prepared, parents, count));
     assert(prepared->planar && prepared->planar->groups == 20 && prepared->planar->composed == NULL);
@@ -928,7 +1107,7 @@ static void exercise_padded_intro(const char *name, const char *const *parents, 
     WSA_Unload(original);
     assert(rename(name, "PADDED.TMP") == 0);
     unsigned beforeReads = fileReads, beforeDecodes = decompressions, beforeEncodes = encodes;
-    WSAHeader *cached = WSA_LoadIntro(name, false);
+    WSAHeader *cached = WSA_LoadIntro(name, false, 8);
     assert(cached && cached->intro && cached->planar && cached->buffer == NULL);
     assert(WSA_IsContinuation(cached) == (count != 0));
     assert(fileReads == beforeReads && decompressions == beforeDecodes && encodes == beforeEncodes);
@@ -948,7 +1127,7 @@ static void exercise_padded_intro(const char *name, const char *const *parents, 
     if (count != 0) assert(WSA_PreparePlanarContinuation(compact, parents, count));
     assert(compact->planar && compact->planar->groups == 19);
     WSA_Unload(compact);
-    prepared = WSA_LoadIntro(name, false);
+    prepared = WSA_LoadIntro(name, false, 8);
     assert(prepared && prepared->intro);
     if (count != 0) assert(WSA_PreparePlanarContinuation(prepared, parents, count));
     assert(prepared->planar && prepared->planar->groups == 20);
@@ -1287,9 +1466,9 @@ int main(int argc, char **argv) {
             assert(rename(names[i], "COEXIST.TMP") == 0);
             unsigned oldReads = fileReads, oldEncodes = encodes, oldWrites = cacheWrites;
             WSAHeader *cached = i == 0 ? WSA_LoadFile(names[i], NULL, 0, false, true) :
-                WSA_LoadIntro(names[i], false);
+                WSA_LoadIntro(names[i], false, 8);
             assert(cached && cached->planar && cached->buffer == NULL);
-            assert(cached->intro == (i == 1));
+            assert(cached->intro == (i == 1 ? WSA_PLANAR_INTRO_CENTER : WSA_PLANAR_COMPACT));
             assert(fileReads == oldReads && encodes == oldEncodes && cacheWrites == oldWrites);
             WSA_Unload(cached);
             assert(rename("COEXIST.TMP", names[i]) == 0 && liveAllocations == 0);
@@ -1311,6 +1490,7 @@ int main(int argc, char **argv) {
     exercise_intro("CONT1.WSA", one, 1);
     exercise_intro("CONT2.WSA", two, 2);
     exercise_padded_intro("PADDED.WSA", NULL, 0);
+    exercise_left_intro("LEFT.WSA");
     const char *paddedParents[] = {"PADDED.WSA"};
     exercise_padded_intro("PADCONT.WSA", paddedParents, 1);
     if (File_Exists("INTRO1.WSA")) {
@@ -1319,6 +1499,7 @@ int main(int argc, char **argv) {
             "INTRO10.WSA", "INTRO11.WSA", "WESTWOOD.WSA"};
         for (unsigned i = 0; i < sizeof(independent) / sizeof(*independent); i++)
             exercise_intro(independent[i], NULL, 0);
+        exercise_left_intro("WESTWOOD.WSA");
         const char *seven[] = {"INTRO7A.WSA"}, *eight[] = {"INTRO8A.WSA", "INTRO8B.WSA"};
         exercise_intro("INTRO7B.WSA", seven, 1);
         exercise_intro("INTRO8B.WSA", eight, 1);
@@ -1393,6 +1574,7 @@ int main(int argc, char **argv) {
             for name in ("CONT1.WSA", "CONT2.WSA"):
                 (folder / name).write_bytes(continuation_fixture())
             (folder / "PADDED.WSA").write_bytes(intro_fixture())
+            (folder / "LEFT.WSA").write_bytes(intro_fixture())
             (folder / "PADCONT.WSA").write_bytes(continuation_fixture(intro_fixture()))
             intro = ROOT / "INTRO.PAK"
             if intro.exists():

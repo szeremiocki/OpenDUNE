@@ -5,6 +5,7 @@
 #include <string.h>
 #include "types.h"
 #include "os/common.h"
+#include "os/endian.h"
 #include "os/error.h"
 #include "os/math.h"
 #include "os/sleep.h"
@@ -402,8 +403,8 @@ static void GameLoop_PlayAnimation(const HouseAnimation_Animation *animation, bo
 
 			snprintf(filenameBuffer, sizeof(filenameBuffer), "%.8s.WSA", animation->string);
 #ifdef TOS
-			if (native && posX == 8 && posY == 24)
-				wsa = WSA_LoadIntro(filenameBuffer, wsaReservedDisplayFrame);
+			if (native)
+				wsa = WSA_LoadIntro(filenameBuffer, wsaReservedDisplayFrame, posX);
 			else
 #endif
 			wsa = WSA_LoadFile(filenameBuffer, wsa, wsaSize, wsaReservedDisplayFrame, allowPlanar);
@@ -1095,25 +1096,120 @@ void GameLoop_GameEndAnimation(void)
 	GameLoop_GameCredits();
 }
 
+#ifdef TOS
+typedef struct LogoCacheHeader {
+	char magic[4];
+	uint32 format, mapping;
+	uint8 colours[32];
+	uint16 bytes;
+} LogoCacheHeader;
+
+/* A CPS without a palette inherits the previous logo's palette. */
+static bool GameLoop_ReadLogoPalette(const char *filename, uint8 palette[768])
+{
+	uint8 header[10];
+	uint8 file = File_Open(filename, FILE_MODE_READ);
+	bool valid;
+
+	if (file == FILE_INVALID) return false;
+	valid = File_Read(file, header, sizeof(header)) == sizeof(header);
+	if (valid) {
+		uint16 bytes = READ_LE_UINT16(header + 8);
+		valid = bytes == 0 || (bytes == 768 && File_Read(file, palette, 768) == 768);
+	}
+	File_Close(file);
+	return valid;
+}
+
+static bool GameLoop_PresentPlanarLogo(const char *filename)
+{
+	VideoAtariPlanarCacheInfo native;
+	LogoCacheHeader header;
+	char name[13];
+	const char *suffix = strrchr(filename, '.');
+	uint16 *stream = GFX_Screen_Get_ByIndex(SCREEN_1);
+	uint16 *page = GFX_Screen_Get_ByIndex(SCREEN_2);
+	uint8 palette[768];
+	const uint8 *raw = (const uint8 *)stream;
+	FILE *file;
+	uint32 i;
+	bool saved;
+
+	if (suffix == NULL) return false;
+	snprintf(name, sizeof(name), "%.*s%.3s.%s", (int)(suffix - filename), filename,
+	    strcmp(suffix, ".CPS") == 0 ? "" : suffix + 1, Video_Atari_Mono() ? "RLM" : "RLP");
+	Video_Atari_GetPlanarCacheInfo(&native);
+	file = fopendatadir(SEARCHDIR_PERSONAL_DATA_DIR, name, "rb");
+	if (file != NULL) {
+		bool hit = fread(&header, sizeof(header), 1, file) == 1 &&
+		    memcmp(header.magic, "LGR1", 4) == 0 && header.format == native.format &&
+		    header.bytes > 0 && header.bytes <= ATARI_PLANAR_RLE_MAX_BYTES &&
+		    fread(stream, 1, header.bytes, file) == header.bytes;
+		fclose(file);
+		memcpy(palette, g_palette_998A, sizeof(palette));
+		if (hit && GameLoop_ReadLogoPalette(filename, palette)) {
+			Video_Atari_PresentPalette(palette);
+			if (header.mapping == Video_Atari_PlanarMappingHash(header.colours) &&
+			    Video_Atari_PresentPlanarRlePage(stream, header.bytes)) {
+				memcpy(g_palette_998A, palette, sizeof(palette));
+				return true;
+			}
+		}
+		Warning("Logo: rebuilding incompatible or incomplete %s\n", name);
+	}
+
+	if (Sprites_LoadImage(filename, SCREEN_1, g_palette_998A) != SCREEN_WIDTH * SCREEN_HEIGHT / 8000)
+		return false;
+	Video_Atari_PresentPalette(g_palette_998A);
+	header = (LogoCacheHeader){{'L', 'G', 'R', '1'}, native.format, 0, {0}, 0};
+	for (i = 0; i < SCREEN_WIDTH * (uint32)SCREEN_HEIGHT; i++)
+		header.colours[raw[i] >> 3] |= 1u << (raw[i] & 7);
+	header.mapping = Video_Atari_PlanarMappingHash(header.colours);
+	Video_Atari_EncodePlanar(raw, page, SCREEN_WIDTH, SCREEN_HEIGHT);
+	header.bytes = Video_Atari_PackPlanarRlePage(page, stream);
+	file = fopendatadir(SEARCHDIR_PERSONAL_DATA_DIR, name, "wb");
+	saved = file != NULL && fwrite(&header, sizeof(header), 1, file) == 1 &&
+	    fwrite(stream, 1, header.bytes, file) == header.bytes;
+	if (file != NULL) {
+		if (fclose(file) != 0) saved = false;
+		if (!saved) File_Delete_Personal(name);
+	}
+	if (!saved) Warning("Logo: cannot write %s\n", name);
+	return Video_Atari_PresentPlanarRlePage(stream, header.bytes);
+}
+#endif
+
+static void GameLoop_PresentLogo(const char *filename, bool native)
+{
+#ifdef TOS
+	if (native && GameLoop_PresentPlanarLogo(filename)) return;
+#else
+	VARIABLE_NOT_USED(native);
+#endif
+	if (Sprites_LoadImage(filename, SCREEN_1, g_palette_998A) != SCREEN_WIDTH * SCREEN_HEIGHT / 8000) {
+		Warning("Logo: cannot display %s\n", filename);
+		return;
+	}
+#ifdef TOS
+	Video_Atari_PresentPalette(g_palette_998A);
+#endif
+	GUI_Screen_Copy(0, 0, 0, 0, SCREEN_WIDTH / 8, SCREEN_HEIGHT, SCREEN_1, SCREEN_0);
+}
+
 /**
  * Logos at begin of intro.
  */
 static void Gameloop_Logos(void)
 {
 	Screen oldScreenID;
-	void *wsa;
+	void *wsa = NULL;
 	uint16 frame;
+	bool native = false;
 
 	oldScreenID = GFX_Screen_SetActive(SCREEN_0);
 
 #ifdef TOS
-	/* ST/STE: present straight to the planar screen for the whole logo
-	 * sequence. Everything it displays is either a flat clear or a full
-	 * screen picture that already exists in a logical buffer (SCREEN_1,
-	 * or the WSA's own reserved display frame), and nothing here reads
-	 * SCREEN_0 back, so the chunky copy and the per-tick c2p pass that
-	 * re-reads it are both pure overhead. See ATARI_SCREEN0_PLANARIZATION.md. */
-	Video_Atari_PresentEnter();
+	native = Video_Atari_PresentEnter();
 #endif
 
 	GFX_SetPalette(g_palette2);
@@ -1122,12 +1218,17 @@ static void Gameloop_Logos(void)
 	File_ReadBlockFile("WESTWOOD.PAL", g_palette_998A, 256 * 3);
 
 	frame = 0;
-	wsa = WSA_LoadFile("WESTWOOD.WSA", GFX_Screen_Get_ByIndex(SCREEN_1), GFX_Screen_GetSize_ByIndex(SCREEN_1) + GFX_Screen_GetSize_ByIndex(SCREEN_2) + GFX_Screen_GetSize_ByIndex(SCREEN_3), true, false);
 #ifdef TOS
-	/* Quantize against the animation's real palette before its first
-	 * frame is converted; the screen stays black until the fade below. */
-	Video_Atari_PresentPalette(g_palette_998A);
+	if (native) {
+		/* Install the logo mapping before validating or building the cache. */
+		Video_Atari_PresentPalette(g_palette_998A);
+		wsa = WSA_LoadIntro("WESTWOOD.WSA", true, 0);
+	}
 #endif
+	if (wsa == NULL)
+		wsa = WSA_LoadFile("WESTWOOD.WSA", GFX_Screen_Get_ByIndex(SCREEN_1),
+		    GFX_Screen_GetSize_ByIndex(SCREEN_1) + GFX_Screen_GetSize_ByIndex(SCREEN_2) +
+		    GFX_Screen_GetSize_ByIndex(SCREEN_3), true, false);
 	WSA_DisplayFrame(wsa, frame++, 0, 0, SCREEN_0);
 
 	GUI_SetPaletteAnimated(g_palette_998A, 60);
@@ -1155,13 +1256,7 @@ static void Gameloop_Logos(void)
 
 	GFX_ClearScreen(SCREEN_ACTIVE);
 
-	if (File_Exists("AND.CPS")) Sprites_LoadImage("AND.CPS", SCREEN_1, g_palette_998A);
-	else Sprites_LoadImage(String_GenerateFilename("AND"), SCREEN_1, g_palette_998A);
-
-#ifdef TOS
-	Video_Atari_PresentPalette(g_palette_998A);
-#endif
-	GUI_Screen_Copy(0, 0, 0, 0, SCREEN_WIDTH / 8, SCREEN_HEIGHT, SCREEN_1, SCREEN_0);
+	GameLoop_PresentLogo(File_Exists("AND.CPS") ? "AND.CPS" : String_GenerateFilename("AND"), native);
 
 	GUI_SetPaletteAnimated(g_palette_998A, 30);
 
@@ -1173,12 +1268,7 @@ static void Gameloop_Logos(void)
 
 	GUI_ClearScreen(SCREEN_0);
 
-	Sprites_LoadImage("VIRGIN.CPS", SCREEN_1, g_palette_998A);
-
-#ifdef TOS
-	Video_Atari_PresentPalette(g_palette_998A);
-#endif
-	GUI_Screen_Copy(0, 0, 0, 0, SCREEN_WIDTH / 8, SCREEN_HEIGHT, SCREEN_1, SCREEN_0);
+	GameLoop_PresentLogo("VIRGIN.CPS", native);
 
 	GUI_SetPaletteAnimated(g_palette_998A, 30);
 
@@ -1218,13 +1308,11 @@ void GameLoop_GameIntroAnimation(void)
 		GameLoop_PrepareAnimation(subtitle, 0x4A, soundEffect, true);
 
 #ifdef TOS
-		/* ST/STE: present the whole intro straight to the planar screen.
-		 * GameLoop_PrepareAnimation() has just cleared the screen and
-		 * loaded INTRO.PAL, and the logos left the hardware registers
-		 * dark, so this is the moment to install the intro's quantization,
-		 * so that presented pixels do not have to wait for the first
-		 * Video_SetPalette() of the run to get their pens. */
-		if (Video_Atari_PresentEnter()) Video_Atari_PresentPalette(g_palette1);
+		if (Video_Atari_PresentEnter()) {
+			Video_Atari_PresentPalette(g_palette1);
+			/* Undo the logo blackout before the text-only "Presents" step. */
+			if (!Video_Atari_Mono()) GUI_SetPaletteAnimated(g_palette1, 0);
+		}
 #endif
 
 		GameLoop_PlayAnimation(animation, true);
