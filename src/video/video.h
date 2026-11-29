@@ -199,11 +199,12 @@ extern void Video_Atari_PresentPaletteRange(const uint8 *palette, int from, int 
 extern bool Video_Atari_PresentChunky(const void *src, uint16 srcStride,
                                       int16 x, int16 y, uint16 width, uint16 height);
 extern bool Video_Atari_PresentFill(int16 x, int16 y, uint16 width, uint16 height, uint8 colour);
-extern bool Video_Atari_BeginFactoryPage(void);
-extern void Video_Atari_ShowFactoryPage(void);
-extern void Video_Atari_EndFactoryPage(void);
+extern bool Video_Atari_BeginModalPage(void);
+extern void Video_Atari_ShowModalPage(void);
+extern void Video_Atari_EndModalPage(void);
 extern void Video_Atari_DrawFactoryOutline(uint16 y);
 enum { ATARI_PLANAR_PAGE_BYTES = 32000, ATARI_PLANAR_RLE_MAX_BYTES = ATARI_PLANAR_PAGE_BYTES + 2 };
+extern uint16 Video_Atari_PackPlanarRlePage(const uint16 *page, uint16 *stream);
 extern bool Video_Atari_PresentPlanarRlePage(const uint16 *stream, uint16 bytes);
 /* Like Video_Atari_PresentChunky(), but a source byte of 0 leaves the
  * corresponding planar pixel untouched instead of drawing it -- i.e. 0 is

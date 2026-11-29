@@ -218,6 +218,8 @@ typedef struct GUI_PlanarSprite {
 } GUI_PlanarSprite;
 extern bool GUI_PreparePlanarSprite(GUI_PlanarSprite *frame, uint8 *sprite,
                                    uint16 left, uint16 top, const uint8 *remap);
+extern bool GUI_PreparePlanarSpriteWithColours(GUI_PlanarSprite *frame, uint8 *sprite,
+                                              uint16 left, uint16 top, const uint8 *remap, uint8 colours[32]);
 /* Write 1 for drawn pixels, including opaque logical colour 0; leave holes unchanged. */
 extern void GUI_DrawSpriteOpacity(uint8 *buffer, uint16 width, uint16 height, const uint8 *sprite, int16 x, int16 y);
 /* Rebuild after loading SHAPES.SHP; unsupported assets retain sprite drawing. */

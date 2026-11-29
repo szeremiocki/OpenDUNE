@@ -91,29 +91,38 @@ void GUI_Mentat_FreePlanarFrames(void)
 	for (part = 0; part < MENTAT_PARTS; part++)
 		for (i = 0; i < MENTAT_FRAMES; i++) {
 			free(s_planarFrames[part][i].pixels);
-			s_planarFrames[part][i].pixels = NULL;
+			s_planarFrames[part][i] = (GUI_PlanarSprite){0};
 		}
 }
 
-static bool GUI_Mentat_PreparePart(uint16 part, uint16 left, uint16 top)
+static bool GUI_Mentat_PreparePart(uint16 part, uint16 left, uint16 top, uint8 colours[32])
 {
 	uint16 i;
 
 	for (i = 0; i < MENTAT_FRAMES; i++)
-		if (!GUI_PreparePlanarSprite(&s_planarFrames[part][i], s_mentatSprites[part][i], left, top, NULL))
+		if (!GUI_PreparePlanarSpriteWithColours(&s_planarFrames[part][i], s_mentatSprites[part][i],
+		    left, top, NULL, colours))
 			return false;
+	return true;
+}
+
+static bool GUI_Mentat_PrepareFrames(uint8 colours[32])
+{
+	GUI_Mentat_FreePlanarFrames();
+	if (!Video_Atari_CursorDirect()) return false;
+	s_framePaletteGeneration = Video_Atari_GetPaletteGeneration();
+	if (!GUI_Mentat_PreparePart(MENTAT_MOUTH, s_mouthLeft, s_mouthTop, colours) ||
+	    !GUI_Mentat_PreparePart(MENTAT_EYES, s_eyesLeft, s_eyesTop, colours) ||
+	    (!g_disableOtherMovement && !GUI_Mentat_PreparePart(MENTAT_OTHER, s_otherLeft, s_otherTop, colours))) {
+		Warning("Mentat animation: could not allocate a planar frame\n");
+		return false;
+	}
 	return true;
 }
 
 void GUI_Mentat_PreparePlanarFrames(void)
 {
-	GUI_Mentat_FreePlanarFrames();
-	if (!Video_Atari_CursorDirect()) return;
-	s_framePaletteGeneration = Video_Atari_GetPaletteGeneration();
-	if (!GUI_Mentat_PreparePart(MENTAT_MOUTH, s_mouthLeft, s_mouthTop) ||
-	    !GUI_Mentat_PreparePart(MENTAT_EYES, s_eyesLeft, s_eyesTop) ||
-	    (!g_disableOtherMovement && !GUI_Mentat_PreparePart(MENTAT_OTHER, s_otherLeft, s_otherTop)))
-		Warning("Mentat animation: could not allocate a planar frame\n");
+	GUI_Mentat_PrepareFrames(NULL);
 }
 #endif
 
@@ -322,6 +331,8 @@ static void GUI_Mentat_Draw(bool force)
 	Widget *line;
 	Widget *w = g_widgetMentatTail;
 	uint8 *helpSubjects = s_helpSubjects;
+	uint16 copyX, copyY, copyWidth, copyHeight;
+	bool full = true;
 	uint16 i;
 
 	if (!force && s_topHelpList == displayedHelpSubject) return;
@@ -330,11 +341,30 @@ static void GUI_Mentat_Draw(bool force)
 
 	oldScreenID = GFX_Screen_SetActive(SCREEN_1);
 
-	Widget_SetAndPaintCurrentWidget(8);
+#ifdef TOS
+	full = force || !Video_Atari_CursorDirect();
+#endif
+	Widget_SetCurrentWidget(8);
+	copyX = g_curWidgetXBase;
+	copyY = g_curWidgetYBase;
+	copyWidth = g_curWidgetWidth;
+	copyHeight = g_curWidgetHeight;
+	if (!full) {
+		/* The first visible row and the top scrollbar arrow start at y+16.
+		 * The category labels are the leftmost changing content, at x+16. */
+		copyX += 2;
+		copyY += 16;
+		copyWidth -= 2;
+		copyHeight -= 16;
+	}
+	GUI_DrawFilledRectangle(copyX << 3, copyY, ((copyX + copyWidth) << 3) - 1,
+	                        copyY + copyHeight - 1, g_curWidgetFGColourNormal);
 
+	/* Some shoulders extend behind the label rows, so restamp them in scratch. */
 	GUI_DrawSprite(SCREEN_1, g_sprites[397 + g_playerHouseID * 15], 397 + g_playerHouseID * 15, GUI_SPRITE_COLOUR_EMBEDDED, g_shoulderLeft, g_shoulderTop, 0, 0);
 
-	GUI_DrawText_Wrapper(String_Get_ByIndex(STR_SELECT_SUBJECT), (g_curWidgetXBase << 3) + 16, g_curWidgetYBase + 2, 12, 0, 0x12);
+	if (full)
+		GUI_DrawText_Wrapper(String_Get_ByIndex(STR_SELECT_SUBJECT), (g_curWidgetXBase << 3) + 16, g_curWidgetYBase + 2, 12, 0, 0x12);
 	GUI_DrawText_Wrapper(NULL, 0, 0, 0, 0, 0x11);
 
 	line = GUI_Widget_Get_ByIndex(w, 3);
@@ -359,7 +389,6 @@ static void GUI_Mentat_Draw(bool force)
 		}
 
 		GUI_Widget_MakeNormal(line, false);
-		GUI_Widget_Draw(line);
 
 		line = GUI_Widget_GetNext(line);
 		helpSubjects = String_NextString(helpSubjects);
@@ -371,18 +400,191 @@ static void GUI_Mentat_Draw(bool force)
 	GUI_Widget_Draw(GUI_Widget_Get_ByIndex(w, 17));
 
 	GUI_Mouse_Hide_Safe();
-	GUI_Screen_Copy(g_curWidgetXBase, g_curWidgetYBase, g_curWidgetXBase, g_curWidgetYBase, g_curWidgetWidth, g_curWidgetHeight, SCREEN_1, SCREEN_0);
+	GUI_Screen_Copy(copyX, copyY, copyX, copyY, copyWidth, copyHeight, SCREEN_1, SCREEN_0);
 	GUI_Mouse_Show_Safe();
 	GFX_Screen_SetActive(oldScreenID);
 }
 
+static bool GUI_Mentat_ComposeBackground(const char *wsaFilename, uint8 houseID);
+
+#ifdef TOS
+typedef struct MentatBackgroundHeader {
+	char magic[4];
+	uint32 format, mapping;
+	uint8 colours[32];
+	uint16 bytes;
+} MentatBackgroundHeader;
+
+static void GUI_Mentat_SetupPortrait(uint8 houseID);
+
+typedef struct MentatFrameHeader {
+	char magic[4];
+	uint32 mapping;
+	uint8 colours[32];
+	struct { uint16 width, height; } frames[MENTAT_PARTS][MENTAT_FRAMES];
+} MentatFrameHeader;
+
+static bool GUI_Mentat_ReadFrames(FILE *file)
+{
+	MentatFrameHeader header;
+	uint16 part, i;
+	const uint16 left[MENTAT_PARTS] = {s_eyesLeft, s_mouthLeft, s_otherLeft};
+	const uint16 top[MENTAT_PARTS] = {s_eyesTop, s_mouthTop, s_otherTop};
+
+	if (fread(&header, 1, sizeof(header), file) != sizeof(header) ||
+	    memcmp(header.magic, "MTF1", 4) != 0 ||
+	    header.mapping != Video_Atari_PlanarMappingHash(header.colours)) return false;
+
+	for (part = 0; part < MENTAT_PARTS; part++) {
+		for (i = 0; i < MENTAT_FRAMES; i++) {
+			GUI_PlanarSprite *frame = &s_planarFrames[part][i];
+			uint8 *sprite = s_mentatSprites[part][i];
+			uint16 width = Sprite_GetWidth(sprite), height = Sprite_GetHeight(sprite);
+			size_t words;
+
+			if (width != 0) width = ((left[part] & 15) + width + 15) & ~15;
+			if (height == 0 || top[part] + height > SCREEN_HEIGHT ||
+			    (left[part] & ~15) + width > SCREEN_WIDTH) width = 0;
+			if (width == 0) height = 0;
+			if (header.frames[part][i].width != width || header.frames[part][i].height != height)
+				goto invalid;
+			if (width == 0) continue;
+
+			/* Four native words plus one compact transparency mask per group. */
+			words = (size_t)(width / 16) * height * 5;
+			frame->pixels = malloc(words * sizeof(*frame->pixels));
+			if (frame->pixels == NULL || fread(frame->pixels, sizeof(*frame->pixels), words, file) != words)
+				goto invalid;
+			frame->width = width;
+			frame->height = height;
+		}
+	}
+	s_framePaletteGeneration = Video_Atari_GetPaletteGeneration();
+	return true;
+
+invalid:
+	GUI_Mentat_FreePlanarFrames();
+	return false;
+}
+
+static void GUI_Mentat_WriteFrames(const char *name, long offset, const uint8 colours[32])
+{
+	MentatFrameHeader header = {0};
+	FILE *file = fopendatadir(SEARCHDIR_PERSONAL_DATA_DIR, name, "rb+");
+	uint16 part, i;
+	bool saved = false;
+
+	if (file == NULL) goto done;
+	/* Invalidate the old section first; publish the new header after the payload. */
+	if (fseek(file, offset, SEEK_SET) != 0 || fwrite(&header, sizeof(header), 1, file) != 1 ||
+	    fflush(file) != 0) goto done;
+	for (part = 0; part < MENTAT_PARTS; part++) {
+		for (i = 0; i < MENTAT_FRAMES; i++) {
+			const GUI_PlanarSprite *frame = &s_planarFrames[part][i];
+			size_t words = (size_t)(frame->width / 16) * frame->height * 5;
+			header.frames[part][i].width = frame->width;
+			header.frames[part][i].height = frame->height;
+			if (words != 0 && fwrite(frame->pixels, sizeof(*frame->pixels), words, file) != words)
+				goto done;
+		}
+	}
+	memcpy(header.magic, "MTF1", 4);
+	memcpy(header.colours, colours, sizeof(header.colours));
+	header.mapping = Video_Atari_PlanarMappingHash(colours);
+	saved = fflush(file) == 0 && fseek(file, offset, SEEK_SET) == 0 &&
+	    fwrite(&header, sizeof(header), 1, file) == 1;
+done:
+	if (file != NULL && fclose(file) != 0) saved = false;
+	if (!saved) Warning("Cannot write planar Mentat animation to %s\n", name);
+}
+
+static bool GUI_Mentat_PresentBackground(const uint16 *stream, uint16 bytes)
+{
+	bool shown;
+	GUI_Mouse_Hide_Safe();
+	shown = Video_Atari_PresentPlanarRlePage(stream, bytes);
+	GUI_Mouse_Show_Safe();
+	return shown;
+}
+
+static bool GUI_Mentat_LoadBackground(const char *name, uint32 format, long *frameOffset, bool *framesReady)
+{
+	MentatBackgroundHeader header;
+	uint16 *stream = GFX_Screen_Get_ByIndex(SCREEN_1);
+	FILE *file = fopendatadir(SEARCHDIR_PERSONAL_DATA_DIR, name, "rb");
+	bool hit;
+
+	if (file == NULL) return false;
+	hit = fread(&header, sizeof(header), 1, file) == 1 &&
+	    memcmp(header.magic, "MTR1", 4) == 0 && header.format == format &&
+	    header.bytes > 0 && header.bytes <= ATARI_PLANAR_RLE_MAX_BYTES &&
+	    header.mapping == Video_Atari_PlanarMappingHash(header.colours) &&
+	    fread(stream, 1, header.bytes, file) == header.bytes;
+	if (hit) hit = GUI_Mentat_PresentBackground(stream, header.bytes);
+	if (hit) {
+		*frameOffset = sizeof(header) + (long)header.bytes;
+		GUI_Mentat_SetupPortrait(g_playerHouseID);
+		Widget_SetCurrentWidget(8);
+		if (!g_disableOtherMovement) *framesReady = GUI_Mentat_ReadFrames(file);
+	} else {
+		Warning("Rebuilding incompatible or incomplete %s\n", name);
+	}
+	fclose(file);
+	return hit;
+}
+
+static bool GUI_Mentat_BuildBackground(const char *name, uint32 format, long *frameOffset)
+{
+	MentatBackgroundHeader header = {{'M', 'T', 'R', '1'}, format, 0, {0}, 0};
+	const uint8 *raw = GFX_Screen_Get_ByIndex(SCREEN_1);
+	uint16 *page, *stream;
+	uint32 i;
+	FILE *file;
+	bool saved, shown;
+
+	page = malloc((size_t)ATARI_PLANAR_PAGE_BYTES + ATARI_PLANAR_RLE_MAX_BYTES);
+	if (page == NULL) {
+		Warning("Cannot allocate planar Mentat background builder\n");
+		return false;
+	}
+	stream = page + ATARI_PLANAR_PAGE_BYTES / 2;
+	for (i = 0; i < (uint32)SCREEN_WIDTH * SCREEN_HEIGHT; i++)
+		header.colours[raw[i] >> 3] |= 1u << (raw[i] & 7);
+	header.mapping = Video_Atari_PlanarMappingHash(header.colours);
+	Video_Atari_EncodePlanar(raw, page, SCREEN_WIDTH, SCREEN_HEIGHT);
+	header.bytes = Video_Atari_PackPlanarRlePage(page, stream);
+	file = fopendatadir(SEARCHDIR_PERSONAL_DATA_DIR, name, "wb");
+	saved = file != NULL && fwrite(&header, sizeof(header), 1, file) == 1 &&
+	    fwrite(stream, 1, header.bytes, file) == header.bytes;
+	if (file != NULL) {
+		if (fclose(file) != 0) saved = false;
+		if (!saved) File_Delete_Personal(name);
+	}
+	if (saved) *frameOffset = sizeof(header) + (long)header.bytes;
+	else Warning("Cannot write planar Mentat background %s\n", name);
+	shown = GUI_Mentat_PresentBackground(stream, header.bytes);
+	free(page);
+	if (!shown) Warning("Cannot present newly built planar Mentat background %s\n", name);
+	return shown;
+}
+#endif
+
 /**
  * Shows the Help window.
  * @param proceed Display a "Proceed" button if true, "Exit" otherwise.
+ * @param privatePage Whether Help already owns the alternate native target.
  */
-static void GUI_Mentat_ShowHelpList(bool proceed)
+static void GUI_Mentat_ShowHelpList(bool proceed, bool privatePage)
 {
 	Screen oldScreenID;
+	bool nativeBackground = false;
+#ifdef TOS
+	char name[13];
+	long frameOffset = 0;
+	bool framesReady = false;
+#else
+	VARIABLE_NOT_USED(privatePage);
+#endif
 
 	oldScreenID = GFX_Screen_SetActive(SCREEN_1);
 
@@ -390,16 +592,32 @@ static void GUI_Mentat_ShowHelpList(bool proceed)
 	if (!g_dune2_enhanced) Input_Flags_SetBits(INPUT_FLAG_KEY_REPEAT);
 	Input_History_Clear();
 
-	GUI_Mentat_Display(NULL, g_playerHouseID);
+#ifdef TOS
+	if (Video_Atari_CursorDirect() && g_playerHouseID <= HOUSE_ORDOS) {
+		VideoAtariPlanarCacheInfo native;
+
+		snprintf(name, sizeof(name), "MENTAT%c.%s", g_table_houseInfo[g_playerHouseID].name[0],
+		    Video_Atari_Mono() ? "RLM" : "RLP");
+		Video_Atari_GetPlanarCacheInfo(&native);
+		nativeBackground = GUI_Mentat_LoadBackground(name, native.format, &frameOffset, &framesReady);
+		if (!nativeBackground && GUI_Mentat_ComposeBackground(NULL, g_playerHouseID))
+			nativeBackground = GUI_Mentat_BuildBackground(name, native.format, &frameOffset);
+		/* Draw Exit over the published page, not into the compressed-stream scratch. */
+		if (nativeBackground) GFX_Screen_SetActive(SCREEN_0);
+	} else
+#endif
+	GUI_Mentat_ComposeBackground(NULL, g_playerHouseID);
 
 	g_widgetMentatFirst = GUI_Widget_Allocate(1, GUI_Widget_GetShortcut(*String_Get_ByIndex(STR_EXIT)), 200, 168, proceed ? 379 : 377, 5);
 	g_widgetMentatFirst->shortcut2 = 'n';
 
 	GUI_Mentat_Create_HelpScreen_Widgets();
 
-	GUI_Mouse_Hide_Safe();
-	GUI_Screen_Copy(0, 0, 0, 0, SCREEN_WIDTH / 8, SCREEN_HEIGHT, SCREEN_1, SCREEN_0);
-	GUI_Mouse_Show_Safe();
+	if (!nativeBackground) {
+		GUI_Mouse_Hide_Safe();
+		GUI_Screen_Copy(0, 0, 0, 0, SCREEN_WIDTH / 8, SCREEN_HEIGHT, SCREEN_1, SCREEN_0);
+		GUI_Mouse_Show_Safe();
+	}
 
 	GUI_Mentat_LoadHelpSubjects(true);
 
@@ -408,7 +626,15 @@ static void GUI_Mentat_ShowHelpList(bool proceed)
 	GFX_Screen_SetActive(SCREEN_0);
 
 #ifdef TOS
-	GUI_Mentat_PreparePlanarFrames();
+	if (!framesReady || s_framePaletteGeneration != Video_Atari_GetPaletteGeneration()) {
+		if (frameOffset != 0 && !g_disableOtherMovement) {
+			uint8 colours[32] = {0};
+			if (GUI_Mentat_PrepareFrames(colours)) GUI_Mentat_WriteFrames(name, frameOffset, colours);
+		} else {
+			GUI_Mentat_PreparePlanarFrames();
+		}
+	}
+	if (privatePage) Video_Atari_ShowModalPage();
 #endif
 	GUI_Mentat_HelpListLoop();
 #ifdef TOS
@@ -438,8 +664,14 @@ static void GUI_Mentat_ShowHelpList(bool proceed)
 bool GUI_Widget_Mentat_Click(Widget *w)
 {
 	bool keepTiles = false;
-
+	bool privatePage = false;
+#ifdef TOS
+	uint8 palette[sizeof(g_paletteActive)];
+	uint16 cursor = g_cursorSpriteID;
+	uint16 widget = g_curWidgetIndex;
+#else
 	VARIABLE_NOT_USED(w);
+#endif
 
 	g_cursorSpriteID = 0;
 
@@ -459,7 +691,29 @@ bool GUI_Widget_Mentat_Click(Widget *w)
 
 	Timer_SetTimer(TIMER_GAME, false);
 
-	GUI_Mentat_ShowHelpList(false);
+#ifdef TOS
+	if (keepTiles) {
+		Screen oldScreenID = GFX_Screen_SetActive(SCREEN_0);
+		/* Preserve the battlefield with the Help button already released. */
+		GUI_Widget_MakeNormal(w, false);
+		GFX_Screen_SetActive(oldScreenID);
+		privatePage = Video_Atari_BeginModalPage();
+		if (privatePage) memcpy(palette, g_paletteActive, sizeof(palette));
+	}
+#endif
+
+	GUI_Mentat_ShowHelpList(false, privatePage);
+
+#ifdef TOS
+	if (privatePage) {
+		if (memcmp(palette, g_paletteActive, sizeof(palette)) != 0) GFX_SetPalette(palette);
+		Widget_SetCurrentWidget(widget);
+		g_cursorSpriteID = cursor;
+		Sprites_SetMouseSprite(0, 0, g_sprites[cursor]);
+		Input_History_Clear();
+		Video_Atari_EndModalPage();
+	}
+#endif
 
 	Timer_SetTimer(TIMER_GAME, true);
 
@@ -469,7 +723,7 @@ bool GUI_Widget_Mentat_Click(Widget *w)
 
 	g_textDisplayNeedsUpdate = true;
 
-	GUI_DrawInterfaceAndRadar(SCREEN_0);
+	if (!privatePage) GUI_DrawInterfaceAndRadar(SCREEN_0);
 
 	Music_Play(Tools_RandomLCG_Range(0, 5) + 8);
 
@@ -580,29 +834,9 @@ void GUI_Mentat_ShowLose(void)
 	GUI_Mentat_ShowDialog(g_playerHouseID, g_campaignID * 4 + 6, g_scenario.pictureLose, g_table_houseInfo[g_playerHouseID].musicLose);
 }
 
-/**
- * Display a mentat.
- * @param houseFilename Filename of the house.
- * @param houseID ID of the house.
- */
-void GUI_Mentat_Display(const char *wsaFilename, uint8 houseID)
+static void GUI_Mentat_SetupPortrait(uint8 houseID)
 {
-	char textBuffer[16];
-	Screen oldScreenID;
 	int i;
-
-#ifdef TOS
-	/* Some callers, notably security, enter without unloading the map tiles. */
-	GUI_Widget_Viewport_ReleaseCursor();
-#endif
-	snprintf(textBuffer, sizeof(textBuffer), "MENTAT%c.CPS", g_table_houseInfo[houseID].name[0]);
-	Sprites_LoadImage(textBuffer, SCREEN_1, g_palette_998A);
-
-	oldScreenID = GFX_Screen_SetActive(SCREEN_1);
-
-	if (houseID == HOUSE_MERCENARY) {
-		File_ReadBlockFile("BENE.PAL", g_palette1, 256 * 3);
-	}
 
 	memset(s_mentatSprites, 0, sizeof(s_mentatSprites));
 
@@ -635,6 +869,28 @@ void GUI_Mentat_Display(const char *wsaFilename, uint8 houseID)
 
 	g_shoulderLeft = s_mentatSpritePositions[houseID][6];
 	g_shoulderTop  = s_mentatSpritePositions[houseID][7];
+}
+
+static bool GUI_Mentat_ComposeBackground(const char *wsaFilename, uint8 houseID)
+{
+	char textBuffer[16];
+	Screen oldScreenID;
+	bool loaded;
+
+#ifdef TOS
+	/* Some callers, notably security, enter without unloading the map tiles. */
+	GUI_Widget_Viewport_ReleaseCursor();
+#endif
+	snprintf(textBuffer, sizeof(textBuffer), "MENTAT%c.CPS", g_table_houseInfo[houseID].name[0]);
+	loaded = Sprites_LoadImage(textBuffer, SCREEN_1, g_palette_998A) == SCREEN_WIDTH * SCREEN_HEIGHT / 8000;
+
+	oldScreenID = GFX_Screen_SetActive(SCREEN_1);
+
+	if (houseID == HOUSE_MERCENARY) {
+		File_ReadBlockFile("BENE.PAL", g_palette1, 256 * 3);
+	}
+
+	GUI_Mentat_SetupPortrait(houseID);
 
 	Widget_SetAndPaintCurrentWidget(8);
 
@@ -648,6 +904,12 @@ void GUI_Mentat_Display(const char *wsaFilename, uint8 houseID)
 
 	GUI_DrawSprite(SCREEN_1, g_sprites[397 + houseID * 15], 397 + houseID * 15, GUI_SPRITE_COLOUR_EMBEDDED, g_shoulderLeft, g_shoulderTop, 0, 0);
 	GFX_Screen_SetActive(oldScreenID);
+	return loaded;
+}
+
+void GUI_Mentat_Display(const char *wsaFilename, uint8 houseID)
+{
+	GUI_Mentat_ComposeBackground(wsaFilename, houseID);
 }
 
 /**
@@ -1093,8 +1355,6 @@ bool GUI_Mentat_List_Click(Widget *w)
 	GUI_Widget_MakeNormal(w, false);
 
 	GUI_Mentat_ShowHelp();
-
-	GUI_Mentat_Draw(true);
 
 	Input_HandleInput(0x841);
 	Input_HandleInput(0x842);

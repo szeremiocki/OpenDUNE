@@ -1582,15 +1582,19 @@ int main(void) {
         sprites = mentat[mentat.index("enum { MENTAT_EYES"):mentat.index("\nbool g_interrogation")]
         cache = mentat[mentat.index("static GUI_PlanarSprite s_planarFrames"):mentat.index(
             "\n#endif", mentat.index("void GUI_Mentat_PreparePlanarFrames"))]
+        disk_cache = mentat[mentat.index("typedef struct MentatFrameHeader"):mentat.index(
+            "static bool GUI_Mentat_PresentBackground")]
         widget = (ROOT / "src/gui/widget.c").read_text()
         widget_cache = widget[widget.index("typedef struct WidgetSpriteDraw"):widget.index(
             "\n#endif", widget.index("static bool GUI_Widget_DrawPreparedSprite"))]
         harness = r"""
 #include <assert.h>
 #include <stdarg.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "types.h"
+#include "file.h"
 #include "gui/gui.h"
 #include "gui/widget.h"
 #include "os/endian.h"
@@ -1703,6 +1707,15 @@ static void Video_Atari_PresentPlanarText(const uint16 *pixels, const uint16 *ma
 }
 /* CACHE */
 /* DISPATCH */
+FILE *fopendatadir(enum SearchDirectory dir, const char *path, const char *mode) {
+    assert(dir == SEARCHDIR_PERSONAL_DATA_DIR);
+    return fopen(path, mode);
+}
+static uint32 mapping = 1;
+static uint32 Video_Atari_PlanarMappingHash(const uint8 colours[32]) {
+    return colours[4] ^ mapping;
+}
+/* DISK CACHE */
 uint8 g_remap[256], g_monoWidgetRemap[256];
 static bool s_widgetReset;
 static bool Video_Atari_Mono(void) { return mono; }
@@ -1715,7 +1728,7 @@ static void check_frame(uint16 part, uint16 frame, uint16 x, uint16 y, const uin
     spriteHeight = sprite == NULL ? 0 : sprite[2];
     GUI_Mentat_DrawFrame(part, frame, x, y);
 }
-int main(void) {
+int main(int argc, char **argv) {
     uint8 sprite[10 + 128 * 48] = {2, 0, 48, 96, 0};
     uint8 mouth[] = {3, 0, 1, 9, 0, 0, 0, 0, 0, 0,
                       0, 37, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -1800,6 +1813,44 @@ int main(void) {
     memset(sprite + 10, 81, 128 * 40);
     GUI_DrawSpriteInternal(SCREEN_0, sprite, 0, 0, 0, 0, NULL, NULL, 0, 0);
     assert(presents == 1 && dirty == 2);
+
+    assert(argc == 2);
+    FILE *file = fopen(argv[1], "wb");
+    assert(file != NULL && fwrite("PAGE", 1, 4, file) == 4 && fclose(file) == 0);
+    file = fopen(argv[1], "rb");
+    assert(file != NULL && fseek(file, 4, SEEK_SET) == 0);
+    assert(!GUI_Mentat_ReadFrames(file)); /* Old background-only file. */
+    fclose(file);
+    uint8 colours[32] = {0};
+    g_disableOtherMovement = false;
+    assert(GUI_Mentat_PrepareFrames(colours));
+    assert(colours[37 >> 3] & (1u << (37 & 7)));
+    GUI_Mentat_WriteFrames(argv[1], 4, colours);
+    GUI_Mentat_FreePlanarFrames();
+    file = fopen(argv[1], "rb");
+    char page[4];
+    assert(file != NULL && fread(page, 1, 4, file) == 4 && memcmp(page, "PAGE", 4) == 0);
+    mapping++;
+    assert(!GUI_Mentat_ReadFrames(file));
+    mapping--;
+    const unsigned beforeRead = preparations;
+    assert(fseek(file, 4, SEEK_SET) == 0 && GUI_Mentat_ReadFrames(file));
+    assert(preparations == beforeRead);
+    check_frame(MENTAT_MOUTH, 4, s_mouthLeft, s_mouthTop, mouth);
+    GUI_Mentat_FreePlanarFrames();
+    FILE *shortFile = tmpfile();
+    assert(shortFile != NULL && fseek(file, 4, SEEK_SET) == 0);
+    /* Preserve the header and the first frame; truncate the remaining payload. */
+    const size_t partialSize = sizeof(MentatFrameHeader) + 10 * ((eyes[3] + 8 + 15) / 16) * eyes[2];
+    for (size_t i = 0; i < partialSize; i++) {
+        int c = fgetc(file);
+        assert(c != EOF && fputc(c, shortFile) != EOF);
+    }
+    rewind(shortFile);
+    assert(!GUI_Mentat_ReadFrames(shortFile));
+    assert(s_planarFrames[MENTAT_EYES][3].pixels == NULL);
+    fclose(shortFile);
+    fclose(file);
     return 0;
 }
 """
@@ -1808,7 +1859,9 @@ int main(void) {
             c_file.write_text(harness.replace("/* DRAW */", draw)
                               .replace("/* BUFFER */", function(gui, "GUI_DrawSpriteToBuffer"))
                               .replace("/* SPRITES */", sprites)
-                              .replace("/* CACHE */", function(gui, "GUI_PreparePlanarSprite") + "\n" + cache)
+                              .replace("/* CACHE */", function(gui, "GUI_PreparePlanarSpriteWithColours")
+                                       + "\n" + function(gui, "GUI_PreparePlanarSprite") + "\n" + cache)
+                              .replace("/* DISK CACHE */", disk_cache)
                               .replace("/* WIDGET CACHE */", widget_cache)
                               .replace("/* DISPATCH */", function(mentat, "GUI_Mentat_DrawFrame")))
             compiler = shlex.split(os.environ.get("CC", "cc"))
@@ -1816,7 +1869,7 @@ int main(void) {
                                       "-I", str(ROOT / "include"), "-iquote", str(ROOT / "src"),
                                       str(c_file), str(ROOT / "src/video/atari_mono.c"),
                                       "-o", str(binary)], check=True)
-            subprocess.run([str(binary)], check=True)
+            subprocess.run([str(binary), str(Path(directory) / "MENTATA.RLP")], check=True)
 
     def test_palette_quantization(self):
         video = (ROOT / "src/video/video_atari.c").read_text()

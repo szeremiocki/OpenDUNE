@@ -16,10 +16,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class ViewportPhaseReversalTest(unittest.TestCase):
     def test_planar_page_rle(self):
-        gui = (ROOT / "src/gui/gui.c").read_text()
         video = (ROOT / "src/video/video_atari.c").read_text()
         production = "\n".join((
-            function(gui, "GUI_ScreenChromePack"),
+            function(video, "Video_Atari_PackPlanarRlePage"),
             function(video, "Video_Atari_DecodePlanarRle"),
         ))
         harness = r"""
@@ -35,7 +34,7 @@ int main(void) {
     uint16 bytes;
     for (unsigned i = 0; i < 16000; i++) page[i] = i;
     stream[16001] = 0xbeef;
-    bytes = GUI_ScreenChromePack(page, stream);
+    bytes = Video_Atari_PackPlanarRlePage(page, stream);
     assert(bytes == 32002 && stream[16001] == 0xbeef);
     assert(Video_Atari_DecodePlanarRle(decoded, stream, bytes));
     assert(memcmp(page, decoded, sizeof(page)) == 0);
@@ -45,7 +44,7 @@ int main(void) {
         page[i] = 0x0000; page[i + 1] = 0xffff;
         page[i + 2] = 0x0000; page[i + 3] = 0x5555;
     }
-    bytes = GUI_ScreenChromePack(page, stream);
+    bytes = Video_Atari_PackPlanarRlePage(page, stream);
     assert(bytes < 1400);
     assert(Video_Atari_DecodePlanarRle(NULL, stream, bytes));
     assert(Video_Atari_DecodePlanarRle(decoded, stream, bytes));

@@ -1861,8 +1861,8 @@ void GUI_DrawSpriteToBuffer(uint8 *buffer, uint16 width, uint16 height,
 	GUI_DrawSpriteInternal(SCREEN_0, sprite, x, y, 0, 0, NULL, buffer, width, height);
 }
 
-bool GUI_PreparePlanarSprite(GUI_PlanarSprite *frame, uint8 *sprite,
-                             uint16 left, uint16 top, const uint8 *remap)
+bool GUI_PreparePlanarSpriteWithColours(GUI_PlanarSprite *frame, uint8 *sprite,
+                                      uint16 left, uint16 top, const uint8 *remap, uint8 colours[32])
 {
 	uint16 width = Sprite_GetWidth(sprite), height = Sprite_GetHeight(sprite);
 	uint16 phase = left & 15, stride = (phase + width + 15) & ~15;
@@ -1891,6 +1891,10 @@ bool GUI_PreparePlanarSprite(GUI_PlanarSprite *frame, uint8 *sprite,
 		}
 		*masks++ = mask;
 	}
+	if (colours != NULL) {
+		for (i = 0; i < cells * 16; i++)
+			colours[chunky[i] >> 3] |= 1u << (chunky[i] & 7);
+	}
 	{
 		const AtariDitherSource source = {chunky, stride, height, stride, -(int16)phase, 0, 1, 1};
 		Video_Atari_PreparePlanar(&source, NULL, pixels);
@@ -1898,6 +1902,12 @@ bool GUI_PreparePlanarSprite(GUI_PlanarSprite *frame, uint8 *sprite,
 	free(chunky);
 	*frame = (GUI_PlanarSprite){pixels, stride, height};
 	return true;
+}
+
+bool GUI_PreparePlanarSprite(GUI_PlanarSprite *frame, uint8 *sprite,
+                             uint16 left, uint16 top, const uint8 *remap)
+{
+	return GUI_PreparePlanarSpriteWithColours(frame, sprite, left, top, remap, NULL);
 }
 
 #define MINIMAP_ICON_FIRST 31
@@ -4502,33 +4512,6 @@ static void GUI_ScreenChromeEncode(const uint8 *raw, uint16 *page, uint8 colours
 	}
 }
 
-static uint16 GUI_ScreenChromePack(const uint16 *page, uint16 *stream)
-{
-	const uint16 *end = page + ATARI_PLANAR_PAGE_BYTES / 2;
-	uint16 *out = stream;
-	while (page < end) {
-		const uint16 *start = page;
-		uint16 count;
-		if (end - page >= 8 && memcmp(page, page + 4, 8) == 0) {
-			page += 8;
-			while (page < end && memcmp(start, page, 8) == 0) page += 4;
-			*out++ = 0x8000 | ((page - start) / 4);
-			memcpy(out, start, 8);
-			out += 4;
-		} else {
-			do {
-				page += 4;
-			} while (page < end && (end - page < 8 || memcmp(page, page + 4, 8) != 0));
-			count = (page - start) / 4;
-			*out++ = count;
-			memcpy(out, start, (size_t)count * 8);
-			out += count * 4;
-		}
-	}
-	/* A repeat of at least two groups saves more than a new literal header costs. */
-	return (out - stream) * 2;
-}
-
 static bool GUI_ScreenChromeBuild(const char *name, uint32 format, bool mono, uint16 selected)
 {
 	ScreenChromeHeader header = {{'S', 'C', 'R', '1'}, format, 0, {0}, {{0, 0}}};
@@ -4560,7 +4543,7 @@ static bool GUI_ScreenChromeBuild(const char *name, uint32 format, bool mono, ui
 		uint16 bytes;
 		if (!saved && house != selected) continue;
 		GUI_ScreenChromeEncode(raw, page, header.colours, house);
-		bytes = GUI_ScreenChromePack(page, stream);
+		bytes = Video_Atari_PackPlanarRlePage(page, stream);
 		header.pages[house].offset = offset;
 		header.pages[house].bytes = bytes;
 		offset += bytes;
@@ -6142,14 +6125,14 @@ FactoryResult GUI_DisplayFactoryWindow(bool isConstructionYard, bool isStarPort,
 
 #ifdef TOS
 	s_factoryResumePreserved = false;
-	s_factoryPrivatePage = Video_Atari_BeginFactoryPage();
+	s_factoryPrivatePage = Video_Atari_BeginModalPage();
 #endif
 	GUI_FactoryWindow_Init();
 
 	GUI_FactoryWindow_UpdateSelection(true);
 
 #ifdef TOS
-	if (s_factoryPrivatePage) Video_Atari_ShowFactoryPage();
+	if (s_factoryPrivatePage) Video_Atari_ShowModalPage();
 #endif
 	for (g_factoryWindowResult = FACTORY_CONTINUE; g_factoryWindowResult == FACTORY_CONTINUE; sleepIdle()) {
 		uint16 event;
@@ -6173,7 +6156,7 @@ FactoryResult GUI_DisplayFactoryWindow(bool isConstructionYard, bool isStarPort,
 
 #ifdef TOS
 	if (s_factoryPrivatePage) {
-		Video_Atari_EndFactoryPage();
+		Video_Atari_EndModalPage();
 		s_factoryPrivatePage = false;
 		s_factoryResumePreserved = g_factoryWindowResult == FACTORY_RESUME;
 		s_creditsPlanarDisplayReady = false;

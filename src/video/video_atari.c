@@ -62,8 +62,8 @@ static uint32 s_center_image_offset = 0;
  * changing Logbase(); screen shake changes only the hardware base. */
 uint8 *g_videoPlanarBase = NULL;	/* read by atari_viewport_tile.s */
 #define s_planarBase g_videoPlanarBase
-static void *s_factoryPageAllocation;
-static uint8 *s_factoryPage, *s_factoryGameplayPage;
+static void *s_modalPageAllocation;
+static uint8 *s_modalPage, *s_modalGameplayPage;
 /* ST/STE: composite the mouse cursor directly into the planar screen */
 bool g_videoAtariCursorDirect = false;
 bool g_videoAtariMono = false;
@@ -1659,11 +1659,11 @@ void Video_Uninit(void)
 		(void)EsetShift(s_savedMode);
 	} else if (s_machine_type == MCH_ST || s_machine_type == MCH_STE || s_machine_type == MCH_MEGA_STE) {
 		int i;
-		if (s_factoryGameplayPage != NULL) Video_Atari_EndFactoryPage();
-		if (s_factoryPageAllocation != NULL) {
-			Mfree(s_factoryPageAllocation);
-			s_factoryPageAllocation = NULL;
-			s_factoryPage = NULL;
+		if (s_modalGameplayPage != NULL) Video_Atari_EndModalPage();
+		if (s_modalPageAllocation != NULL) {
+			Mfree(s_modalPageAllocation);
+			s_modalPageAllocation = NULL;
+			s_modalPage = NULL;
 		}
 		for (i=0; !Video_Atari_Mono() && i<16; i++) {
 			int oldColor = Setcolor(i, s_paletteBackup[i]);
@@ -3353,7 +3353,7 @@ static uint8 *Video_Atari_PlanarBase(void)
 	return (uint8 *)Logbase() + s_center_image_offset;
 }
 
-static void Video_Atari_SelectFactoryTarget(uint8 *page)
+static void Video_Atari_SelectModalTarget(uint8 *page)
 {
 	Video_Atari_DisplayListFlush();
 	if (g_videoScrollPending) Video_Atari_FinishScroll();
@@ -3365,7 +3365,7 @@ static void Video_Atari_SelectFactoryTarget(uint8 *page)
 	Atari_SupervisorExec(Video_Atari_InitBlitterDestination);
 }
 
-static void Video_Atari_FlipFactoryPage(uint8 *page)
+static void Video_Atari_FlipModalPage(uint8 *page)
 {
 	/* Program just after a frame boundary, then wait for the Shifter to
 	 * latch the complete address before returning. */
@@ -3375,49 +3375,49 @@ static void Video_Atari_FlipFactoryPage(uint8 *page)
 	Vsync();
 }
 
-bool Video_Atari_BeginFactoryPage(void)
+bool Video_Atari_BeginModalPage(void)
 {
 	enum { PAGE_BYTES = SCREEN_HEIGHT * ST_PLANAR_LINE_BYTES, ALIGNMENT = 256 };
 	long address;
 
-	if (!Video_Atari_CursorDirect() || s_factoryGameplayPage != NULL) return false;
-	if (s_factoryPage == NULL) {
+	if (!Video_Atari_CursorDirect() || s_modalGameplayPage != NULL) return false;
+	if (s_modalPage == NULL) {
 		address = Mxalloc(PAGE_BYTES + ALIGNMENT - 1L, MX_STRAM);
 		if (address == -32) address = Malloc(PAGE_BYTES + ALIGNMENT - 1L); /* old TOS */
 		if (address <= 0) {
-			Warning("Factory: cannot allocate a private ST-RAM screen\n");
+			Warning("Cannot allocate a private ST-RAM modal screen\n");
 			return false;
 		}
-		s_factoryPageAllocation = (void *)address;
-		s_factoryPage = (uint8 *)(((uint32)address + ALIGNMENT - 1) & ~(ALIGNMENT - 1UL));
+		s_modalPageAllocation = (void *)address;
+		s_modalPage = (uint8 *)(((uint32)address + ALIGNMENT - 1) & ~(ALIGNMENT - 1UL));
 	}
 
 	Video_Tick();
-	s_factoryGameplayPage = s_planarBase;
-	Video_Atari_SelectFactoryTarget(s_factoryPage);
-	memset(s_factoryPage, Video_Atari_Mono() && !s_monoWhiteIsOne ? 0xff : 0, PAGE_BYTES);
+	s_modalGameplayPage = s_planarBase;
+	Video_Atari_SelectModalTarget(s_modalPage);
+	memset(s_modalPage, Video_Atari_Mono() && !s_monoWhiteIsOne ? 0xff : 0, PAGE_BYTES);
 	return true;
 }
 
-void Video_Atari_ShowFactoryPage(void)
+void Video_Atari_ShowModalPage(void)
 {
 	Video_Atari_DisplayListFlush();
 	if (g_videoScrollPending) Video_Atari_FinishScroll();
-	Video_Atari_CursorSync(s_factoryPage);
-	Video_Atari_FlipFactoryPage(s_factoryPage);
+	Video_Atari_CursorSync(s_modalPage);
+	Video_Atari_FlipModalPage(s_modalPage);
 }
 
-void Video_Atari_EndFactoryPage(void)
+void Video_Atari_EndModalPage(void)
 {
-	Video_Atari_SelectFactoryTarget(s_factoryGameplayPage);
+	Video_Atari_SelectModalTarget(s_modalGameplayPage);
 	GFX_Screen_SetClean(SCREEN_0);
 #ifdef GFX_STORE_DIRTY_AREA_BLOCKS
 	GFX_Screen_SetCleanViewport();
 #endif
 	s_screen_needrepaint = false;
-	Video_Atari_CursorSync(s_factoryGameplayPage);
-	Video_Atari_FlipFactoryPage(s_factoryGameplayPage);
-	s_factoryGameplayPage = NULL;
+	Video_Atari_CursorSync(s_modalGameplayPage);
+	Video_Atari_FlipModalPage(s_modalGameplayPage);
+	s_modalGameplayPage = NULL;
 }
 
 /* Direct access to the live planar screen for callers that draw it in place. A drawn cursor
@@ -3439,6 +3439,33 @@ void Video_Atari_LiveEnd(uint16 x, uint16 y, uint16 width, uint16 height)
 	Video_Atari_RestoreTileCursor();
 	GFX_Screen_ClearDirtyRect(x & ~15, y, (x + width + 15) & ~15, y + height);
 	if (s_viewportBlitter) Video_Atari_CursorSync(Video_Atari_PlanarBase());
+}
+
+uint16 Video_Atari_PackPlanarRlePage(const uint16 *page, uint16 *stream)
+{
+	const uint16 *end = page + ATARI_PLANAR_PAGE_BYTES / 2;
+	uint16 *out = stream;
+	while (page < end) {
+		const uint16 *start = page;
+		uint16 count;
+		if (end - page >= 8 && memcmp(page, page + 4, 8) == 0) {
+			page += 8;
+			while (page < end && memcmp(start, page, 8) == 0) page += 4;
+			*out++ = 0x8000 | ((page - start) / 4);
+			memcpy(out, start, 8);
+			out += 4;
+		} else {
+			do {
+				page += 4;
+			} while (page < end && (end - page < 8 || memcmp(page, page + 4, 8) != 0));
+			count = (page - start) / 4;
+			*out++ = count;
+			memcpy(out, start, (size_t)count * 8);
+			out += count * 4;
+		}
+	}
+	/* A repeat of at least two groups saves more than a new literal header costs. */
+	return (out - stream) * 2;
 }
 
 /* A command counts eight-byte groups. Bit 15 repeats one group; otherwise

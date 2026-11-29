@@ -15,6 +15,172 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class SelectionTransitionTest(unittest.TestCase):
+    def test_mentat_picker_repaints_each_row_once_and_bounds_scroll_updates(self):
+        source = (ROOT / "src/gui/mentat.c").read_text()
+        harness = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+typedef uint8_t uint8;
+typedef uint16_t uint16;
+typedef int Screen;
+typedef struct { char *text; } Draw;
+typedef struct {
+    Draw drawParameterDown, drawParameterSelected, drawParameterNormal;
+    int offsetX, fgColourSelected, fgColourDown, fgColourNormal, stringID;
+} Widget;
+enum { SCREEN_0, SCREEN_1, STR_SELECT_SUBJECT };
+static Widget widgets[18], *g_widgetMentatTail = widgets;
+static uint8 subject[] = "______0Category";
+static uint8 *s_helpSubjects = subject;
+static uint16 s_topHelpList, s_selectedHelpSubject, s_numberHelpSubjects = 20;
+static uint16 g_curWidgetXBase = 16, g_curWidgetYBase = 48;
+static uint16 g_curWidgetWidth = 23, g_curWidgetHeight = 112;
+static int g_curWidgetFGColourNormal = 233;
+static Screen active;
+static bool direct, narrow;
+static unsigned rows, titles, copies, fills, arrows;
+#define Video_Atari_CursorDirect() direct
+#define GUI_DrawSprite(...) ((void)0)
+#define GUI_Mouse_Hide_Safe() ((void)0)
+#define GUI_Mouse_Show_Safe() ((void)0)
+#define String_Get_ByIndex(id) "Select Subject"
+#define GUI_Mentat_HelpSubjectColour(selected) ((selected) ? 8 : 15)
+static Screen GFX_Screen_SetActive(Screen next) { Screen old = active; active = next; return old; }
+static void Widget_SetCurrentWidget(int index) { assert(index == 8); }
+static void GUI_DrawFilledRectangle(int x, int y, int right, int bottom, int colour) {
+    assert(active == SCREEN_1 && x == (narrow ? 144 : 128) && y == (narrow ? 64 : 48));
+    assert(right == 311 && bottom == 159 && colour == 233); fills++;
+}
+static void GUI_DrawText_Wrapper(const char *text, int x, int y, int fg, int bg, int flags) {
+    if (text) { assert(!narrow && x == 144 && y == 50 && fg == 12 && bg == 0 && flags == 0x12); titles++; }
+}
+static Widget *GUI_Widget_Get_ByIndex(Widget *w, int index) { return w + index; }
+static Widget *GUI_Widget_GetNext(Widget *w) { return w + 1; }
+static uint8 *String_NextString(uint8 *text) { return text; }
+static void GUI_Widget_MakeNormal(Widget *w, bool click) {
+    assert(w == widgets + 3 + rows && !click && w->offsetX == 16);
+    rows++;
+}
+static void GUI_Widget_Draw(Widget *w) { assert(w == widgets + 16 + arrows); arrows++; }
+static void GUI_Widget_Scrollbar_Init(Widget *w, uint16 count, int visible, uint16 pos) {
+    assert(w == widgets + 15 && count == 20 && visible == 11 && pos == s_topHelpList);
+}
+static void GUI_Screen_Copy(int sx, int sy, int dx, int dy, int w, int h, Screen src, Screen dst) {
+    assert(src == SCREEN_1 && dst == SCREEN_0 && sx == dx && sy == dy);
+    assert(sx == (narrow ? 18 : 16) && sy == (narrow ? 64 : 48));
+    assert(w == (narrow ? 21 : 23) && h == (narrow ? 96 : 112)); copies++;
+}
+/* PRODUCTION */
+static void check(bool native, bool force, uint16 top, bool update, bool partial) {
+    direct = native; narrow = partial; s_topHelpList = top;
+    rows = titles = copies = fills = arrows = 0;
+    GUI_Mentat_Draw(force);
+    assert(active == SCREEN_0 && copies == update && fills == update);
+    assert(rows == 11u * update && arrows == 2u * update && titles == (update && !partial));
+}
+int main(void) {
+    check(true, true, 0, true, false);
+    check(true, false, 1, true, true);
+    check(true, false, 1, false, false);
+    check(true, true, 1, true, false);
+    check(false, false, 2, true, false);
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="mentat-picker-") as directory:
+            c_file, binary = Path(directory) / "test.c", Path(directory) / "test"
+            c_file.write_text(harness.replace("/* PRODUCTION */", function(source, "GUI_Mentat_Draw")))
+            compiler = shlex.split(os.environ.get("CC", "cc"))
+            subprocess.run([*compiler, "-std=c99", "-Wall", "-Wextra", "-Werror",
+                            "-DTOS", str(c_file), "-o", str(binary)], check=True)
+            subprocess.run([str(binary)], check=True)
+
+    def test_mentat_exit_flips_back_or_rebuilds(self):
+        source = (ROOT / "src/gui/mentat.c").read_text()
+        harness = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+typedef uint8_t uint8;
+typedef uint16_t uint16;
+typedef int Screen;
+typedef struct { int unused; } Widget;
+enum { SCREEN_0, SCREEN_1, TIMER_GAME };
+static Widget button;
+static Screen screen;
+static uint16 g_cursorSpriteID, g_curWidgetIndex;
+static uint8 g_paletteActive[768];
+static int sprites[2], *g_sprites[] = {&sprites[0], &sprites[1]};
+static bool direct, available, paused, modal, g_textDisplayNeedsUpdate;
+static unsigned normal, flips, rebuilds, clears, loads, unloads;
+#define Sound_Output_Feedback(...) ((void)0)
+#define Driver_Voice_Play(...) ((void)0)
+#define Music_Play(...) ((void)0)
+#define Driver_Sound_Play(...) ((void)0)
+#define GUI_Widget_Viewport_ReleaseCursor() ((void)0)
+#define Video_Atari_CursorDirect() direct
+#define Input_History_Clear() (clears++)
+#define Sprites_LoadTiles() (loads++)
+#define Sprites_UnloadTiles() (unloads++)
+static Screen GFX_Screen_SetActive(Screen next) { Screen old = screen; screen = next; return old; }
+static void Timer_SetTimer(int timer, bool running) { assert(timer == TIMER_GAME && !modal); paused = !running; }
+static void Sprites_SetMouseSprite(int x, int y, const int *sprite) {
+    assert(!x && !y && sprite == g_sprites[g_cursorSpriteID]);
+}
+static void GUI_Widget_MakeNormal(Widget *w, bool click) {
+    assert(w == &button && !click && !modal && screen == SCREEN_0);
+    normal++;
+}
+static bool Video_Atari_BeginModalPage(void) {
+    assert(direct && paused && normal == 1 && screen == SCREEN_1);
+    return modal = available;
+}
+static void GUI_Mentat_ShowHelpList(bool proceed, bool privatePage) {
+    assert(!proceed && paused && privatePage == modal && g_cursorSpriteID == 0);
+    g_curWidgetIndex = 8;
+    g_paletteActive[4] = 9;
+}
+static void GFX_SetPalette(uint8 *palette) { assert(modal); memcpy(g_paletteActive, palette, 768); }
+static void Widget_SetCurrentWidget(uint16 widget) { g_curWidgetIndex = widget; }
+static void Video_Atari_EndModalPage(void) {
+    assert(modal && paused && g_paletteActive[4] == 3 && g_cursorSpriteID == 1 && g_curWidgetIndex == 2);
+    modal = false;
+    flips++;
+}
+static void GUI_DrawInterfaceAndRadar(Screen target) { assert(!modal && target == SCREEN_0); rebuilds++; }
+/* PRODUCTION */
+static void check(bool native, bool alloc, bool preserve) {
+    direct = native; available = alloc; screen = SCREEN_1;
+    normal = flips = rebuilds = clears = loads = unloads = 0;
+    g_cursorSpriteID = 1; g_curWidgetIndex = 2; g_paletteActive[4] = 3;
+    g_textDisplayNeedsUpdate = false;
+    assert(GUI_Widget_Mentat_Click(&button));
+    assert(g_textDisplayNeedsUpdate && !paused && !modal && screen == SCREEN_1);
+    assert(normal == native && flips == preserve && rebuilds == !preserve && clears == preserve);
+    assert(loads == !native && unloads == !native);
+}
+int main(void) {
+    check(true, true, true);
+    check(true, false, false);
+    check(false, false, false);
+    return 0;
+}
+"""
+        help_list = function(source, "GUI_Mentat_ShowHelpList")
+        self.assertLess(help_list.index("GUI_Mentat_Draw(true)"), help_list.index("Video_Atari_ShowModalPage()"))
+        self.assertLess(help_list.index("Video_Atari_ShowModalPage()"), help_list.index("GUI_Mentat_HelpListLoop()"))
+        with tempfile.TemporaryDirectory(prefix="mentat-modal-") as directory:
+            c_file, binary = Path(directory) / "test.c", Path(directory) / "test"
+            c_file.write_text(harness.replace("/* PRODUCTION */",
+                                             function(source, "GUI_Widget_Mentat_Click")))
+            compiler = shlex.split(os.environ.get("CC", "cc"))
+            subprocess.run([*compiler, "-std=c99", "-Wall", "-Wextra", "-Werror",
+                            "-DTOS", str(c_file), "-o", str(binary)], check=True)
+            subprocess.run([str(binary)], check=True)
+
     def test_map_boundaries_yield_scroll_input_and_cursor(self):
         viewport = (ROOT / "src/gui/viewport.c").read_text()
         handler = function((ROOT / "src/gui/widget.c").read_text(), "GUI_Widget_HandleEvents")
