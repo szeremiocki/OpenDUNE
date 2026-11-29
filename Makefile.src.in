@@ -91,7 +91,7 @@ REV_NR := 0
 endif
 
 # This helps to recompile if flags change
-RES := $(shell if [ "`cat $(CONFIG_CACHE_COMPILER) 2>/dev/null`" != "$(CFLAGS)" ]; then echo "$(CFLAGS)" > $(CONFIG_CACHE_COMPILER); fi )
+RES := $(shell if [ "`cat $(CONFIG_CACHE_COMPILER) 2>/dev/null`" != "$(CFLAGS) $(ASFLAGS)" ]; then echo "$(CFLAGS) $(ASFLAGS)" > $(CONFIG_CACHE_COMPILER); fi )
 RES := $(shell if [ "`cat $(CONFIG_CACHE_LINKER) 2>/dev/null`" != "$(LDFLAGS) $(LIBS)" ]; then echo "$(LDFLAGS) $(LIBS)" > $(CONFIG_CACHE_LINKER); fi )
 
 # If there is a change in the source-file-list, make sure we recheck the deps
@@ -209,7 +209,7 @@ $(OBJS_CXX): %.o: $(SRC_DIR)/%.cpp $(DEP_MASK) $(FILE_DEP)
 	$(E) '$(STAGE) Compiling $(<:$(SRC_DIR)/%.cpp=%.cpp)'
 	$(Q)$(CC_HOST) $(CFLAGS) -c -o $@ $<
 
-$(OBJS_S): %.o: $(SRC_DIR)/%.s
+$(OBJS_S): %.o: $(SRC_DIR)/%.s $(FILE_DEP)
 	$(E) '$(STAGE) Assembling $(<:$(SRC_DIR)/%.s=%.s)'
 	$(Q)$(AS_HOST) $(ASFLAGS) -o $@ $<
 

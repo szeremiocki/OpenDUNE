@@ -85,7 +85,12 @@ extern void Video_Atari_ShiftPlanarGroup(const uint16 *src, const uint16 *masks,
 /* Direct-to-planar mouse cursor, see src/video/video_atari.c.
  * On ST/STE the cursor is composited straight into the planar screen after
  * the chunky to planar conversion, so it never dirties SCREEN_0. */
-#if defined(__m68k__)
+#if defined(ATARI_ST_ONLY)
+static inline bool Video_Atari_CursorDirect(void)
+{
+	return true;
+}
+#elif defined(__m68k__)
 extern bool g_videoAtariCursorDirect;
 static inline bool Video_Atari_CursorDirect(void)
 {

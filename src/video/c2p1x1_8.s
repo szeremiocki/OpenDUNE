@@ -1,7 +1,9 @@
 ; vim: set tabstop=8 shiftwidth=8 noexpandtab:
+	ifnd	ATARI_ST_ONLY
 	xdef	_c2p1x1_8_falcon	;export symbol
 	xdef	_c2p1x1_8_tt		;export symbol
 	xdef	_c2p1x1_8_tt_partial		;export symbol
+	endc
 	xdef	_c2p1x1_4_st_pens
 	xdef	_c2p1x1_4_st_pens_strided
 	xdef	_c2p1x1_4_st_byte
@@ -10,6 +12,7 @@
 	;code
 
 
+	ifnd	ATARI_ST_ONLY
 ; prototypes :
 ; void c2p1x1_8_falcon(const void * chunky, void * planar, long screen_size);
 ; void c2p1x1_8_tt(const void * chunky, void * planar, long screen_size);
@@ -632,6 +635,8 @@ _c2p1x1_8_tt_partial:
 	rts
 
 
+
+	endc
 
 ; void c2p1x1_4_st_byte(void *planar, const void *chunky, uint32 count,
 ;                       uint32 lines, const uint8 *pal)

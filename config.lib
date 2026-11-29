@@ -22,7 +22,8 @@ set_default() {
 	awk="awk"
 	os="DETECT"
 	cpu_type="DETECT"
-	cpu="68030"
+	cpu=""
+	enable_atari_st="0"
 	config_log="config.log"
 	prefix_dir="/usr/local"
 	binary_dir="games"
@@ -66,6 +67,7 @@ set_default() {
 		os
 		cpu_type
 		cpu
+		enable_atari_st
 		config_log
 		prefix_dir
 		binary_dir
@@ -129,6 +131,8 @@ detect_params() {
 
 			--cpu)                        prev_p="cpu";;
 			--cpu=*)                      cpu="$optarg";;
+			--enable-atari-st)             enable_atari_st="1";;
+			--enable-atari-st=*)           enable_atari_st="$optarg";;
 
 			--cc-build)                   prev_p="cc_build";;
 			--cc-build=*)                 cc_build="$optarg";;
@@ -325,6 +329,20 @@ check_params() {
 
 	check_build
 	check_host
+
+	if [ "$enable_atari_st" != "0" ] && [ "$enable_atari_st" != "1" ]; then
+		log 1 "configure: error: --enable-atari-st accepts 0 or 1"
+		exit 1
+	fi
+	if [ "$enable_atari_st" = "1" ]; then
+		if [ "$os" != "TOS" ] || { [ -n "$cpu" ] && [ "$cpu" != "68000" ]; }; then
+			log 1 "configure: error: --enable-atari-st requires TOS and a 68000 CPU"
+			exit 1
+		fi
+		cpu="68000"
+	elif [ -z "$cpu" ]; then
+		cpu="68030"
+	fi
 
 	# cpu is the m68k CPU to target; it is only used for TOS, so say so and
 	# carry on rather than failing the build for another OS
@@ -1078,6 +1096,11 @@ make_cflags_and_ldflags() {
 		LDFLAGS="$LDFLAGS -Wl,--traditional-format"
 		as_host="vasmm68k_mot"
 		asflags="-m$cpu -Faout -quiet"
+		if [ "$enable_atari_st" = "1" ]; then
+			log 1 "targeting ST/STE video (colour and mono)"
+			CFLAGS="$CFLAGS -DATARI_ST_ONLY"
+			asflags="$asflags -DATARI_ST_ONLY"
+		fi
 	fi
 
 	if [ -n "$sdl_config" ]; then
@@ -2161,6 +2184,7 @@ showhelp() {
 	echo "  --cpu=CPU                      the m68k CPU to target (TOS only) [68030]"
 	echo "                                 68000/68010/68020/68030/68040/68060"
 	echo "                                 use 68000 for a stock ST/STE"
+	echo "  --enable-atari-st              build for ST/STE only (TOS, implies --cpu=68000)"
 	echo ""
 	echo "Paths:"
 	echo "  --prefix-dir=dir               specifies the prefix for all installed"

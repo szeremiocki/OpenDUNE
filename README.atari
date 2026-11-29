@@ -23,6 +23,12 @@ to specify the CPU type (68000, 68010, 68020, 68030, 68040 or
 The 68030 build will not run on a stock ST/STE. To build a version
 that will run on any machine in the Atari ST family, use --cpu=68000.
 
+For the dedicated ST/STE build, use
+`./configure --host=m68k-atari-mint --os=TOS --enable-atari-st`.
+This selects the stock 68000 and excludes TT/Falcon video support. The same
+executable supports ST-Low colour, ST-High mono, optional BLiTTER, and STE DMA
+audio. Without this option, TOS builds retain TT/Falcon support.
+
 Run `INSTALL.TOS` from the directory containing the game and `DATA`.
 Choose `C` for colour (`.PWS`), `M` for mono (`.PWM`), or `B` for both.
 Enter selects only the current display mode. The installer prepares

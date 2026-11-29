@@ -129,10 +129,14 @@ static uint32 s_stScreenBase = 0;	/* address to program, incl. shake offset */
 const uint16 *g_videoBlitterHalftonePattern;	/* shared with the native cursor kernel */
 #define s_blitterHalftonePattern g_videoBlitterHalftonePattern
 
+#ifdef ATARI_ST_ONLY
+static uint32 s_paletteBackup[16];
+#else
 static uint32 s_paletteBackup[256];
+static uint16 s_screenOffset = 0;
+#endif
 static uint16 s_SquareTable[256];
 
-static uint16 s_screenOffset = 0;
 static bool s_screen_needrepaint = false;
 
 #ifdef GFX_STORE_DIRTY_AREA_BLOCKS
@@ -1554,6 +1558,14 @@ bool Video_Init(int screen_magnification, VideoScaleFilter filter)
 	VARIABLE_NOT_USED(screen_magnification);
 	int i;
 
+	if (s_machine_type == MCH_UNKNOWN) Detect_Machine();
+#ifdef ATARI_ST_ONLY
+	if (s_machine_type != MCH_ST && s_machine_type != MCH_STE && s_machine_type != MCH_MEGA_STE) {
+		Error("This build requires an Atari ST or STE.\n");
+		return false;
+	}
+#endif
+
 	s_blitterHalftonePattern = NULL;
 	Video_Atari_CursorInitStorage();
 
@@ -1564,7 +1576,6 @@ bool Video_Init(int screen_magnification, VideoScaleFilter filter)
 	}
 
 	(void)Cconws("Video_Init()\r\n");
-	if(s_machine_type == MCH_UNKNOWN) Detect_Machine();
 	if (IniFile_GetInteger("viewport_blitter", 0) != 0) {
 		s_viewportBlitter = (s_machine_type == MCH_ST || s_machine_type == MCH_STE ||
 		    s_machine_type == MCH_MEGA_STE) && (Blitmode(-1) & 2) != 0;
@@ -1583,6 +1594,7 @@ bool Video_Init(int screen_magnification, VideoScaleFilter filter)
 	(void)Cursconf(0, 0);	/* switch cursor Off */
 	g_consoleActive = false;
 
+#ifndef ATARI_ST_ONLY
 	if(s_machine_type == MCH_FALCON) {
 		short newMode;
 		long vSize, saddr;
@@ -1605,7 +1617,9 @@ bool Video_Init(int screen_magnification, VideoScaleFilter filter)
 		EsetShift(TT_LOW); /* set TT 8bps video mode */
 		EgetPalette(0, 256, s_paletteBackup);	/* backup palette */
 		s_center_image_offset = 320*40;
-	} else if (s_machine_type == MCH_ST || s_machine_type == MCH_STE || s_machine_type == MCH_MEGA_STE) {
+	} else if (s_machine_type == MCH_ST || s_machine_type == MCH_STE || s_machine_type == MCH_MEGA_STE)
+#endif
+	{
 		s_savedMode = Getrez();
 		g_videoAtariMono = s_savedMode == 2;
 		s_planarBackend = Video_Atari_Mono() ? &s_monoBackend : &s_colourBackend;
@@ -1629,10 +1643,13 @@ bool Video_Init(int screen_magnification, VideoScaleFilter filter)
 			Video_Atari_UpdatePaletteLookups(0, 256);
 			Warning("ST-High mono backend: 640x400, native 1-plane assets, white bit %u\n", s_monoWhiteIsOne);
 		}
-	} else {
+	}
+#ifndef ATARI_ST_ONLY
+	else {
 		Error("Unsupported machine type.\nPlease contact us if you know how to initialize a 256 color mode on your machine.\n");
 		return false;
 	}
+#endif
 
 	/* build square table */
 	for (i=0; i<256; i++)
@@ -1652,6 +1669,7 @@ void Video_Uninit(void)
 {
 	Video_Atari_DisplayListFree();
 	(void)Cursconf(1, 0);	/* switch cursor On */
+#ifndef ATARI_ST_ONLY
 	if(s_machine_type == MCH_FALCON) {
 		long saddr;
 		VsetRGB(0, 256, s_paletteBackup);
@@ -1664,7 +1682,9 @@ void Video_Uninit(void)
 	} else if(s_machine_type == MCH_TT) {
 		EsetPalette(0, 256, s_paletteBackup);
 		(void)EsetShift(s_savedMode);
-	} else if (s_machine_type == MCH_ST || s_machine_type == MCH_STE || s_machine_type == MCH_MEGA_STE) {
+	} else if (s_machine_type == MCH_ST || s_machine_type == MCH_STE || s_machine_type == MCH_MEGA_STE)
+#endif
+	{
 		int i;
 		if (s_modalGameplayPage != NULL) Video_Atari_EndModalPage();
 		if (s_modalPageAllocation != NULL) {
@@ -1918,7 +1938,7 @@ typedef struct {
 static CursorIcon s_curIcon[MOUSE_ICON_COUNT];
 static uint16 s_curIconPaletteGeneration = 0xffff;
 
-#if !defined(__m68k__)
+#if !defined(__m68k__) && !defined(ATARI_ST_ONLY)
 bool Video_Atari_CursorDirect(void)
 {
 	return s_curDirect;
@@ -6225,6 +6245,9 @@ void Video_Tick(void)
 				goto l_overlays;
 			}
 			data += area->top * SCREEN_WIDTH;
+#ifdef ATARI_ST_ONLY
+			screen += area->top * ST_PLANAR_LINE_BYTES;
+#else
 			if (s_machine_type == MCH_TT) {
 				screen += area->top * (SCREEN_WIDTH << 1);
 			} else if (s_machine_type == MCH_ST || s_machine_type == MCH_STE || s_machine_type == MCH_MEGA_STE) {
@@ -6232,6 +6255,7 @@ void Video_Tick(void)
 			} else {
 				screen += area->top * SCREEN_WIDTH;
 			}
+#endif
 
 			if (area->bottom > SCREEN_HEIGHT) {
 				Warning("GFX_Screen_GetDirtyArea: (%hu, %hu) - (%hu, %hu)\n", area->left, area->top, area->right, area->bottom);
@@ -6247,6 +6271,7 @@ void Video_Tick(void)
 		}
 
 		/* chunky to planar conversion */
+#ifndef ATARI_ST_ONLY
 		if(s_machine_type == MCH_TT) {
 			data += (s_screenOffset << 2);
 			/* c2p1x1_8_tt is only able to convert full lines */
@@ -6303,7 +6328,9 @@ void Video_Tick(void)
 				}
 #endif
 			}
-		} else if (s_machine_type == MCH_ST || s_machine_type == MCH_STE || s_machine_type == MCH_MEGA_STE) {
+		} else if (s_machine_type == MCH_ST || s_machine_type == MCH_STE || s_machine_type == MCH_MEGA_STE)
+#endif
+		{
 			/* No s_screenOffset shift of the chunky source here: on ST/STE
 			 * the explosion shake moves the shifter's base address instead
 			 * (see Video_SetOffset()), so the picture always occupies the
@@ -6415,6 +6442,7 @@ l_overlays:
 
 	if (s_showFPS) {
 		int line, plane;
+#ifndef ATARI_ST_ONLY
 		uint16 * screenwords;
 
 		/* in 320xYYY resolution, each line is 20 words x bitdepth
@@ -6444,7 +6472,9 @@ l_overlays:
 					screenwords += 320/2;
 				}
 			}
-		} else {
+		} else
+#endif
+		{
 			/* ST / STE */
 			for (line = 0; line < 5; line++) {
 				uint16 high[4], low[4];
@@ -6485,6 +6515,7 @@ void Video_SetPalette(void *palette, int from, int length)
 	int i;
 	uint8 *p = palette;
 
+#ifndef ATARI_ST_ONLY
 	if(s_machine_type == MCH_FALCON) {
 		static uint8 falconpal[256*4];
 
@@ -6503,7 +6534,9 @@ void Video_SetPalette(void *palette, int from, int length)
 			p += 3;
 		}
 		EsetPalette(from, length, rgb12);
-	} else if (s_machine_type == MCH_ST || s_machine_type == MCH_STE || s_machine_type == MCH_MEGA_STE) {
+	} else if (s_machine_type == MCH_ST || s_machine_type == MCH_STE || s_machine_type == MCH_MEGA_STE)
+#endif
+	{
 		uint8 red,green,blue;
 		int changedFrom = -1, changedTo = -1;
 
@@ -6553,9 +6586,12 @@ void Video_SetPalette(void *palette, int from, int length)
 		 * waste. Enclaves own native pixels rather than a chunky shadow. */
 		if (length >= 128 && changedFrom >= 0 && !s_presentMode && !Video_Atari_Mono())
 			s_screen_needrepaint = true;
-	} else {
+	}
+#ifndef ATARI_ST_ONLY
+	else {
 		Error("don't know how to set palette on this machine.\n");
 	}
+#endif
 }
 
 /**
@@ -6597,11 +6633,14 @@ void Video_Mouse_SetRegion(uint16 minX, uint16 maxX, uint16 minY, uint16 maxY)
  */
 void Video_SetOffset(uint16 offset)
 {
+#ifndef ATARI_ST_ONLY
 	if(s_machine_type == MCH_FALCON) {
 		/* Change Physbase(), but not Logbase() */
 		VsetScreen(-1, Logbase() + (4 * offset), -1, -1);
 		Vsync();
-	} else if (s_machine_type == MCH_ST || s_machine_type == MCH_STE || s_machine_type == MCH_MEGA_STE) {
+	} else if (s_machine_type == MCH_ST || s_machine_type == MCH_STE || s_machine_type == MCH_MEGA_STE)
+#endif
+	{
 		/* Decrease the base to move the picture down without a c2p redraw.
 		 * We reuse TOS's screen without padding: the exposed top rows
 		 * intentionally read preceding RAM and may contain garbage.
@@ -6625,10 +6664,13 @@ void Video_SetOffset(uint16 offset)
 
 		s_stScreenBase = base - shift;
 		Atari_SupervisorExec(Video_ST_SetBase);
-	} else {
+	}
+#ifndef ATARI_ST_ONLY
+	else {
 		s_screenOffset = offset;
 		s_screen_needrepaint = true;	/* force repaint */
 	}
+#endif
 }
 
 void * Video_GetFrameBuffer(uint16 size)
