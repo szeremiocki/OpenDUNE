@@ -246,6 +246,8 @@ typedef struct VideoAtariPlanarCacheInfo {
 /* Stable disk identity; hardware brightness does not affect prepared pixels.
  * The mapping hash covers all phases of the original slots in colours[32]. */
 extern void Video_Atari_GetPlanarCacheInfo(VideoAtariPlanarCacheInfo *info);
+/* Installer only: initialise conversion tables without touching video hardware. */
+extern void Video_Atari_SetOfflinePlanarPalette(const uint8 *palette, bool mono, bool monoWhiteIsOne);
 extern uint32 Video_Atari_PlanarMappingHash(const uint8 colours[32]);
 /* Native transitions use logical group skip/count pairs, four opaque words
  * per changed group, and a zero/zero terminator. Runs never cross a logical

@@ -396,7 +396,7 @@ bool House_UpdateRadarState(House *h)
 	if (Video_Atari_CursorDirect()) {
 		GUI_Widget_Viewport_InvalidateMinimap();
 		/* Keep the radar's interface background in SCREEN_1 intact. */
-		wsa = WSA_LoadFile("STATIC.WSA", NULL, 0, true, true);
+		wsa = WSA_LoadInstalled("STATIC.WSA", 64, 64);
 	} else
 #endif
 	{
@@ -426,7 +426,11 @@ bool House_UpdateRadarState(House *h)
 
 	WSA_Unload(wsa);
 
-	g_viewport_forceRedraw = true;
+#ifdef TOS
+	/* Native radar only overwrites its pane; fog changes queue their own tile repairs. */
+	if (!Video_Atari_CursorDirect())
+#endif
+		g_viewport_forceRedraw = true;
 
 	GUI_Mouse_Show_Safe();
 

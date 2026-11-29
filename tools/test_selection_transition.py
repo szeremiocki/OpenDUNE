@@ -589,9 +589,12 @@ int main(void) {
         ).group()
         table = (ROOT / "src/table/selectiontype.c").read_text()
         table = table[table.index("const SelectionTypeStruct"):]
-        transition = function(
-            (ROOT / "src/gui/gui.c").read_text(), "GUI_ChangeSelectionType"
-        )
+        gui = (ROOT / "src/gui/gui.c").read_text()
+        transition = function(gui, "GUI_ChangeSelectionType")
+        factory_result = re.search(
+            r"typedef enum FactoryResult \{.*?\} FactoryResult;", header, re.S
+        ).group()
+        factory_restore = function(gui, "GUI_FactoryWindow_RestoreSelection")
         harness = r"""
 #include <assert.h>
 #include <stdbool.h>
@@ -622,7 +625,22 @@ static void Unit_PrepareSpriteChange(Unit *u, unsigned kind) {
 static Widget widgets[18], *g_widgetLinkedListHead;
 static uint16 g_selectionType, g_selectionTypeNew, g_cursorDefaultSpriteID;
 #ifdef TOS
-static bool s_factoryResumePreserved;
+static bool s_factoryReturnPreserved;
+static FactoryResult g_factoryWindowResult;
+static bool g_factoryWindowStarport;
+static unsigned creditRefreshes, g_playerHouseID;
+#endif
+static uint8_t g_palette1[768];
+static unsigned paletteSets;
+static void GFX_SetPalette(const uint8_t *palette) {
+    assert(palette == g_palette1);
+    paletteSets++;
+}
+#ifdef TOS
+static void GUI_DrawCredits(unsigned house, unsigned mode) {
+    assert(house == g_playerHouseID && mode == 2);
+    creditRefreshes++;
+}
 #endif
 static uint16 g_cursorSpriteID, g_curWidgetIndex, g_structureActivePosition;
 static uint16 g_selectionPosition, g_structureActiveType;
@@ -723,6 +741,7 @@ static void GUI_Widget_ActionPanel_Draw(bool force) {
 static void Unit_Select(Unit *u) { g_unitSelected = u; }
 static void Map_SetSelectionSize(uint16 layout) { assert(layout == 0); }
 /* TRANSITION */
+/* FACTORY RESTORE */
 typedef struct {
     uint16 selection, selectionNew, cursor, cursorDefault, widget, position;
     bool hasUnit, timer, changed, forceRedraw, fade, textUpdate;
@@ -830,17 +849,32 @@ int main(void) {
             }
         }
     }
-#ifdef TOS
     init(SELECTIONTYPE_MENTAT, 0, true);
-    s_factoryResumePreserved = true;
-    GUI_ChangeSelectionType(SELECTIONTYPE_STRUCTURE);
-    assert(g_selectionType == SELECTIONTYPE_STRUCTURE && gameTimer && active == SCREEN_2);
-    assert(!interfaces && !fullPasses && panels == 1);
-    assert(!g_viewport_forceRedraw && !g_viewport_fadein);
-    s_factoryResumePreserved = false;
-    init(SELECTIONTYPE_MENTAT, 0, true);
-    GUI_ChangeSelectionType(SELECTIONTYPE_STRUCTURE);
+    GUI_FactoryWindow_RestoreSelection();
     assert(interfaces == 1 && g_viewport_forceRedraw);
+    assert(paletteSets == 1);
+#ifdef TOS
+    const struct { FactoryResult result; bool page, starport, fast; } returns[] = {
+        {FACTORY_RESUME,  true,  false, true},
+        {FACTORY_BUY,     true,  false, true},  /* Unit factory or Construction Yard. */
+        {FACTORY_BUY,     false, false, false},
+        {FACTORY_BUY,     true,  true,  true},  /* Starport purchase. */
+        {FACTORY_BUY,     false, true,  false},
+        {FACTORY_UPGRADE, true,  false, false},
+    };
+    for (unsigned i = 0; i < sizeof(returns) / sizeof(*returns); i++) {
+        init(SELECTIONTYPE_MENTAT, 0, true);
+        paletteSets = creditRefreshes = 0;
+        s_factoryReturnPreserved = returns[i].page;
+        g_factoryWindowResult = returns[i].result;
+        g_factoryWindowStarport = returns[i].starport;
+        GUI_FactoryWindow_RestoreSelection();
+        assert(!s_factoryReturnPreserved);
+        assert(g_selectionType == SELECTIONTYPE_STRUCTURE && gameTimer && active == SCREEN_2);
+        assert(interfaces == !returns[i].fast && fullPasses == !returns[i].fast && panels == 1);
+        assert(g_viewport_forceRedraw == !returns[i].fast && g_viewport_fadein == !returns[i].fast);
+        assert(paletteSets == !returns[i].fast && creditRefreshes == returns[i].fast);
+    }
     for (unsigned targeting = 0; targeting < 2; targeting++) {
         unsigned old = targeting ? SELECTIONTYPE_TARGET : SELECTIONTYPE_UNIT;
         unsigned next = targeting ? SELECTIONTYPE_UNIT : SELECTIONTYPE_TARGET;
@@ -861,9 +895,10 @@ int main(void) {
     return 0;
 }
 """
-        harness = harness.replace("/* TYPES */", selection_types + selection_info)
+        harness = harness.replace("/* TYPES */", selection_types + selection_info + factory_result)
         harness = harness.replace("/* TABLE */", table)
         harness = harness.replace("/* TRANSITION */", transition)
+        harness = harness.replace("/* FACTORY RESTORE */", factory_restore)
         with tempfile.TemporaryDirectory(prefix="selection-transition-") as directory:
             source = Path(directory) / "test.c"
             binary = Path(directory) / "test"

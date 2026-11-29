@@ -664,7 +664,7 @@ static void check_composition(const AtariDitherPattern patterns[256], const Atar
 }
 static void check_fused_colour(void)
 {
-    const unsigned widths[] = {16, 32, 320};
+    const unsigned widths[] = {1, 15, 16, 17, 32, 184, 319, 320};
     union { uint32 align; uint8 bytes[336 * 3]; } sourcePixels;
     AtariDitherLookup saved = s_palette4BitDither;
     uint16 out[242];
@@ -682,18 +682,22 @@ static void check_fused_colour(void)
                 Video_Atari_DitherSetPen(&s_palette4BitDither, c, (c * 3) & 15);
         }
         for (unsigned wi = 0; wi < sizeof(widths) / sizeof(*widths); wi++) {
-            unsigned width = widths[wi], words = width / 4 * 3;
-            AtariDitherSource source = {sourcePixels.bytes, width, 3, width + 16, -3, 32767, -1, -1};
+            unsigned width = widths[wi], padded = (width + 15) & ~15u, words = padded / 4 * 3;
+            AtariDitherSource source = {sourcePixels.bytes, width, 3, padded + 16, -3, 32767, -1, -1};
             unsigned mapped = mappedEncodes, pens = penEncodes;
             for (unsigned i = 0; i < sizeof(out) / sizeof(*out); i++) out[i] = 0xa55a;
             Video_Atari_PreparePlanar(&source, NULL, out + 1);
-            assert(mappedEncodes - mapped == (policy != 1 ? 1u : 0u));
+            assert(mappedEncodes - mapped == (policy != 1 && width >= 16 ? 1u : 0u));
             assert(penEncodes - pens == (policy == 1 ? 1u : 0u));
             for (unsigned row = 0; row < 3; row++)
-                for (unsigned col = 0; col < width; col++) {
-                    unsigned colour = sourcePixels.bytes[row * source.stride + col];
-                    unsigned py = (32767u - row) & 3, px = (0u - 3 - col) & 3;
-                    assert(pixel(out + 1, width, col, row) == s_palette4BitDither.pens[py][px][colour]);
+                for (unsigned col = 0; col < padded; col++) {
+                    unsigned expected = 0;
+                    if (col < width) {
+                        unsigned colour = sourcePixels.bytes[row * source.stride + col];
+                        unsigned py = (32767u - row) & 3, px = (0u - 3 - col) & 3;
+                        expected = s_palette4BitDither.pens[py][px][colour];
+                    }
+                    assert(pixel(out + 1, padded, col, row) == expected);
                 }
             assert(out[0] == 0xa55a);
             for (unsigned i = 1 + words; i < sizeof(out) / sizeof(*out); i++) assert(out[i] == 0xa55a);

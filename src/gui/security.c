@@ -3,6 +3,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#ifdef TOS
+#include <mint/osbind.h>
+#endif
 #include "types.h"
 #include "../os/strings.h"
 #include "../os/sleep.h"
@@ -23,8 +26,29 @@
 #include "../table/strings.h"
 #include "../timer.h"
 #include "../tools.h"
+#ifdef TOS
+#include "../video/video.h"
+#endif
 #include "../wsa.h"
 
+#ifdef TOS
+static void GUI_Security_InstalledAssetError(const char *filename)
+{
+	char asset[13];
+
+	strncpy(asset, filename, sizeof(asset) - 1);
+	asset[sizeof(asset) - 1] = '\0';
+	Error("Security: cannot use installed planar asset for %s. Run INSTALL.TOS.\n", asset);
+	GUI_Mentat_FreePlanarFrames();
+	PrepareEnd();
+	Cconws("\r\nUnusable security asset:\r\n");
+	Cconws(asset);
+	Cconws("\r\nRun INSTALL.TOS for this video mode.\r\nPress a key to exit.\r\n");
+	while (Cconis()) Crawcin();
+	Crawcin();
+	exit(EXIT_FAILURE);
+}
+#endif
 
 static void GUI_Security_DrawText(char *text)
 {
@@ -87,6 +111,9 @@ bool GUI_Security_Show(void)
 	Screen oldScreenID;
 	uint16 i;
 	bool valid;
+#ifdef TOS
+	bool native = Video_Atari_CursorDirect();
+#endif
 
 	g_disableOtherMovement = true;
 	g_interrogation = true;
@@ -96,19 +123,38 @@ bool GUI_Security_Show(void)
 
 	GUI_SetPaletteAnimated(g_palette2, 15);
 
-	GUI_Mentat_Display(wsaHouseFilename, g_playerHouseID);
+#ifdef TOS
+	if (native) {
+		if (!Video_Atari_PresentEnter())
+			GUI_Security_InstalledAssetError(wsaHouseFilename);
+		Video_Atari_PresentPalette(g_palette1);
+		GUI_Mentat_Display(NULL, g_playerHouseID);
+	} else
+#endif
+		GUI_Mentat_Display(wsaHouseFilename, g_playerHouseID);
 
 	GUI_Mouse_Hide_Safe();
 	GUI_Screen_Copy(0, 0, 0, 0, SCREEN_WIDTH / 8, SCREEN_HEIGHT, SCREEN_1, SCREEN_0);
 	GUI_Mouse_Show_Safe();
 
+#ifdef TOS
+	if (native && !GUI_Mentat_PresentInstalledStill(wsaHouseFilename))
+		GUI_Security_InstalledAssetError(wsaHouseFilename);
+#endif
 	GUI_SetPaletteAnimated(g_palette1, 15);
 
 #ifdef TOS
+	if (native) Video_Atari_PresentLeave();
 	GUI_Mentat_PreparePlanarFrames();
 #endif
 	strncpy(g_readBuffer, String_Get_ByIndex(STR_SECURITY_TEXT_HARKONNEN + g_playerHouseID * 3), g_readBufferSize);
-	GUI_Mentat_Loop(wsaHouseFilename, NULL, g_readBuffer, true, NULL);
+#ifdef TOS
+	if (native) {
+		if (!GUI_Mentat_PlayInstalled(wsaHouseFilename, g_readBuffer))
+			GUI_Security_InstalledAssetError(wsaHouseFilename);
+	} else
+#endif
+		GUI_Mentat_Loop(wsaHouseFilename, NULL, g_readBuffer, true, NULL);
 
 	questionsCount = atoi(String_Get_ByIndex(STR_SECURITY_COUNT));
 
@@ -117,7 +163,7 @@ bool GUI_Security_Show(void)
 	oldScreenID = GFX_Screen_SetActive(SCREEN_2);
 
 	for (i = 0, valid = false; i < 3 && !valid; i++) {
-		void *wsa;
+		const char *filename;
 		uint16 questionIndex;
 		uint32 tickWaitTill;
 		char buffer[81];
@@ -126,15 +172,24 @@ bool GUI_Security_Show(void)
 
 		Widget_SetCurrentWidget(8);
 
-		wsa = WSA_LoadFile(String_Get_ByIndex(questionIndex + 1), GFX_Screen_Get_ByIndex(SCREEN_1), GFX_Screen_GetSize_ByIndex(SCREEN_1), false, false);
-		WSA_DisplayFrame(wsa, 0, g_curWidgetXBase << 3, g_curWidgetYBase, SCREEN_2);
-		WSA_Unload(wsa);
+		filename = String_Get_ByIndex(questionIndex + 1);
+#ifdef TOS
+		if (native) {
+			if (!GUI_Mentat_PresentInstalledStill(filename))
+				GUI_Security_InstalledAssetError(filename);
+		} else
+#endif
+		{
+			void *wsa = WSA_LoadFile(filename, GFX_Screen_Get_ByIndex(SCREEN_1), GFX_Screen_GetSize_ByIndex(SCREEN_1), false, false);
+			WSA_DisplayFrame(wsa, 0, g_curWidgetXBase << 3, g_curWidgetYBase, SCREEN_2);
+			WSA_Unload(wsa);
 
-		GUI_DrawSprite(SCREEN_2, g_sprites[397 + g_playerHouseID * 15], 397 + g_playerHouseID * 15, GUI_SPRITE_COLOUR_EMBEDDED, g_shoulderLeft, g_shoulderTop, 0, 0);
+			GUI_DrawSprite(SCREEN_2, g_sprites[397 + g_playerHouseID * 15], 397 + g_playerHouseID * 15, GUI_SPRITE_COLOUR_EMBEDDED, g_shoulderLeft, g_shoulderTop, 0, 0);
 
-		GUI_Mouse_Hide_InWidget(g_curWidgetIndex);
-		GUI_Screen_Copy(g_curWidgetXBase, g_curWidgetYBase, g_curWidgetXBase, g_curWidgetYBase, g_curWidgetWidth, g_curWidgetHeight, SCREEN_2, SCREEN_0);
-		GUI_Mouse_Show_InWidget();
+			GUI_Mouse_Hide_InWidget(g_curWidgetIndex);
+			GUI_Screen_Copy(g_curWidgetXBase, g_curWidgetYBase, g_curWidgetXBase, g_curWidgetYBase, g_curWidgetWidth, g_curWidgetHeight, SCREEN_2, SCREEN_0);
+			GUI_Mouse_Show_InWidget();
+		}
 
 		strncpy(g_readBuffer, String_Get_ByIndex(questionIndex), g_readBufferSize);
 		GUI_Security_DrawText(g_readBuffer);

@@ -329,16 +329,20 @@ static uint16 GameLoop_PalettePart_Update(bool finishNow)
 	return s_palettePartDirection;
 }
 
-static void GameLoop_PlayAnimation(const HouseAnimation_Animation *animation, bool allowPlanar)
+static void GameLoop_PlayAnimation(const HouseAnimation_Animation *animation, bool intro)
 {
 	uint8 animationStep = 0;
 #ifdef TOS
-	char sourceChain[3][16];
-	const char *predecessors[3];
-	uint16 sourceCount = 0;
-	bool native = allowPlanar && Video_Atari_CursorDirect();
+	bool native = Video_Atari_CursorDirect();
+	if (native && !intro) {
+		if (!Video_Atari_PresentEnter()) {
+			Warning("Campaign: cannot enter planar presentation mode\n");
+			return;
+		}
+		Video_Atari_PresentPalette(g_palette1);
+	}
 #else
-	VARIABLE_NOT_USED(allowPlanar);
+	VARIABLE_NOT_USED(intro);
 #endif
 
 	while (animation->duration != 0) {
@@ -373,6 +377,7 @@ static void GameLoop_PlayAnimation(const HouseAnimation_Animation *animation, bo
 			uint32 wsaSize;
 			bool wsaReservedDisplayFrame;
 
+			snprintf(filenameBuffer, sizeof(filenameBuffer), "%.8s.WSA", animation->string);
 			if (mode == 3) {
 				frame = animation->frameCount;
 				wsaReservedDisplayFrame = true;
@@ -384,59 +389,31 @@ static void GameLoop_PlayAnimation(const HouseAnimation_Animation *animation, bo
 #ifdef TOS
 			if (native) {
 				Video_Atari_PresentPalette(g_palette1);
-				wsa = NULL;
-				wsaSize = 1;
-			} else
-#endif
-			if ((animation->flags & (HOUSEANIM_FLAGS_FADEIN2 | HOUSEANIM_FLAGS_FADEIN)) != 0) {
-				GUI_ClearScreen(SCREEN_1);
-
-				wsa = GFX_Screen_Get_ByIndex(SCREEN_2);
-
-				wsaSize = GFX_Screen_GetSize_ByIndex(SCREEN_2) + GFX_Screen_GetSize_ByIndex(SCREEN_3);
-				wsaReservedDisplayFrame = false;
-			} else {
-				wsa = GFX_Screen_Get_ByIndex(SCREEN_1);
-
-				wsaSize = GFX_Screen_GetSize_ByIndex(SCREEN_1) + GFX_Screen_GetSize_ByIndex(SCREEN_2) + GFX_Screen_GetSize_ByIndex(SCREEN_3);
-			}
-
-			snprintf(filenameBuffer, sizeof(filenameBuffer), "%.8s.WSA", animation->string);
-#ifdef TOS
-			if (native)
-				wsa = WSA_LoadIntro(filenameBuffer, wsaReservedDisplayFrame, posX);
-			else
-#endif
-			wsa = WSA_LoadFile(filenameBuffer, wsa, wsaSize, wsaReservedDisplayFrame, allowPlanar);
-#ifdef TOS
-			if (native) {
-				if (!WSA_IsContinuation(wsa)) sourceCount = 0;
-				if (wsa != NULL && WSA_IsContinuation(wsa) &&
-				    WSA_GetFrameFormat(wsa) != WSA_FRAME_PLANAR)
-					WSA_PreparePlanarContinuation(wsa, predecessors, sourceCount);
-				if (wsa == NULL || WSA_GetFrameFormat(wsa) != WSA_FRAME_PLANAR) {
-					Warning("Intro %s: native preparation failed; stopping animation\n", filenameBuffer);
-					WSA_Unload(wsa);
-					return;
-				}
-				if (mode == 2) {
-					if (sourceCount == sizeof(sourceChain) / sizeof(sourceChain[0])) {
-						Warning("Intro %s: continuation chain too long\n", filenameBuffer);
-						WSA_Unload(wsa);
-						return;
-					}
-					strcpy(sourceChain[sourceCount], filenameBuffer);
-					predecessors[sourceCount] = sourceChain[sourceCount];
-					sourceCount++;
-				} else {
-					sourceCount = 0;
-				}
-				/* Cold recoding must not consume narration/playback time. */
+				wsa = WSA_LoadInstalledCutscene(filenameBuffer, posX);
+				if (wsa == NULL) return;
+				/* Cache loading must not consume narration/playback time. */
 				sleepIdle();
 				timeout = g_timerGUI + animation->duration * 6;
 				timeout2 = timeout + 30;
-			}
+			} else
 #endif
+			{
+				if ((animation->flags & (HOUSEANIM_FLAGS_FADEIN2 | HOUSEANIM_FLAGS_FADEIN)) != 0) {
+					GUI_ClearScreen(SCREEN_1);
+
+					wsa = GFX_Screen_Get_ByIndex(SCREEN_2);
+
+					wsaSize = GFX_Screen_GetSize_ByIndex(SCREEN_2) + GFX_Screen_GetSize_ByIndex(SCREEN_3);
+					wsaReservedDisplayFrame = false;
+				} else {
+					wsa = GFX_Screen_Get_ByIndex(SCREEN_1);
+
+					wsaSize = GFX_Screen_GetSize_ByIndex(SCREEN_1) + GFX_Screen_GetSize_ByIndex(SCREEN_2) + GFX_Screen_GetSize_ByIndex(SCREEN_3);
+				}
+
+				wsa = WSA_LoadFile(filenameBuffer, wsa, wsaSize, wsaReservedDisplayFrame, false);
+			}
+			if (wsa == NULL) return;
 		}
 
 		addFrameCount = 0;
@@ -528,7 +505,7 @@ static void GameLoop_PlayAnimation(const HouseAnimation_Animation *animation, bo
 #ifdef TOS
 		if (native) {
 			if (mode == 2 && timeLeftForFrame == 0) {
-				Warning("Intro %.8s: playback budget exhausted; using nominal frame delay\n",
+				Warning("Cutscene %.8s: playback budget exhausted; using nominal frame delay\n",
 				    animation->string);
 				timeLeftForFrame = max(1, (uint32)animation->duration * 6 / frameCount);
 			}
@@ -706,6 +683,9 @@ void GameLoop_LevelEndAnimation(void)
 	Driver_Music_FadeOut();
 
 	GameLoop_FinishAnimation();
+#ifdef TOS
+	Video_Atari_PresentLeave();
+#endif
 }
 
 static void GameCredits_SwapScreen(uint16 top, uint16 height, Screen srcScreenID, Screen dstScreenID)
@@ -1092,6 +1072,9 @@ void GameLoop_GameEndAnimation(void)
 	Driver_Music_FadeOut();
 
 	GameLoop_FinishAnimation();
+#ifdef TOS
+	Video_Atari_PresentLeave();
+#endif
 
 	GameLoop_GameCredits();
 }
@@ -1220,28 +1203,31 @@ static void Gameloop_Logos(void)
 	frame = 0;
 #ifdef TOS
 	if (native) {
-		/* Install the logo mapping before validating or building the cache. */
+		/* Install the logo mapping before playback. */
 		Video_Atari_PresentPalette(g_palette_998A);
-		wsa = WSA_LoadIntro("WESTWOOD.WSA", true, 0);
-	}
+		wsa = WSA_LoadInstalledCutscene("WESTWOOD.WSA", 0);
+	} else
 #endif
-	if (wsa == NULL)
 		wsa = WSA_LoadFile("WESTWOOD.WSA", GFX_Screen_Get_ByIndex(SCREEN_1),
 		    GFX_Screen_GetSize_ByIndex(SCREEN_1) + GFX_Screen_GetSize_ByIndex(SCREEN_2) +
 		    GFX_Screen_GetSize_ByIndex(SCREEN_3), true, false);
-	WSA_DisplayFrame(wsa, frame++, 0, 0, SCREEN_0);
+	if (wsa != NULL) {
+		WSA_DisplayFrame(wsa, frame++, 0, 0, SCREEN_0);
 
-	GUI_SetPaletteAnimated(g_palette_998A, 60);
+		GUI_SetPaletteAnimated(g_palette_998A, 60);
 
-	Music_Play(0x24);
+		Music_Play(0x24);
 
-	g_timerTimeout = 360;
+		g_timerTimeout = 360;
 
-	while (WSA_DisplayFrame(wsa, frame++, 0, 0, SCREEN_0)) Timer_Sleep(6);
-	
-	WSA_Unload(wsa);
+		while (WSA_DisplayFrame(wsa, frame++, 0, 0, SCREEN_0)) Timer_Sleep(6);
 
-	if (Input_Keyboard_NextKey() != 0 && g_canSkipIntro) goto logos_exit;
+		WSA_Unload(wsa);
+
+		if (Input_Keyboard_NextKey() != 0 && g_canSkipIntro) goto logos_exit;
+	} else {
+		g_timerTimeout = 0;
+	}
 	Voice_LoadVoices(0xFFFF);
 
 	for (; g_timerTimeout != 0; sleepIdle()) {

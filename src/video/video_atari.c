@@ -1127,6 +1127,24 @@ static inline uint8 Palette_FindClosestColor(uint8 r, uint8 g, uint8 b)
 	return bestItem;
 }
 
+void Video_Atari_SetOfflinePlanarPalette(const uint8 *palette, bool mono, bool monoWhiteIsOne)
+{
+	uint16 i;
+
+	s_curDirect = true;
+	g_videoAtariMono = mono;
+	s_monoWhiteIsOne = monoWhiteIsOne;
+	s_planarBackend = mono ? &s_monoBackend : &s_colourBackend;
+	for (i = 0; i < 256; i++) s_SquareTable[i] = (uint16)(i * i);
+	for (i = 0; i < 256; i++, palette += 3) {
+		if (mono)
+			s_paletteMonoCoverage[i] = Video_Atari_MonoCoverage(palette[0], palette[1], palette[2]);
+		else
+			s_palette4BitMap[i] = Palette_FindClosestColor(palette[0], palette[1], palette[2]);
+	}
+	Video_Atari_UpdatePaletteLookups(0, 256);
+}
+
 /* Current hw register brightness for each of the 16 fixed pens, in the
  * same 3-bit-per-channel 0-7 format Setcolor() uses (see the init loop in
  * Video_Init() this mirrors). Index = pen*3 + {r=0,g=1,b=2}. Kept in sync
@@ -4056,9 +4074,33 @@ static void Video_Atari_PrepareColour(const AtariDitherSource *source,
 	uint16 width, row = 0, capacity;
 
 	if ((lookup == NULL || lookup == &s_palette4BitDither) && s_palette4BitDither.flat &&
-	    (source->width & 15) == 0 && ((size_t)source->pixels & 1) == 0 &&
-	    (source->stride & 1) == 0) {
-		Video_Atari_ConvertColour(source, &s_palette4BitDither, pixels, stride);
+	    ((size_t)source->pixels & 1) == 0 && (source->stride & 1) == 0) {
+		AtariDitherSource prefix = *source;
+		uint16 tail = source->width & 15;
+		prefix.width -= tail;
+		if (prefix.width != 0)
+			Video_Atari_ConvertColour(&prefix, &s_palette4BitDither, pixels, stride);
+		if (tail != 0) {
+			const uint8 *palette = s_palette4BitDither.pens[0][0];
+			const uint8 *src = source->pixels + prefix.width;
+			uint16 *dst = pixels + prefix.width / 4;
+			for (; row < source->height; row++, src += source->stride, dst += stride) {
+				uint16 p0 = 0, p1 = 0, p2 = 0, p3 = 0, bit = 0x8000;
+				uint16 x;
+				/* The low bits left unwritten by the tail are pen-zero padding. */
+				for (x = 0; x < tail; x++, bit >>= 1) {
+					uint8 pen = palette[src[x]];
+					if (pen & 1) p0 |= bit;
+					if (pen & 2) p1 |= bit;
+					if (pen & 4) p2 |= bit;
+					if (pen & 8) p3 |= bit;
+				}
+				dst[0] = p0;
+				dst[1] = p1;
+				dst[2] = p2;
+				dst[3] = p3;
+			}
+		}
 		return;
 	}
 	width = (source->width + 15) & ~15;

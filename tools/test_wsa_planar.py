@@ -110,15 +110,17 @@ enum { GUI_SPRITE_COLOUR_EMBEDDED };
 static int g_playerHouseID, g_curWidgetXBase, g_curWidgetYBase, g_shoulderLeft, g_shoulderTop;
 static void *g_sprites[400];
 static bool mono, paletteLit, backgroundLit;
-static int g_palette1[768], copies, fades;
+static int g_palette1[768], copies, fades, previews;
 #define Video_Atari_Mono() mono
+#define Video_Atari_CursorDirect() true
 #define Sprites_UnloadTiles() ((void)0)
 #define GUI_Mentat_Display(...) ((void)0)
 #define GFX_Screen_SetActive(...) ((void)0)
 #define Widget_SetAndPaintCurrentWidget(...) ((void)0)
 #define GFX_Screen_Get_ByIndex(...) NULL
 #define GFX_Screen_GetSize_ByIndex(...) 0
-#define WSA_LoadFile(...) NULL
+static void *WSA_LoadFile(void) { assert(false); return NULL; }
+#define WSA_LoadFile(...) WSA_LoadFile()
 #define WSA_DisplayFrame(...) ((void)wsa)
 #define WSA_Unload(...) ((void)0)
 #define GUI_DrawSprite(...) ((void)0)
@@ -143,15 +145,20 @@ static void GUI_SetPaletteAnimated(int *palette, int ticks) {
 }
 #define GUI_Screen_Copy(...) (copies++, backgroundLit = paletteLit)
 #define GUI_Mentat_Loop(...) ((void)stringBuffer, 0)
+static bool GUI_Mentat_PresentInstalledStill(const char *filename) {
+    assert(filename != NULL && copies == 1 && fades == mono);
+    previews++;
+    return true;
+}
 """ + function(source, "GUI_Mentat_Show") + r"""
 int main(void) {
     for (int mode = 0; mode < 2; mode++) {
         mono = mode;
         /* The win path explicitly blackens the palette after the map returns. */
         paletteLit = false;
-        copies = fades = 0;
-        GUI_Mentat_Show(NULL, NULL, NULL);
-        assert(copies == 1 && fades == 1 && paletteLit);
+        copies = fades = previews = 0;
+        GUI_Mentat_Show(NULL, "TEST.WSA", NULL);
+        assert(copies == 1 && fades == 1 && previews == 1 && paletteLit);
         if (mono) assert(backgroundLit);
     }
     return 0;
@@ -189,6 +196,8 @@ static uint8 palette[768], g_palette_998A[768];
 uint8 *g_palette1 = palette;
 static uint8 screens[4][64000];
 static bool direct = true, skip, mono, title;
+static bool campaignFixture;
+static unsigned campaignProbes;
 static unsigned paletteRestores, presentsTicks;
 uint8 g_paletteActive[256 * 3];
 bool g_canSkipIntro;
@@ -233,6 +242,7 @@ void *GFX_Screen_Get_ByIndex(Screen screen) { return screens[screen]; }
 uint16 GFX_Screen_GetSize_ByIndex(Screen screen) { (void)screen; return 64000; }
 static void GUI_ClearScreen(Screen screen) { (void)screen; }
 static void GameLoop_PlaySubtitle(uint8 step) {
+    if (campaignFixture) { assert(step < 2); return; }
     if (title && step == 0) {
         assert(loads == 0);
         assert(paletteRestores == (mono ? 0u : 1u));
@@ -255,15 +265,22 @@ static void GUI_SetPaletteAnimated(uint8 *p, int16 ticks) {
 static uint16 Input_Keyboard_NextKey(void) { return skip || shownCount >= skipAfter; }
 void *WSA_LoadFile(const char *name, void *wsa, uint32 size, bool reserve, bool allow) {
     (void)size; (void)reserve; (void)allow;
+    assert(!campaignFixture);
     assert(!strcmp(name, title ? "INTRO1.WSA" : "INTRO8A.WSA"));
     wallMs += loadMs; loads++;
     return wsa == NULL ? screens[SCREEN_3] : wsa;
 }
-void *WSA_LoadIntro(const char *name, bool reserve, uint16 x) {
+void *WSA_LoadInstalledCutscene(const char *name, uint16 x) {
     assert(x == (title ? 0 : 8));
-    return WSA_LoadFile(name, NULL, 1, reserve, true);
+    if (!campaignFixture) {
+        assert(!strcmp(name, title ? "INTRO1.WSA" : "INTRO8A.WSA"));
+        wallMs += loadMs; loads++;
+        return screens[SCREEN_3];
+    }
+    assert(!strcmp(name, campaignProbes == 0 ? "HFINALB.WSA" : "HFINALC.WSA"));
+    return campaignProbes++ == 0 ? screens[SCREEN_3] : NULL;
 }
-bool WSA_IsContinuation(void *wsa) { (void)wsa; return false; }
+bool WSA_IsContinuation(void *wsa) { return campaignFixture && wsa == screens[SCREEN_1]; }
 bool WSA_PreparePlanarContinuation(void *wsa, const char *const *parents, uint16 count) {
     (void)wsa; (void)parents; (void)count; assert(false); return false;
 }
@@ -352,12 +369,25 @@ int main(void) {
     assert(strstr(logs, "playback budget exhausted"));
     assert(shownCount == sourceFrames);
     check_pacing(1, 230);
-    /* Opted-out cutscenes retain their existing timing and produce no intro logs. */
+    /* Non-native cutscenes retain their existing timing. */
     reset(); scene[0].flags = HOUSEANIM_FLAGS_MODE2 | HOUSEANIM_FLAGS_FADEIN;
     dissolveMs = 8000;
+    direct = false;
     GameLoop_PlayAnimation(scene, false);
     assert(shownCount == 15 && logs[0] == '\0');
     assert(shown[2] - shown[1] < 20);
+    direct = true;
+    reset();
+    campaignFixture = true;
+    HouseAnimation_Animation campaignScene[] = {
+        {"HFINALB", 30, 0, HOUSEANIM_FLAGS_MODE2},
+        {"HFINALC", 30, 0, HOUSEANIM_FLAGS_MODE2},
+        {{0}, 0, 0, 0}
+    };
+    GameLoop_PlayAnimation(campaignScene, false);
+    assert(campaignProbes == 2 && loads == 0);
+    assert(shownCount == sourceFrames && logs[0] == '\0');
+    campaignFixture = false;
     title = true;
     reset();
     g_palette1[0] = 42;
@@ -578,7 +608,7 @@ static uint16 visible[16000];
 uint32 g_dirty_blocks[200];
 #define dirtyScreen g_dirty_blocks
 static FILE *files[8];
-static unsigned encodes, publications, publishedGroups, warnings, fileReads;
+static unsigned encodes, publications, publishedGroups, warnings, fileReads, fileSeeks, sourceOpens;
 static unsigned cacheOpens, cacheWrites, cacheDeletes;
 static bool failCacheOpen, failCacheRead;
 static int failCacheWord = -1, cacheWords;
@@ -688,6 +718,7 @@ bool fwrite_le_uint32(uint32 value, FILE *file) {
 uint8 File_Open_Ex(enum SearchDirectory directory, const char *name, uint8 mode) {
     (void)directory;
     assert(mode == FILE_MODE_READ);
+    sourceOpens++;
     for (uint8 i = 0; i < 8; i++) if (files[i] == NULL) {
         files[i] = fopen(name, "rb"); assert(files[i] != NULL); return i;
     }
@@ -711,8 +742,16 @@ uint32 File_Read_LE32(uint8 i) {
     uint8 b[4]; assert(File_Read(i, b, 4) == 4); return READ_LE_UINT32(b);
 }
 uint32 File_Seek(uint8 i, uint32 position, uint8 mode) {
+    fileSeeks++;
     assert(fseek(files[i], (int32)position, mode == 0 ? SEEK_SET : mode == 1 ? SEEK_CUR : SEEK_END) == 0);
     return ftell(files[i]);
+}
+uint32 File_GetSize(uint8 i) {
+    long position = ftell(files[i]);
+    assert(fseek(files[i], 0, SEEK_END) == 0);
+    long size = ftell(files[i]);
+    assert(fseek(files[i], position, SEEK_SET) == 0);
+    return size;
 }
 void *GFX_Screen_Get_ByIndex(Screen screen) {
     if (screen == SCREEN_ACTIVE) screen = g_screenActiveID;
@@ -906,7 +945,20 @@ static void exercise_intro(const char *name, const char *const *parents, unsigne
     WSAHeader *prepared = WSA_LoadFile(name, NULL, 1, true, true);
     assert(original && prepared);
     assert(WSA_IsContinuation(prepared) == (count != 0));
-    if (count != 0) assert(WSA_PreparePlanarContinuation(prepared, parents, count));
+    if (count != 0) {
+        assert(WSA_PreparePlanarContinuation(prepared, parents, count));
+        if (!strncmp(name, "CONT", 4)) {
+            assert(WSA_Install(name, -1, parents, count));
+            WSAHeader *installed = WSA_LoadInstalled(name, original->width, original->height);
+            assert(installed);
+            for (unsigned i = 0; i <= installed->frames; i++) {
+                unsigned bytes = i == 0 ? installed->planar->groups * installed->height * 8 :
+                    WSA_PlanarDeltaLength(prepared->planar->frames[i]);
+                assert(!memcmp(installed->planar->frames[i], prepared->planar->frames[i], bytes));
+            }
+            WSA_Unload(installed);
+        }
+    }
     assert(WSA_GetFrameFormat(prepared) == WSA_FRAME_PLANAR);
     for (unsigned parent = 0; parent < count; parent++) {
         WSAHeader *previous = WSA_LoadFile(parents[parent], NULL, 1, false, false);
@@ -1330,6 +1382,19 @@ static void exercise_cache(const char *name) {
         assert(fileReads == oldReads && decompressions == oldDecodes && encodes == oldEncodes);
     }
     free(overlay); free(masks);
+    if (!strcmp(name, "TEST.WSA")) {
+        unsigned seeks = fileSeeks, opens = sourceOpens;
+        assert(WSA_Install(name, -1, NULL, 0));
+        /* Header/seed and streaming passes each open once; no frame seeks. */
+        assert(sourceOpens - opens == 2 && fileSeeks - seeks == 5);
+        WSAHeader *installed = WSA_LoadInstalled(name, original->width, original->height);
+        assert(installed);
+        for (unsigned i = 0; i <= installed->frames; i++) {
+            unsigned bytes = i == 0 ? groups * height * 8 : WSA_PlanarDeltaLength(prepared->planar->frames[i]);
+            assert(!memcmp(installed->planar->frames[i], prepared->planar->frames[i], bytes));
+        }
+        WSA_Unload(installed);
+    }
     WSA_Unload(cached);
     WSA_Unload(cached);
     free(caller);
@@ -1356,7 +1421,7 @@ static void cache_failures(const char *name) {
     assert(fread(good, 1, size, file) == size);
     fclose(file);
     unsigned imageBytes = READ_LE_UINT32(good + 52);
-    for (unsigned variant = 0; variant < 12; variant++) {
+    for (unsigned variant = 0; variant < 11; variant++) {
         memcpy(bad, good, size);
         unsigned length = size;
         switch (variant) {
@@ -1370,8 +1435,7 @@ static void cache_failures(const char *name) {
             case 7: bad[size] = 0; length++; break; /* Trailing data. */
             case 8: bad[56 + imageBytes + 6] = 0xff; break; /* Delta exceeds its row. */
             case 9: bad[12] ^= 1; break; /* Native layout / mono polarity mismatch. */
-            case 10: bad[16] ^= 1; break; /* Palette/dither mapping mismatch. */
-            case 11: /* Unidentified legacy mapping is rebuilt. */
+            case 10: /* Older recording version is rebuilt. */
                 bad[3] = '4'; length -= 40; memmove(bad + 12, good + 52, length - 12); break;
         }
         file = fopen(cache, "wb"); assert(file);
@@ -1421,31 +1485,22 @@ static void cache_failures(const char *name) {
     assert(liveAllocations == 0);
 }
 static void exercise_mapping_cache(void) {
-    WSAHeader *prepared = WSA_LoadFile("TEST.WSA", NULL, 0, false, true);
-    assert(prepared && prepared->planar);
-    assert(prepared->planar->colours[31 / 8] & (1u << (31 & 7)));
-    assert(!(prepared->planar->colours[200 / 8] & (1u << (200 & 7))));
-    WSA_Unload(prepared);
+    char cache[13];
+    assert(WSA_PlanarFilename("TEST.WSA", cache));
+    assert(WSA_Install("TEST.WSA", -1, NULL, 0));
+    FILE *file = fopen(cache, "r+b");
+    assert(file && fseek(file, 16, SEEK_SET) == 0);
+    /* Earlier PWS5 files carry a mapping hash and mask here. */
+    assert(fwrite("OLD!", 1, 4, file) == 4 && fclose(file) == 0);
     unsigned oldReads = fileReads, oldEncodes = encodes, oldWrites = cacheWrites, before = warnings;
-    s_palette4BitDither.pens[0][0][200] ^= 1; /* An unused slot must not invalidate. */
+    s_palette4BitDither.pens[0][0][31] ^= 1; /* A used index changes mapping. */
     assert(rename("TEST.WSA", "MAPPING.TMP") == 0);
-    prepared = WSA_LoadFile("TEST.WSA", NULL, 0, false, true);
+    WSAHeader *prepared = WSA_LoadFile("TEST.WSA", NULL, 0, false, true);
     assert(prepared && prepared->planar && prepared->buffer == NULL);
     assert(fileReads == oldReads && encodes == oldEncodes &&
         cacheWrites == oldWrites && warnings == before);
     WSA_Unload(prepared);
     assert(rename("MAPPING.TMP", "TEST.WSA") == 0);
-    s_palette4BitDither.pens[0][0][200] ^= 1;
-    s_palette4BitDither.pens[0][0][31] ^= 1; /* Same flat pens, different dither policy. */
-    prepared = WSA_LoadFile("TEST.WSA", NULL, 0, false, true);
-    assert(prepared && prepared->planar && prepared->buffer != NULL);
-    assert(fileReads > oldReads && encodes > oldEncodes &&
-        cacheWrites == oldWrites + 1 && warnings == before + 1);
-    assert(WSA_DisplayFrame(prepared, 0, 0, 0, SCREEN_2));
-    for (unsigned p = 0; p < 4; p++)
-        assert(native_pixel(prepared->planar->pixels, prepared->planar->groups * 4, 0, 0, p) ==
-            expected_pixel(31, 0, 0, p));
-    WSA_Unload(prepared);
     s_palette4BitDither.pens[0][0][31] ^= 1;
     assert(liveAllocations == 0);
 }
@@ -1466,9 +1521,29 @@ int main(int argc, char **argv) {
             assert(rename(names[i], "COEXIST.TMP") == 0);
             unsigned oldReads = fileReads, oldEncodes = encodes, oldWrites = cacheWrites;
             WSAHeader *cached = i == 0 ? WSA_LoadFile(names[i], NULL, 0, false, true) :
-                WSA_LoadIntro(names[i], false, 8);
+                WSA_LoadInstalledCutscene(names[i], 8);
             assert(cached && cached->planar && cached->buffer == NULL);
             assert(cached->intro == (i == 1 ? WSA_PLANAR_INTRO_CENTER : WSA_PLANAR_COMPACT));
+            if (i == 0) {
+                assert(WSA_LoadInstalledCutscene(names[i], 8) == NULL);
+                uint16 width = cached->width, height = cached->height;
+                WSAHeader *installed = WSA_LoadInstalled(names[i], width, height);
+                assert(installed && installed->planar && installed->frames == cached->frames);
+                WSA_Unload(installed);
+                assert(WSA_PresentInstalledPreview(names[i], 128, 48, width, height));
+                assert(!WSA_PresentInstalledPreview(names[i], 128, 48, width + 1, height));
+
+                /* With the original back in place, a missing installed cache
+                 * must still not open or convert the original WSA. */
+                char cache[13];
+                assert(WSA_PlanarFilename(names[i], cache));
+                assert(rename("COEXIST.TMP", names[i]) == 0);
+                assert(rename(cache, "CACHE.TMP") == 0);
+                assert(WSA_LoadInstalled(names[i], width, height) == NULL);
+                assert(!WSA_PresentInstalledPreview(names[i], 128, 48, width, height));
+                assert(rename("CACHE.TMP", cache) == 0);
+                assert(rename(names[i], "COEXIST.TMP") == 0);
+            }
             assert(fileReads == oldReads && encodes == oldEncodes && cacheWrites == oldWrites);
             WSA_Unload(cached);
             assert(rename("COEXIST.TMP", names[i]) == 0 && liveAllocations == 0);
@@ -1607,7 +1682,7 @@ int main(int argc, char **argv) {
     def test_mentat_overlay_cache(self):
         source = (ROOT / "src/gui/mentat.c").read_text()
         start = source.index("typedef struct MentatPlanarOverlay")
-        end = source.index("\n#endif", start)
+        end = source.index("\nbool GUI_Mentat_PresentInstalledStill", start)
         production = source[start:end]
         shoulder = source[source.index("static struct MentatPlanarShoulder"):source.index("\nvoid GUI_Mentat_FreePlanarFrames")]
         draw_frame = function(source, "GUI_Mentat_DrawFrame")

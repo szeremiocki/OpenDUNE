@@ -146,7 +146,7 @@ static uint8 s_factoryWindowBackgroundColour;
 #ifdef TOS
 static bool s_factoryScrollPlanarReady;
 static GUI_PlanarSprite s_creditsCaptionPlanar;
-static bool s_factoryPrivatePage, s_factoryResumePreserved;
+static bool s_factoryPrivatePage, s_factoryReturnPreserved;
 #endif
 static Widget s_factoryWindowWidgets[13];
 static uint16 s_factoryWindowWsaBuffer[32000];
@@ -5294,7 +5294,7 @@ void GUI_ChangeSelectionType(uint16 selectionType)
 #ifdef TOS
 		/* Unit/target share the base widgets; the panel redraw handles their differences. */
 		GUI_Widget_InvalidateIdleBattle();
-		redrawAllWidgets = !s_factoryResumePreserved && !(Video_Atari_CursorDirect()
+		redrawAllWidgets = !s_factoryReturnPreserved && !(Video_Atari_CursorDirect()
 			&& ((oldSelectionType == SELECTIONTYPE_UNIT && selectionType == SELECTIONTYPE_TARGET)
 				|| (oldSelectionType == SELECTIONTYPE_TARGET && selectionType == SELECTIONTYPE_UNIT)));
 		Video_Atari_PlacementHide();
@@ -5331,7 +5331,7 @@ void GUI_ChangeSelectionType(uint16 selectionType)
 
 		if (g_table_selectionType[oldSelectionType].variable_04 && g_table_selectionType[selectionType].variable_06
 #ifdef TOS
-		    && !s_factoryResumePreserved
+		    && !s_factoryReturnPreserved
 #endif
 		) {
 			g_viewport_forceRedraw = true;
@@ -6124,7 +6124,7 @@ FactoryResult GUI_DisplayFactoryWindow(bool isConstructionYard, bool isStarPort,
 	g_factoryWindowOrdered = 0;
 
 #ifdef TOS
-	s_factoryResumePreserved = false;
+	s_factoryReturnPreserved = false;
 	s_factoryPrivatePage = Video_Atari_BeginModalPage();
 #endif
 	GUI_FactoryWindow_Init();
@@ -6158,7 +6158,7 @@ FactoryResult GUI_DisplayFactoryWindow(bool isConstructionYard, bool isStarPort,
 	if (s_factoryPrivatePage) {
 		Video_Atari_EndModalPage();
 		s_factoryPrivatePage = false;
-		s_factoryResumePreserved = g_factoryWindowResult == FACTORY_RESUME;
+		s_factoryReturnPreserved = true;
 		s_creditsPlanarDisplayReady = false;
 	} else
 #endif
@@ -6176,13 +6176,15 @@ FactoryResult GUI_DisplayFactoryWindow(bool isConstructionYard, bool isStarPort,
 void GUI_FactoryWindow_RestoreSelection(void)
 {
 #ifdef TOS
-	if (!s_factoryResumePreserved)
+	s_factoryReturnPreserved = s_factoryReturnPreserved &&
+		(g_factoryWindowResult == FACTORY_RESUME || g_factoryWindowResult == FACTORY_BUY);
+	if (!s_factoryReturnPreserved)
 #endif
 		GFX_SetPalette(g_palette1);
 	GUI_ChangeSelectionType(SELECTIONTYPE_STRUCTURE);
 #ifdef TOS
-	if (s_factoryResumePreserved) {
-		s_factoryResumePreserved = false;
+	if (s_factoryReturnPreserved) {
+		s_factoryReturnPreserved = false;
 		GUI_DrawCredits(g_playerHouseID, 2);
 	}
 #endif
@@ -6861,17 +6863,14 @@ static void GUI_FactoryWindow_DrawUnavailable(void)
 }
 
 #ifdef TOS
-static bool GUI_FactoryWindow_DrawPlanarDetails(const FactoryWindowItem *item)
+static void GUI_FactoryWindow_DrawPlanarDetails(const FactoryWindowItem *item)
 {
 	const ObjectInfo *oi = item->objectInfo;
 
 	s_factoryStatusBackgroundReady = false;
 	GUI_Mouse_Hide_Safe();
-	if (!WSA_PresentPlanarPreview(oi->wsa, s_factoryWindowWsaBuffer,
-	        sizeof(s_factoryWindowWsaBuffer), 128, 48, 184, 112)) {
-		GUI_Mouse_Show_Safe();
-		return false;
-	}
+	if (!WSA_PresentInstalledPreview(oi->wsa, 128, 48, 184, 112))
+		Video_Atari_PresentFill(128, 48, 184, 112, 0);
 	if (g_factoryWindowConstructionYard) GUI_FactoryWindow_DrawFootprint(item, SCREEN_0);
 	if (oi->available == -1) {
 		GUI_FactoryWindow_DrawUnavailable();
@@ -6881,7 +6880,6 @@ static bool GUI_FactoryWindow_DrawPlanarDetails(const FactoryWindowItem *item)
 		if (s_factoryStatusBackgroundReady) GUI_FactoryWindow_UpdateDetails(item);
 	}
 	GUI_Mouse_Show_Safe();
-	return true;
 }
 #endif
 
@@ -6893,18 +6891,16 @@ void GUI_FactoryWindow_DrawDetails(void)
 	void *wsa;
 
 #ifdef TOS
-	if (GFX_Screen_IsActive(SCREEN_0) && Video_Atari_CursorDirect() &&
-	    GUI_FactoryWindow_DrawPlanarDetails(item)) {
+	if (Video_Atari_CursorDirect()) {
+		oldScreenID = GFX_Screen_SetActive(SCREEN_0);
+		GUI_FactoryWindow_DrawPlanarDetails(item);
 		GUI_FactoryWindow_DrawCaption(NULL);
+		GFX_Screen_SetActive(oldScreenID);
 		return;
 	}
 #endif
 	oldScreenID = GFX_Screen_SetActive(SCREEN_1);
 
-#ifdef TOS
-	/* A cached Factory background did not populate this chunky pane. */
-	if (s_factoryPrivatePage) GUI_DrawFilledRectangle(128, 48, 311, 159, 0);
-#endif
 	wsa = WSA_LoadFile(oi->wsa, s_factoryWindowWsaBuffer, sizeof(s_factoryWindowWsaBuffer), false, false);
 	WSA_DisplayFrame(wsa, 0, 128, 48, SCREEN_1);
 	WSA_Unload(wsa);

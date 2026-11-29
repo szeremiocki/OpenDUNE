@@ -27,6 +27,8 @@ extern uint16 GUI_Mentat_SplitText(char *str, uint16 maxWidth);
 extern uint16 GUI_Mentat_Tick(void);
 
 #ifdef TOS
+extern bool GUI_Mentat_PresentInstalledStill(const char *filename);
+extern bool GUI_Mentat_PlayInstalled(const char *filename, char *text);
 /* Prepare after installing the scene palette; free when leaving the scene. */
 extern void GUI_Mentat_PreparePlanarFrames(void);
 extern void GUI_Mentat_FreePlanarFrames(void);

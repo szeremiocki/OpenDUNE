@@ -761,7 +761,11 @@ uint16 GUI_Mentat_Show(char *stringBuffer, const char *wsaFilename, Widget *w)
 
 	Widget_SetAndPaintCurrentWidget(8);
 
-	if (wsaFilename != NULL) {
+	if (wsaFilename != NULL
+#ifdef TOS
+	    && !Video_Atari_CursorDirect()
+#endif
+	) {
 		void *wsa;
 
 		wsa = WSA_LoadFile(wsaFilename, GFX_Screen_Get_ByIndex(SCREEN_2), GFX_Screen_GetSize_ByIndex(SCREEN_2), false, false);
@@ -776,6 +780,10 @@ uint16 GUI_Mentat_Show(char *stringBuffer, const char *wsaFilename, Widget *w)
 	/* Mono bakes coverage into the background; palette changes cannot reveal it later. */
 	if (paletteBeforeCopy) GUI_SetPaletteAnimated(g_palette1, 15);
 	GUI_Screen_Copy(0, 0, 0, 0, SCREEN_WIDTH / 8, SCREEN_HEIGHT, SCREEN_1, SCREEN_0);
+#ifdef TOS
+	if (wsaFilename != NULL && Video_Atari_CursorDirect())
+		GUI_Mentat_PresentInstalledStill(wsaFilename);
+#endif
 	GUI_Mouse_Show_Safe();
 
 	if (!paletteBeforeCopy) GUI_SetPaletteAnimated(g_palette1, 15);
@@ -902,7 +910,11 @@ static bool GUI_Mentat_ComposeBackground(const char *wsaFilename, uint8 houseID)
 
 	Widget_SetAndPaintCurrentWidget(8);
 
-	if (wsaFilename != NULL) {
+	if (wsaFilename != NULL
+#ifdef TOS
+	    && !Video_Atari_CursorDirect()
+#endif
+	) {
 		void *wsa;
 
 		wsa = WSA_LoadFile(wsaFilename, GFX_Screen_Get_ByIndex(SCREEN_2), GFX_Screen_GetSize_ByIndex(SCREEN_2), false, false);
@@ -1497,7 +1509,7 @@ static MentatPlanarOverlay *GUI_Mentat_CreatePlanarOverlay(void)
 			return overlay;
 	}
 	GUI_Mentat_FreePlanarOverlay(overlay);
-	Warning("Mentat planar overlay: out of memory; retaining original WSA playback\n");
+	Warning("Mentat planar overlay: out of memory\n");
 	return NULL;
 }
 
@@ -1553,9 +1565,29 @@ static bool GUI_Mentat_PresentPlanarFrame(void *wsa, MentatPlanarOverlay *overla
 	return presented;
 }
 
+bool GUI_Mentat_PresentInstalledStill(const char *filename)
+{
+	uint16 x = g_curWidgetXBase << 3, y = g_curWidgetYBase;
+	bool presented;
+
+	if (!GUI_Mentat_PreparePlanarShoulder()) return false;
+	GUI_Mouse_Hide_InWidget(g_curWidgetIndex);
+	presented = WSA_PresentInstalledPreview(filename, x, y,
+	    g_curWidgetWidth << 3, g_curWidgetHeight);
+	if (presented && s_planarShoulder.pixels != NULL) {
+		uint16 groups = s_planarShoulder.groups, rows = s_planarShoulder.rows;
+		Video_Atari_PresentPlanarText(s_planarShoulder.pixels,
+		    s_planarShoulder.pixels + (uint32)groups * rows * 4,
+		    groups << 4, rows, x + s_planarShoulder.x, y + s_planarShoulder.y);
+	}
+	GUI_Mouse_Show_InWidget();
+	return presented;
+}
+
 #endif
 
-uint16 GUI_Mentat_Loop(const char *wsaFilename, char *pictureDetails, char *text, bool loopAnimation, Widget *w)
+static uint16 GUI_Mentat_LoopInternal(const char *wsaFilename, char *pictureDetails,
+	char *text, bool loopAnimation, Widget *w, bool *installedOK)
 {
 	Screen oldScreenID;
 	uint16 oldWidgetID;
@@ -1567,16 +1599,17 @@ uint16 GUI_Mentat_Loop(const char *wsaFilename, char *pictureDetails, char *text
 	uint16 frame;
 	uint32 descTick;
 	uint16 mentatSpeakingMode;
-	uint16 result;
+	uint16 result = 0;
 	uint32 textTick;
 	uint32 textDelay;
 	uint16 lines;
 	uint16 textLines;
 	uint16 step;
 	bool animationPlaying;
-	bool allowPlanar = false;
 #ifdef TOS
 	MentatPlanarOverlay *overlay = NULL;
+#else
+	VARIABLE_NOT_USED(installedOK);
 #endif
 
 	dirty = false;
@@ -1588,27 +1621,29 @@ uint16 GUI_Mentat_Loop(const char *wsaFilename, char *pictureDetails, char *text
 
 	wsa = NULL;
 
+#ifdef TOS
+	if (installedOK != NULL || Video_Atari_CursorDirect()) {
+		if (installedOK != NULL) *installedOK = false;
+		if (wsaFilename != NULL) {
+			if ((g_curWidgetXBase & 1) == 0) {
+				wsa = WSA_LoadInstalled(wsaFilename, g_curWidgetWidth << 3, g_curWidgetHeight);
+				if (wsa != NULL) overlay = GUI_Mentat_CreatePlanarOverlay();
+			} else {
+				Warning("Mentat planar WSA %s: unaligned preview pane\n", wsaFilename);
+			}
+			if (overlay == NULL) {
+				if (installedOK != NULL) goto cleanup;
+				WSA_Unload(wsa);
+				wsa = NULL;
+			}
+		} else if (installedOK != NULL) {
+			goto cleanup;
+		}
+	} else
+#endif
 	if (wsaFilename != NULL) {
-#ifdef TOS
-		if (Video_Atari_CursorDirect() && (g_curWidgetXBase & 1) == 0) {
-			overlay = GUI_Mentat_CreatePlanarOverlay();
-			allowPlanar = overlay != NULL;
-		}
-#endif
-		wsa = WSA_LoadFile(wsaFilename, GFX_Screen_Get_ByIndex(SCREEN_1), GFX_Screen_GetSize_ByIndex(SCREEN_1), false, allowPlanar);
+		wsa = WSA_LoadFile(wsaFilename, GFX_Screen_Get_ByIndex(SCREEN_1), GFX_Screen_GetSize_ByIndex(SCREEN_1), false, false);
 	}
-#ifdef TOS
-	if (overlay != NULL && (wsa == NULL || WSA_GetFrameFormat(wsa) != WSA_FRAME_PLANAR ||
-	    !WSA_PreparePlanar(wsa, g_curWidgetWidth << 3, g_curWidgetHeight))) {
-		GUI_Mentat_FreePlanarOverlay(overlay);
-		overlay = NULL;
-		if (WSA_GetFrameFormat(wsa) == WSA_FRAME_PLANAR) {
-			WSA_Unload(wsa);
-			wsa = WSA_LoadFile(wsaFilename, GFX_Screen_Get_ByIndex(SCREEN_1),
-			                  GFX_Screen_GetSize_ByIndex(SCREEN_1), false, false);
-		}
-	}
-#endif
 	animationPlaying = wsa != NULL;
 	frame = 0;
 #ifdef TOS
@@ -1616,6 +1651,7 @@ uint16 GUI_Mentat_Loop(const char *wsaFilename, char *pictureDetails, char *text
 	    WSA_DisplayFrame(wsa, 0, g_curWidgetXBase << 3, g_curWidgetYBase, SCREEN_2) &&
 	    GUI_Mentat_PresentPlanarFrame(wsa, overlay, NULL, 0))
 		frame = 1;
+	if (installedOK != NULL && frame == 0) goto cleanup;
 #endif
 
 	step = 0;
@@ -1640,7 +1676,6 @@ uint16 GUI_Mentat_Loop(const char *wsaFilename, char *pictureDetails, char *text
 	Input_History_Clear();
 
 	textDone = false;
-	result = 0;
 	for (done = false; !done; sleepIdle()) {
 		uint16 key;
 
@@ -1788,7 +1823,8 @@ uint16 GUI_Mentat_Loop(const char *wsaFilename, char *pictureDetails, char *text
 
 #ifdef TOS
 		if (overlay != NULL) {
-			GUI_Mentat_PresentPlanarFrame(wsa, overlay, pictureDetails, lines);
+			if (!GUI_Mentat_PresentPlanarFrame(wsa, overlay, pictureDetails, lines) &&
+			    installedOK != NULL) goto cleanup;
 			dirty = false;
 			continue;
 		}
@@ -1805,12 +1841,14 @@ uint16 GUI_Mentat_Loop(const char *wsaFilename, char *pictureDetails, char *text
 	GFX_Screen_SetActive(SCREEN_2);
 #ifdef TOS
 	if (overlay != NULL) {
+		bool presented;
 		GUI_Mouse_Hide_InWidget(g_curWidgetIndex);
-		if (!WSA_PresentPlanar(wsa, g_curWidgetXBase << 3, g_curWidgetYBase,
-		                      overlay->pixels, overlay->masks, true))
+		presented = WSA_PresentPlanar(wsa, g_curWidgetXBase << 3, g_curWidgetYBase,
+		    overlay->pixels, overlay->masks, true);
+		if (!presented)
 			Warning("Mentat final planar WSA presentation failed\n");
 		GUI_Mouse_Show_InWidget();
-		GUI_Mentat_FreePlanarOverlay(overlay);
+		if (installedOK != NULL) *installedOK = presented;
 	} else
 #endif
 	{
@@ -1819,6 +1857,10 @@ uint16 GUI_Mentat_Loop(const char *wsaFilename, char *pictureDetails, char *text
 		GUI_Screen_Copy(g_curWidgetXBase, g_curWidgetYBase, g_curWidgetXBase, g_curWidgetYBase, g_curWidgetWidth, g_curWidgetHeight, SCREEN_2, SCREEN_0);
 		GUI_Mouse_Show_InWidget();
 	}
+#ifdef TOS
+cleanup:
+	GUI_Mentat_FreePlanarOverlay(overlay);
+#endif
 	if (wsa != NULL) WSA_Unload(wsa);
 	Widget_SetCurrentWidget(oldWidgetID);
 	GFX_Screen_SetActive(oldScreenID);
@@ -1827,6 +1869,20 @@ uint16 GUI_Mentat_Loop(const char *wsaFilename, char *pictureDetails, char *text
 
 	return result;
 }
+
+uint16 GUI_Mentat_Loop(const char *wsaFilename, char *pictureDetails, char *text, bool loopAnimation, Widget *w)
+{
+	return GUI_Mentat_LoopInternal(wsaFilename, pictureDetails, text, loopAnimation, w, NULL);
+}
+
+#ifdef TOS
+bool GUI_Mentat_PlayInstalled(const char *filename, char *text)
+{
+	bool ok;
+	GUI_Mentat_LoopInternal(filename, NULL, text, true, NULL, &ok);
+	return ok;
+}
+#endif
 
 uint16 GUI_Mentat_SplitText(char *str, uint16 maxWidth)
 {

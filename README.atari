@@ -23,6 +23,24 @@ to specify the CPU type (68000, 68010, 68020, 68030, 68040 or
 The 68030 build will not run on a stock ST/STE. To build a version
 that will run on any machine in the Atari ST family, use --cpu=68000.
 
+Run `INSTALL.TOS` from the directory containing the game and `DATA`.
+Choose `C` for colour (`.PWS`), `M` for mono (`.PWM`), or `B` for both.
+Enter selects only the current display mode. The installer prepares
+loose and archived WSAs for the selected mode(s), showing progress for
+each asset. It leaves recordings for unselected modes untouched. The output goes to
+`SAVES` by default, or the `savedir` set in `opendune.ini`. Press Esc or
+Ctrl+C to stop after the current cache file; completed caches are kept.
+Detailed diagnostics go to `INSTALL.LOG` in the current directory.
+Run it in ST-High if your mono polarity differs from the default. After a successful
+pass it renames `OPENDUNE.STE` to `OPENDUNE.TOS` if the latter does not
+already exist. It will not overwrite an existing game executable.
+
+Campaign intermissions and endings on ST/STE use screen-stride recordings
+prepared with `INTRO.PAL`. Rerun the installer if upgrading from a release
+that prepared compact campaign caches. Missing or incompatible campaign
+recordings are not decoded by the game on ST/STE. Run the installer for the
+current video mode if an animation or preview is missing.
+
 The opt-in ST/STE supervisor-resident mode enters supervisor mode once
 with Super(0L), then continues initialization/gameplay in that mode.
 Enable it with --CFLAGS="-DATARI_SUPERVISOR_RESIDENT=1" when configuring;
@@ -1107,12 +1125,11 @@ PWS file for subsequent visits and game sessions.
 
 Both extensions use a PWS5 marker, little-endian 16-bit frame count, width,
 height and flags (bit 0: non-looping route; bit 1: continuation source;
-bit 2: screen-width intro canvas),
-a little-endian 32-bit native layout/polarity identifier and 32-bit mapping
-fingerprint, and a 32-byte bitmap of original palette slots used by the
-animation. The fingerprint covers every dither phase of those slots, not
-just their flat 16-pen assignments; unrelated palette slots and hardware
-palette brightness do not invalidate a recording.
+bits 2 and 3: centred or left-aligned screen-width intro canvas),
+and a little-endian 32-bit native layout/polarity identifier. The next
+36 bytes are reserved: new recordings write zeros, and the reader
+ignores the palette fingerprint and bitmap stored there by older PWS5
+writers.
 These are followed by frameCount+1 blocks. Each
 block has a little-endian 32-bit byte length and big-endian words. Block 0
 is the initial image; blocks 1..frameCount-1 are transitions and the last
@@ -1120,11 +1137,10 @@ block returns to frame 0. Commands and planes use the same native player
 as live preparation. File bounds, dimensions and command runs are checked;
 invalid/truncated recordings warn and are rebuilt from the original.
 Write failures warn and retain working in-memory playback.
-Incompatible layouts, mono polarity or palette/dither mappings warn and are
-rebuilt from the original WSA. Older PWS4 colour recordings lack a mapping
-identity and are upgraded by a one-time rebuild, only when colour mode loads
-them; mono never opens them. Source-content changes are not fingerprinted:
-delete the corresponding cache when replacing the original animation.
+Incompatible layouts, mono polarity, and older PWS4 recordings are not
+accepted. The WSA encoder no longer scans for used palette indices, and
+the reader does not check the palette mapping. Re-run the installer if a
+game update changes palette mappings or animation assets.
 
 Prepared objects retain their asset mapping for their lifetime. Install the
 source palette before loading; callers needing palette-animated indexed
