@@ -730,9 +730,12 @@ static bool GUI_YesNo(uint16 stringID)
 bool GUI_Widget_Options_Click(Widget *w)
 {
 	WindowDesc *desc = &g_optionsWindowDesc;
+	Widget *optionsButton = w;
 	uint16 cursor = g_cursorSpriteID;
 	bool loop;
 	bool keepTiles = false;
+	bool canPreserveBattlefield;
+	bool resumePreserved = false;
 
 #ifdef TOS
 	Video_Atari_PlacementHide();
@@ -746,6 +749,7 @@ bool GUI_Widget_Options_Click(Widget *w)
 	if (keepTiles) GUI_Widget_Viewport_ReleaseCursor();
 #endif
 	if (!keepTiles) Sprites_UnloadTiles();
+	canPreserveBattlefield = keepTiles;
 
 	memmove(g_palette_998A, g_paletteActive, 256 * 3);
 
@@ -772,6 +776,8 @@ bool GUI_Widget_Options_Click(Widget *w)
 
 			switch ((key & 0x7FFF) - 0x1E) {
 				case 0:
+					/* A failed load can also reset the live game state. */
+					canPreserveBattlefield = false;
 					if (GUI_Widget_SaveLoad_Click(false)) loop = false;
 					break;
 
@@ -801,6 +807,7 @@ bool GUI_Widget_Options_Click(Widget *w)
 					break;
 
 				case 5:
+					resumePreserved = canPreserveBattlefield && g_running && g_gameMode == GM_NORMAL;
 					loop = false;
 					break;
 
@@ -830,11 +837,16 @@ bool GUI_Widget_Options_Click(Widget *w)
 	g_textDisplayNeedsUpdate = true;
 
 	if (!keepTiles) Sprites_LoadTiles();
-	GUI_DrawInterfaceAndRadar(SCREEN_0);
+	if (resumePreserved) {
+		GUI_Widget_MakeNormal(optionsButton, false);
+		Input_History_Clear();
+	} else {
+		GUI_DrawInterfaceAndRadar(SCREEN_0);
+	}
 
 	UnshadeScreen();
 
-	GUI_Widget_MakeSelected(w, false);
+	if (!resumePreserved) GUI_Widget_MakeSelected(w, false);
 
 	Timer_SetTimer(TIMER_GAME, true);
 
