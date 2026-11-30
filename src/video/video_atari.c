@@ -621,6 +621,7 @@ static void Video_C2PStats_Report(void)
 
 /* 4bit palette */
 #define MAKE_PC_COLOR(_r,_g,_b) _r>>2,_g>>2,_b>>2,0
+enum { ATARI_CATALOG_WHITE_PEN = 4 };
 const uint8 s_palette4BitPC[16*4] =
 {
 	MAKE_PC_COLOR( 16, 16, 16), MAKE_PC_COLOR( 48,112, 48), MAKE_PC_COLOR(176, 16, 16), MAKE_PC_COLOR( 48, 48,176),
@@ -1159,6 +1160,16 @@ void Video_Atari_SetOfflinePlanarPalette(const uint8 *palette, bool mono, bool m
 static uint8 s_hwPalette[16*3];
 static bool s_hwPaletteInit = false;
 
+static void Video_Atari_InitHwPaletteTracking(void)
+{
+	int i;
+
+	if (s_hwPaletteInit) return;
+	for (i = 0; i < 16 * 3; i++)
+		s_hwPalette[i] = (s_palette4BitPC[(i / 3) * 4 + i % 3] >> 3) & 7;
+	s_hwPaletteInit = true;
+}
+
 static inline uint16 Video_Atari_HwColorWord(uint8 r3, uint8 g3, uint8 b3)
 {
 	return ((uint16)r3 << 8) | ((uint16)g3 << 4) | b3;
@@ -1242,6 +1253,21 @@ static void Video_Atari_HwPaletteRamp(const uint8 *target, int16 ticksOfAnimatio
 	}
 }
 
+void Video_Atari_SetPaletteBrightness(uint16 eighths, bool keepWhite)
+{
+	uint8 target[16 * 3];
+	int i;
+
+	if (!Video_Atari_CursorDirect() || Video_Atari_Mono()) return;
+	Video_Atari_InitHwPaletteTracking();
+	for (i = 0; i < 16 * 3; i++) {
+		uint16 full = (s_palette4BitPC[(i / 3) * 4 + i % 3] >> 3) & 7;
+		target[i] = keepWhite && i / 3 == ATARI_CATALOG_WHITE_PEN ?
+		    full : (full * min(eighths, 8) + 4) >> 3;
+	}
+	Video_Atari_HwPaletteRamp(target, 0);
+}
+
 /* Subtitle colours live at palette indices 215..220 (see the
  * memcpy(&g_palette_998A[215*3], s_palettePartCurrent, 18) calls in
  * cutscene.c). A "fade to white" deliberately leaves them alone, so they
@@ -1311,18 +1337,7 @@ bool Video_Atari_TryPaletteFadeUniform(uint8 *data, const uint8 *palette, int16 
 		return true;
 	}
 
-	if (!s_hwPaletteInit) {
-		/* first call: derive the currently-programmed register values from
-		 * the fixed master palette, same formula as the Video_Init() setup
-		 * loop, so a fade started before any prior fade ever ran still has
-		 * a correct starting point to ramp from/to. */
-		for (i = 0; i < 16; i++) {
-			s_hwPalette[i*3+0] = (s_palette4BitPC[i*4+0] >> 3) & 7;
-			s_hwPalette[i*3+1] = (s_palette4BitPC[i*4+1] >> 3) & 7;
-			s_hwPalette[i*3+2] = (s_palette4BitPC[i*4+2] >> 3) & 7;
-		}
-		s_hwPaletteInit = true;
-	}
+	Video_Atari_InitHwPaletteTracking();
 
 	toUniform   = Video_Atari_PaletteUniformValue(palette);
 	fromUniform = Video_Atari_PaletteUniformValue(data);
@@ -3434,6 +3449,26 @@ void Video_Atari_ShowModalPage(void)
 	Video_Atari_FlipModalPage(s_modalPage);
 }
 
+bool Video_Atari_BeginPageFlip(void)
+{
+	if (!Video_Atari_BeginModalPage()) return false;
+	memcpy(s_modalPage, s_modalGameplayPage, ATARI_PLANAR_PAGE_BYTES);
+	return true;
+}
+
+void Video_Atari_FlipPage(void)
+{
+	uint8 *page = s_planarBase;
+	uint8 *next = page == s_modalPage ? s_modalGameplayPage : s_modalPage;
+
+	assert(s_modalGameplayPage != NULL && (page == s_modalPage || page == s_modalGameplayPage));
+	Video_Atari_DisplayListFlush();
+	if (g_videoScrollPending) Video_Atari_FinishScroll();
+	Video_Atari_FlipModalPage(page);
+	/* The Shifter has latched page; only now may we draw into the old front. */
+	Video_Atari_SelectModalTarget(next);
+}
+
 void Video_Atari_EndModalPage(void)
 {
 	Video_Atari_SelectModalTarget(s_modalGameplayPage);
@@ -4200,6 +4235,7 @@ uint32 Video_Atari_PlanarMappingHash(const uint8 colours[32])
 	return hash;
 }
 
+#if !defined(ATARI_ST_ONLY) || defined(ATARI_WSA_INSTALLER)
 static bool Video_Atari_PlanarDeltaChanged(const uint16 *a, const uint16 *b, uint16 second)
 {
 	return a[0] != b[0] || a[1] != b[1] || a[second] != b[second] || a[second + 1] != b[second + 1];
@@ -4245,6 +4281,7 @@ uint32 Video_Atari_EncodePlanarDelta(uint16 *dst, const uint16 *previous,
 	if (dst != NULL) dst[words] = dst[words + 1] = 0;
 	return (words + 2) * sizeof(uint16);
 }
+#endif
 
 void Video_Atari_ApplyPlanarDelta(uint16 *pixels, const uint16 *delta,
 	uint16 groups, uint32 *dirty)

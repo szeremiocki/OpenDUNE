@@ -1,5 +1,6 @@
 /** @file src/codec/format40.c Decoder for 'format40' files. */
 
+#if !defined(ATARI_ST_ONLY) || defined(ATARI_WSA_INSTALLER)
 #include "types.h"
 
 #include "format40.h"
@@ -233,3 +234,4 @@ void Format40_Decode_ToScreen(uint8 *dst, uint8 *src, uint16 width)
 		}
 	}
 }
+#endif /* legacy WSA decoder */

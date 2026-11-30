@@ -677,10 +677,15 @@ void GFX_InvalidateTileLut(void)
 /* SCREEN_0 = 320x200 = 64000 = 0xFA00   The main screen buffer, 0xA0000 Video RAM in DOS Dune 2
  * SCREEN_1 = 64506 = 0xFBFA
  * SCREEN_2 = 320x200 = 64000 = 0xFA00
- * SCREEN_3 = 64781 = 0xFD0D    * NEVER ACTIVE * only used for game credits and intro */
-#define GFX_SCREEN_BUFFER_COUNT 4
-static const uint16 s_screenBufferSize[GFX_SCREEN_BUFFER_COUNT] = { 0xFA00, 0xFBF4, 0xFA00, 0xFD0D/*, 0xA044*/ };
-static void *s_screenBuffer[GFX_SCREEN_BUFFER_COUNT] = { NULL, NULL, NULL, NULL };
+ * SCREEN_3 = 64781 = 0xFD0D    * NEVER ACTIVE * only used by legacy WSA playback */
+static const uint16 s_screenBufferSize[] = {
+	0xFA00, 0xFBF4, 0xFA00,
+#ifndef ATARI_ST_ONLY
+	0xFD0D,
+#endif
+};
+enum { GFX_SCREEN_BUFFER_COUNT = lengthof(s_screenBufferSize) };
+static void *s_screenBuffer[GFX_SCREEN_BUFFER_COUNT];
 #ifdef GFX_STORE_DIRTY_AREA
 static bool s_screen0_is_dirty = false;
 static bool s_dirtySuppress = false;

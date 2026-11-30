@@ -6022,7 +6022,6 @@ static void GUI_FactoryWindow_Init(void)
 {
 	Screen oldScreenID;
 	Screen drawScreen = SCREEN_1;
-	void *wsa;
 	int16 i;
 	ObjectInfo *oi;
 
@@ -6071,15 +6070,18 @@ static void GUI_FactoryWindow_Init(void)
 	g_factoryWindowBase = 0;
 	g_factoryWindowSelected = 0;
 
+#ifndef ATARI_ST_ONLY
 #ifdef TOS
 	if (!Video_Atari_CursorDirect())
 #endif
 	{
+		void *wsa;
 		oi = g_factoryWindowItems[0].objectInfo;
 		wsa = WSA_LoadFile(oi->wsa, s_factoryWindowWsaBuffer, sizeof(s_factoryWindowWsaBuffer), false, false);
 		WSA_DisplayFrame(wsa, 0, 128, 48, SCREEN_1);
 		WSA_Unload(wsa);
 	}
+#endif
 
 	if (drawScreen == SCREEN_1) {
 		GUI_Mouse_Hide_Safe();
@@ -6887,18 +6889,26 @@ void GUI_FactoryWindow_DrawDetails(void)
 {
 	Screen oldScreenID;
 	FactoryWindowItem *item = GUI_FactoryWindow_GetItem(g_factoryWindowSelected);
+#ifndef ATARI_ST_ONLY
 	ObjectInfo *oi = item->objectInfo;
 	void *wsa;
+#endif
 
 #ifdef TOS
-	if (Video_Atari_CursorDirect()) {
+#ifndef ATARI_ST_ONLY
+	if (Video_Atari_CursorDirect())
+#endif
+	{
 		oldScreenID = GFX_Screen_SetActive(SCREEN_0);
 		GUI_FactoryWindow_DrawPlanarDetails(item);
 		GUI_FactoryWindow_DrawCaption(NULL);
 		GFX_Screen_SetActive(oldScreenID);
+#ifndef ATARI_ST_ONLY
 		return;
+#endif
 	}
 #endif
+#ifndef ATARI_ST_ONLY
 	oldScreenID = GFX_Screen_SetActive(SCREEN_1);
 
 	wsa = WSA_LoadFile(oi->wsa, s_factoryWindowWsaBuffer, sizeof(s_factoryWindowWsaBuffer), false, false);
@@ -6929,6 +6939,7 @@ void GUI_FactoryWindow_DrawDetails(void)
 	GFX_Screen_SetActive(oldScreenID);
 
 	GUI_FactoryWindow_DrawCaption(NULL);
+#endif
 }
 
 void GUI_FactoryWindow_DrawCaption(const char *caption)
@@ -7170,7 +7181,10 @@ void GUI_Screen_FadeIn(uint16 xSrc, uint16 ySrc, uint16 xDst, uint16 yDst, uint1
 #ifdef TOS
 bool GUI_Screen_FadeInPlanar(void *wsa, uint16 xDst, uint16 yDst, uint16 width, uint16 height)
 {
-	if (wsa == NULL || WSA_GetFrameFormat(wsa) != WSA_FRAME_PLANAR ||
+	if (wsa == NULL ||
+#ifndef ATARI_ST_ONLY
+	    WSA_GetFrameFormat(wsa) != WSA_FRAME_PLANAR ||
+#endif
 	    width == 0 || width > 40 || height == 0 || height > 200 ||
 	    (uint32)xDst + width > 40 || (uint32)yDst + height > 200) {
 		Warning("Planar WSA: invalid dissolve window\n");

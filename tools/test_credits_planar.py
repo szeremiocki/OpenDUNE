@@ -8,12 +8,204 @@ import tempfile
 import unittest
 
 from tools.test_viewport_sprite_cache import function
+from tools.test_dither_preparation import run_harness
 
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class CreditsPlanarTest(unittest.TestCase):
+    def test_end_credits_reuses_alternate_page_and_flips_before_retargeting(self):
+        source = (ROOT / "src/video/video_atari.c").read_text()
+        production = "\n".join(function(source, name) for name in (
+            "Video_Atari_FlipModalPage", "Video_Atari_BeginPageFlip", "Video_Atari_FlipPage"))
+        run_harness(r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+typedef uint8_t uint8;
+typedef uintptr_t uint32;
+enum { ATARI_PLANAR_PAGE_BYTES = 32000 };
+static uint8 mainPage[ATARI_PLANAR_PAGE_BYTES], alternate[ATARI_PLANAR_PAGE_BYTES];
+static uint8 *s_modalGameplayPage, *s_modalPage = alternate;
+static uint8 *s_planarBase = mainPage, *front = mainPage, *pending = mainPage;
+static uint32 s_stScreenBase;
+static bool available, g_videoScrollPending;
+static void Vsync(void) { front = pending; }
+static void Video_ST_SetBase(void) { pending = (uint8 *)s_stScreenBase; }
+static void Atari_SupervisorExec(void (*fn)(void)) { fn(); }
+static bool Video_Atari_BeginModalPage(void)
+{
+    if (!available) return false;
+    s_modalGameplayPage = mainPage;
+    s_planarBase = alternate;
+    return true;
+}
+static void Video_Atari_DisplayListFlush(void) { assert(s_planarBase != front); }
+static void Video_Atari_FinishScroll(void) { g_videoScrollPending = false; }
+static void Video_Atari_SelectModalTarget(uint8 *page)
+{
+    assert(!g_videoScrollPending && front == s_planarBase && page != front);
+    s_planarBase = page;
+}
+/* PRODUCTION */
+int main(void)
+{
+    assert(!Video_Atari_BeginPageFlip() && front == mainPage && s_planarBase == mainPage);
+    available = true;
+    memset(mainPage, 0x5a, sizeof(mainPage));
+    assert(Video_Atari_BeginPageFlip() && front == mainPage && s_planarBase == alternate);
+    assert(memcmp(mainPage, alternate, sizeof(mainPage)) == 0);
+    alternate[0] = 0x42;
+    g_videoScrollPending = true;
+    Video_Atari_FlipPage();
+    assert(front == alternate && front[0] == 0x42 && s_planarBase == mainPage);
+    mainPage[0] = 0x12;
+    Video_Atari_FlipPage();
+    assert(front == mainPage && front[0] == 0x12 && s_planarBase == alternate);
+    return 0;
+}
+""".replace("/* PRODUCTION */", production))
+
+    def test_end_credits_fade_preserves_white(self):
+        video = (ROOT / "src/video/video_atari.c").read_text()
+        cutscene = (ROOT / "src/cutscene.c").read_text()
+        production = "\n".join([*(function(video, name) for name in (
+            "Video_Atari_InitHwPaletteTracking", "Video_Atari_HwColorWord",
+            "Video_Atari_HwPaletteRamp", "Video_Atari_SetPaletteBrightness")),
+            function(cutscene, "GameCredits_FadeStep")])
+        run_harness(r"""
+#define TOS
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+#include "types.h"
+#define min(a,b) ((a) < (b) ? (a) : (b))
+enum { ATARI_CATALOG_WHITE_PEN = 4 };
+static uint32 g_timerSleep;
+static uint8 palette[768 * 10], *g_palette1 = palette;
+static const uint8 s_palette4BitPC[16 * 4] = {
+    [4] = 56, [5] = 32, [6] = 8, [16] = 60, [17] = 60, [18] = 60
+};
+static uint8 s_hwPalette[16 * 3];
+static bool s_hwPaletteInit, mono, direct = true;
+static unsigned writes;
+static uint16 pen, white = 0x777;
+static uint8 *legacyPalette;
+static bool Video_Atari_CursorDirect(void) { return direct; }
+static bool Video_Atari_Mono(void) { return mono; }
+static void Setcolor(int i, uint16 rgb)
+{
+    assert(i == 1 || i == ATARI_CATALOG_WHITE_PEN);
+    if (i == ATARI_CATALOG_WHITE_PEN) white = rgb;
+    else pen = rgb;
+    writes++;
+}
+static void sleepIdle(void) { g_timerSleep++; }
+static void GFX_SetPalette(uint8 *p) { legacyPalette = p; }
+/* PRODUCTION */
+int main(void)
+{
+    GameCredits_FadeStep(8);
+    assert(pen == 0 && white == 0x777 && writes == 1 && legacyPalette == NULL);
+    GameCredits_FadeStep(4);
+    assert(pen == 0x421 && writes == 2);
+    GameCredits_FadeStep(4);
+    assert(writes == 2);
+    GameCredits_FadeStep(0);
+    assert(pen == 0x741 && writes == 3);
+    mono = true;
+    GameCredits_FadeStep(8);
+    assert(writes == 3 && legacyPalette == NULL);
+    direct = false;
+    GameCredits_FadeStep(4);
+    assert(legacyPalette == palette + 4 * 768 && writes == 3);
+    direct = true;
+    mono = false;
+    Video_Atari_SetPaletteBrightness(0, false);
+    assert(pen == 0 && white == 0 && writes == 5);
+    GameCredits_FadeStep(8);
+    assert(pen == 0 && white == 0x777 && writes == 6);
+    return 0;
+}
+""".replace("/* PRODUCTION */", production))
+
+    def test_end_credits_clip_and_restore(self):
+        source = (ROOT / "src/cutscene.c").read_text()
+        start = source.index("typedef struct CreditsTextRect")
+        production = source[start:source.index("\n#endif", start)]
+        run_harness(r"""
+#include <assert.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+#include "types.h"
+#define min(a,b) ((a) < (b) ? (a) : (b))
+#define max(a,b) ((a) > (b) ? (a) : (b))
+enum { GLYPH_MAX_GROUPS = 20, GLYPH_LINE_UNSUPPORTED = 65535 };
+typedef struct { uint16 height; } Font;
+static const Font font = {8}, *g_fontCurrent = &font;
+static uint16 g_curWidgetXBase = 2, g_curWidgetWidth = 36;
+static uint16 g_curWidgetYBase = 24, g_curWidgetHeight = 152;
+static uint16 image[152 * 72];
+static unsigned draws, restores;
+static bool mono;
+static uint16 Font_GetStringWidth(const char *text) { return strlen(text) * 7 - 1; }
+static uint16 GUI_Glyph_Line(const Font *f, const uint8 *colours, const char *text,
+     uint16 phase, uint16 groups, uint16 rows, uint16 *pixels, uint16 stride,
+     uint16 *masks, uint16 maskStride)
+{
+    assert(f == &font && *text && phase < 16 && colours[1] == 255);
+    assert(stride == groups * 4 && maskStride == groups);
+    for (unsigned row = 0; row < rows; row++) {
+        pixels[row * stride] = row + 1;
+        for (unsigned group = 0; group < groups; group++) masks[row * groups + group] = 0xffff;
+    }
+    return groups;
+}
+static void Video_Atari_PresentPlanarText(const uint16 *pixels, const uint16 *masks,
+    uint16 width, uint16 height, uint16 x, uint16 y)
+{
+    if (draws++ == 0) {
+        assert(x == 0 && y == 24 && width == 32 && height == 5);
+        assert(pixels[0] == 4 && masks[0] == 0 && masks[1] == 0xffff);
+    } else {
+        assert(x == 32 && y == 174 && width == 16 && height == 2);
+        assert(pixels[0] == 1 && masks[0] == 0xffff);
+    }
+}
+static uint32 Video_Atari_PlanarOffset(uint16 stride, uint16 x, uint16 y)
+{
+    return y * stride + x / (mono ? 8 : 4);
+}
+static void Video_Atari_PresentRestoreStrided(uint16 x, uint16 y, uint16 width,
+    uint16 height, const uint8 *pixels, uint16 stride)
+{
+    assert(x == 32 && y == 174 && width == 16 && height == 2 && stride == 144);
+    assert(pixels == (const uint8 *)(image + 150 * 72 + (mono ? 2 : 4)));
+    restores++;
+}
+/* PRODUCTION */
+int main(void)
+{
+    CreditsTextRect rect;
+    assert(!GameCredits_DrawPlanarLine("abc", 9, 15, &rect));
+    assert(!GameCredits_DrawPlanarLine("abc", 9, 176, &rect));
+    assert(GameCredits_DrawPlanarLine("abc", 9, 21, &rect));
+    assert(rect.x == 16 && rect.y == 24 && rect.width == 16 && rect.height == 5);
+    assert(GameCredits_DrawPlanarLine("a", 33, 174, &rect));
+    GameCredits_RestorePlanarText(image, &rect);
+    mono = true;
+    GameCredits_RestorePlanarText(image, &rect);
+    assert(draws == 2 && restores == 2);
+    return 0;
+}
+""".replace("/* PRODUCTION */", production))
+
     def test_rows_and_masks(self):
         source = (ROOT / "src/gui/gui.c").read_text()
         start = source.index("enum {\n\tCREDITS_CACHE_WIDTH")

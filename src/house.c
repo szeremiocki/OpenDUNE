@@ -393,15 +393,23 @@ bool House_UpdateRadarState(House *h)
 	if (h->flags.radarActivated == activate) return false;
 
 #ifdef TOS
-	if (Video_Atari_CursorDirect()) {
+#ifndef ATARI_ST_ONLY
+	if (Video_Atari_CursorDirect())
+#endif
+	{
 		GUI_Widget_Viewport_InvalidateMinimap();
 		/* Keep the radar's interface background in SCREEN_1 intact. */
 		wsa = WSA_LoadInstalled("STATIC.WSA", 64, 64);
-	} else
+	}
+#ifndef ATARI_ST_ONLY
+	else
 #endif
+#endif
+#ifndef ATARI_ST_ONLY
 	{
 		wsa = WSA_LoadFile("STATIC.WSA", GFX_Screen_Get_ByIndex(SCREEN_1), GFX_Screen_GetSize_ByIndex(SCREEN_1), true, false);
 	}
+#endif
 
 	g_textDisplayNeedsUpdate = true;
 
@@ -426,11 +434,13 @@ bool House_UpdateRadarState(House *h)
 
 	WSA_Unload(wsa);
 
+#ifndef ATARI_ST_ONLY
 #ifdef TOS
 	/* Native radar only overwrites its pane; fog changes queue their own tile repairs. */
 	if (!Video_Atari_CursorDirect())
 #endif
 		g_viewport_forceRedraw = true;
+#endif
 
 	GUI_Mouse_Show_Safe();
 

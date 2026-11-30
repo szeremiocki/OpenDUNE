@@ -761,6 +761,7 @@ uint16 GUI_Mentat_Show(char *stringBuffer, const char *wsaFilename, Widget *w)
 
 	Widget_SetAndPaintCurrentWidget(8);
 
+#ifndef ATARI_ST_ONLY
 	if (wsaFilename != NULL
 #ifdef TOS
 	    && !Video_Atari_CursorDirect()
@@ -772,6 +773,7 @@ uint16 GUI_Mentat_Show(char *stringBuffer, const char *wsaFilename, Widget *w)
 		WSA_DisplayFrame(wsa, 0, g_curWidgetXBase * 8, g_curWidgetYBase, SCREEN_1);
 		WSA_Unload(wsa);
 	}
+#endif
 
 	GUI_DrawSprite(SCREEN_1, g_sprites[397 + g_playerHouseID * 15], 397 + g_playerHouseID * 15, GUI_SPRITE_COLOUR_EMBEDDED, g_shoulderLeft, g_shoulderTop, 0, 0);
 	GFX_Screen_SetActive(SCREEN_0);
@@ -781,7 +783,11 @@ uint16 GUI_Mentat_Show(char *stringBuffer, const char *wsaFilename, Widget *w)
 	if (paletteBeforeCopy) GUI_SetPaletteAnimated(g_palette1, 15);
 	GUI_Screen_Copy(0, 0, 0, 0, SCREEN_WIDTH / 8, SCREEN_HEIGHT, SCREEN_1, SCREEN_0);
 #ifdef TOS
-	if (wsaFilename != NULL && Video_Atari_CursorDirect())
+	if (wsaFilename != NULL
+#ifndef ATARI_ST_ONLY
+	    && Video_Atari_CursorDirect()
+#endif
+	)
 		GUI_Mentat_PresentInstalledStill(wsaFilename);
 #endif
 	GUI_Mouse_Show_Safe();
@@ -910,6 +916,7 @@ static bool GUI_Mentat_ComposeBackground(const char *wsaFilename, uint8 houseID)
 
 	Widget_SetAndPaintCurrentWidget(8);
 
+#ifndef ATARI_ST_ONLY
 	if (wsaFilename != NULL
 #ifdef TOS
 	    && !Video_Atari_CursorDirect()
@@ -921,6 +928,9 @@ static bool GUI_Mentat_ComposeBackground(const char *wsaFilename, uint8 houseID)
 		WSA_DisplayFrame(wsa, 0, g_curWidgetXBase * 8, g_curWidgetYBase, SCREEN_1);
 		WSA_Unload(wsa);
 	}
+#else
+	VARIABLE_NOT_USED(wsaFilename);
+#endif
 
 	GUI_DrawSprite(SCREEN_1, g_sprites[397 + houseID * 15], 397 + houseID * 15, GUI_SPRITE_COLOUR_EMBEDDED, g_shoulderLeft, g_shoulderTop, 0, 0);
 	GFX_Screen_SetActive(oldScreenID);
@@ -1622,7 +1632,10 @@ static uint16 GUI_Mentat_LoopInternal(const char *wsaFilename, char *pictureDeta
 	wsa = NULL;
 
 #ifdef TOS
-	if (installedOK != NULL || Video_Atari_CursorDirect()) {
+#ifndef ATARI_ST_ONLY
+	if (installedOK != NULL || Video_Atari_CursorDirect())
+#endif
+	{
 		if (installedOK != NULL) *installedOK = false;
 		if (wsaFilename != NULL) {
 			if ((g_curWidgetXBase & 1) == 0) {
@@ -1639,11 +1652,16 @@ static uint16 GUI_Mentat_LoopInternal(const char *wsaFilename, char *pictureDeta
 		} else if (installedOK != NULL) {
 			goto cleanup;
 		}
-	} else
+	}
+#ifndef ATARI_ST_ONLY
+	else
 #endif
+#endif
+#ifndef ATARI_ST_ONLY
 	if (wsaFilename != NULL) {
 		wsa = WSA_LoadFile(wsaFilename, GFX_Screen_Get_ByIndex(SCREEN_1), GFX_Screen_GetSize_ByIndex(SCREEN_1), false, false);
 	}
+#endif
 	animationPlaying = wsa != NULL;
 	frame = 0;
 #ifdef TOS

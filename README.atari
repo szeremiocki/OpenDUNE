@@ -28,6 +28,9 @@ For the dedicated ST/STE build, use
 This selects the stock 68000 and excludes TT/Falcon video support. The same
 executable supports ST-Low colour, ST-High mono, optional BLiTTER, and STE DMA
 audio. Without this option, TOS builds retain TT/Falcon support.
+The dedicated game plays installed planar WSA recordings only; its build omits
+the original WSA decoder and the recording encoder. `INSTALL.TOS` still
+contains both.
 
 Run `INSTALL.TOS` from the directory containing the game and `DATA`.
 Choose `C` for colour (`.PWS`), `M` for mono (`.PWM`), or `B` for both.

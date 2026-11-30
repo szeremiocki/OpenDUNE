@@ -12,10 +12,12 @@
 
 #include "wsa.h"
 
+#ifdef WSA_ENABLE_LEGACY
 #include "codec/format40.h"
 #include "codec/format80.h"
-#include "file.h"
 #include "gui/widget.h"
+#endif
+#include "file.h"
 #ifdef TOS
 #include "video/video.h"
 #endif
@@ -117,12 +119,14 @@ static bool WSA_PlanarFilename(const char *filename, char name[13])
 	return true;
 }
 
+#ifdef WSA_ENABLE_LEGACY
 static uint32 WSA_PlanarDeltaLength(const uint16 *src)
 {
 	const uint16 *start = src;
 	while (src[1] != 0) src += 2 + src[1] * 4;
 	return (uint32)(src + 2 - start) * sizeof(*src);
 }
+#endif
 
 static bool WSA_ValidatePlanarDelta(const uint16 *src, uint32 bytes, uint16 groups, uint16 height)
 {
@@ -143,6 +147,7 @@ static bool WSA_ValidatePlanarDelta(const uint16 *src, uint32 bytes, uint16 grou
 }
 
 /* Plane words and commands are stored big-endian, matching native ST memory. */
+#ifdef WSA_ENABLE_LEGACY
 static bool WSA_WritePlanarWords(FILE *file, const uint16 *src, uint32 bytes)
 {
 #if __BYTE_ORDER == __LITTLE_ENDIAN
@@ -193,6 +198,8 @@ static bool WSA_SavePlanar(WSAHeader *header, const char *name)
 	}
 	return saved;
 }
+
+#endif
 
 static void *WSA_LoadPlanar(const char *filename, const char *name, void *wsa, uint32 wsaSize,
 	WSAPlanarLayout intro, bool firstOnly)
@@ -312,7 +319,7 @@ fail:
 }
 #endif
 
-MSVC_PACKED_BEGIN
+#ifdef WSA_ENABLE_LEGACY
 /**
  * The header of a WSA file as on the disk.
  */
@@ -325,6 +332,7 @@ typedef struct WSAFileHeader {
 	/* 000A(4)   */ uint32 firstFrameOffset;           /*!< Offset where animation starts. */
 	/* 000E(4)   */ uint32 secondFrameOffset;          /*!< Offset where animation ends. */
 } WSAFileHeader;
+#endif
 
 /**
  * Get the amount of frames a WSA has.
@@ -337,6 +345,7 @@ uint16 WSA_GetFrameCount(void *wsa)
 	return header->frames;
 }
 
+#ifdef WSA_ENABLE_LEGACY
 WSAFrameFormat WSA_GetFrameFormat(void *wsa)
 {
 #ifdef TOS
@@ -399,6 +408,7 @@ static void WSA_DecodeFrame(const WSAHeader *header, const uint8 *buffer, uint8 
 		Format40_Decode_XorToScreen(dst, header->buffer, header->width);
 	}
 }
+#endif
 
 /**
  * Go to the next frame in the animation.
@@ -410,11 +420,18 @@ static void WSA_DecodeFrame(const WSAHeader *header, const uint8 *buffer, uint8 
 static uint16 WSA_GotoNextFrame(void *wsa, uint16 frame, uint8 *dst)
 {
 	WSAHeader *header = (WSAHeader *)wsa;
+#ifdef WSA_ENABLE_LEGACY
 	uint16 lengthPalette;
 	uint8 *buffer;
+#else
+	VARIABLE_NOT_USED(dst);
+#endif
 
 #ifdef TOS
-	if (header->planar != NULL) {
+#ifdef WSA_ENABLE_LEGACY
+	if (header->planar != NULL)
+#endif
+	{
 		WSAPlanarRecording *recording = header->planar;
 		Video_Atari_ApplyPlanarDelta(recording->screen != NULL ? recording->screen : recording->pixels,
 		    recording->frames[frame],
@@ -422,6 +439,7 @@ static uint16 WSA_GotoNextFrame(void *wsa, uint16 frame, uint8 *dst)
 		return 1;
 	}
 #endif
+#ifdef WSA_ENABLE_LEGACY
 	lengthPalette = (header->flags.hasPalette) ? 0x300 : 0;
 
 	buffer = header->buffer;
@@ -469,8 +487,10 @@ static uint16 WSA_GotoNextFrame(void *wsa, uint16 frame, uint8 *dst)
 
 	WSA_DecodeFrame(header, buffer, dst);
 	return 1;
+#endif
 }
 
+#ifdef WSA_ENABLE_LEGACY
 /**
  * Load a WSA file.
  * @param filename Name of the file.
@@ -670,8 +690,10 @@ void *WSA_LoadFile(const char *filename, void *wsa, uint32 wsaSize, bool reserve
 {
 	return WSA_LoadFileInternal(filename, wsa, wsaSize, reserveDisplayFrame, allowPlanar, WSA_PLANAR_COMPACT, false);
 }
+#endif
 
 #ifdef TOS
+#ifdef WSA_ENABLE_LEGACY
 void *WSA_LoadIntro(const char *filename, bool reserveDisplayFrame, uint16 x)
 {
 	if (x != 0 && x != 8) {
@@ -681,6 +703,7 @@ void *WSA_LoadIntro(const char *filename, bool reserveDisplayFrame, uint16 x)
 	return WSA_LoadFileInternal(filename, NULL, 1, reserveDisplayFrame, true,
 	    x == 8 ? WSA_PLANAR_INTRO_CENTER : WSA_PLANAR_INTRO_LEFT, false);
 }
+#endif
 
 void *WSA_LoadInstalledCutscene(const char *filename, uint16 x)
 {
@@ -688,7 +711,10 @@ void *WSA_LoadInstalledCutscene(const char *filename, uint16 x)
 	WSAHeader *header;
 	WSAPlanarLayout layout = x == 8 ? WSA_PLANAR_INTRO_CENTER : WSA_PLANAR_INTRO_LEFT;
 
-	if (!Video_Atari_CursorDirect() || (x != 0 && x != 8) ||
+	if ((x != 0 && x != 8) ||
+#ifndef ATARI_ST_ONLY
+	    !Video_Atari_CursorDirect() ||
+#endif
 	    !WSA_PlanarFilename(filename, cache)) return NULL;
 	header = WSA_LoadPlanar(filename, cache, NULL, 0, layout, false);
 	if (header != NULL && header->intro == layout) return header;
@@ -700,7 +726,11 @@ void *WSA_LoadInstalledCutscene(const char *filename, uint16 x)
 static bool WSA_PresentPreviewFrame(const WSAHeader *header,
 	uint16 x, uint16 y, uint16 width, uint16 height)
 {
-	if (header != NULL && header->planar != NULL) {
+	if (header != NULL
+#ifdef WSA_ENABLE_LEGACY
+	    && header->planar != NULL
+#endif
+	) {
 		if (header->width == width && header->height == height)
 			return Video_Atari_PresentPlanarRect(header->planar->frames[0],
 			    header->planar->groups * 8, x, y, width, height);
@@ -710,6 +740,7 @@ static bool WSA_PresentPreviewFrame(const WSAHeader *header,
 	return false;
 }
 
+#ifdef WSA_ENABLE_LEGACY
 bool WSA_PresentPlanarPreview(const char *filename, void *workspace, uint32 workspaceSize,
 	uint16 x, uint16 y, uint16 width, uint16 height)
 {
@@ -719,13 +750,17 @@ bool WSA_PresentPlanarPreview(const char *filename, void *workspace, uint32 work
 	WSA_Unload(header);
 	return presented;
 }
+#endif
 
 static WSAHeader *WSA_LoadInstalledInternal(const char *filename, bool firstOnly)
 {
 	char planarFilename[13];
 	WSAHeader *header;
 
-	if (filename == NULL || !Video_Atari_CursorDirect() ||
+	if (filename == NULL ||
+#ifndef ATARI_ST_ONLY
+	    !Video_Atari_CursorDirect() ||
+#endif
 	    !WSA_PlanarFilename(filename, planarFilename)) return NULL;
 	header = WSA_LoadPlanar(filename, planarFilename, NULL, 0, WSA_PLANAR_COMPACT, firstOnly);
 	if (header == NULL) Warning("Planar WSA %s: run INSTALL.TOS for this video mode\n", filename);
@@ -752,6 +787,7 @@ bool WSA_PresentInstalledPreview(const char *filename, uint16 x, uint16 y,
 	return presented;
 }
 
+#ifdef WSA_ENABLE_LEGACY
 static void WSA_EncodePlanarFrame(const uint8 *chunky,
 	uint16 *pixels, uint16 width, uint16 height, WSAPlanarLayout intro)
 {
@@ -1044,11 +1080,16 @@ bool WSA_Install(const char *filename, int16 screenX, const char *const *predece
 	return saved;
 }
 
+#endif
+
 bool WSA_PresentPlanarRegion(void *wsa, uint16 x, uint16 y,
                             uint16 left, uint16 top, uint16 width, uint16 height)
 {
 	WSAHeader *header = wsa;
-	if (header == NULL || header->planar == NULL ||
+	if (header == NULL ||
+#ifdef WSA_ENABLE_LEGACY
+	    header->planar == NULL ||
+#endif
 	    (uint32)left + width > header->width || (uint32)top + height > header->height ||
 	    (uint32)x + header->width > SCREEN_WIDTH || (uint32)y + header->height > SCREEN_HEIGHT)
 		return false;
@@ -1066,7 +1107,10 @@ bool WSA_PresentPlanar(void *wsa, uint16 x, uint16 y,
 	WSAPlanarRecording *recording;
 	uint16 row = 0, stride;
 
-	if (header == NULL || header->planar == NULL ||
+	if (header == NULL ||
+#ifdef WSA_ENABLE_LEGACY
+	    header->planar == NULL ||
+#endif
 	    (uint32)x + header->width > SCREEN_WIDTH ||
 	    (uint32)y + header->height > SCREEN_HEIGHT ||
 	    (overlay == NULL) != (masks == NULL)) return false;
@@ -1136,6 +1180,7 @@ void WSA_Unload(void *wsa)
 	free(wsa);
 }
 
+#ifdef WSA_ENABLE_LEGACY
 /**
  * Draw a frame on the buffer.
  * @param x The X-position to start drawing.
@@ -1198,6 +1243,8 @@ static void WSA_DrawFrame(int16 x, int16 y, int16 width, int16 height, uint16 wi
 	}
 }
 
+#endif
+
 /**
  * Display a frame.
  * @param wsa The pointer to the WSA.
@@ -1210,7 +1257,7 @@ static void WSA_DrawFrame(int16 x, int16 y, int16 width, int16 height, uint16 wi
 bool WSA_DisplayFrame(void *wsa, uint16 frameNext, uint16 posX, uint16 posY, Screen screenID)
 {
 	WSAHeader *header = (WSAHeader *)wsa;
-	uint8 *dst;
+	uint8 *dst = NULL;
 
 	int16 i;
 	uint16 frame;
@@ -1221,7 +1268,11 @@ bool WSA_DisplayFrame(void *wsa, uint16 frameNext, uint16 posX, uint16 posY, Scr
 	if (wsa == NULL) return false;
 	if (frameNext >= header->frames) return false;
 #ifdef TOS
-	if (header->planar != NULL && header->intro &&
+	if (
+#ifdef WSA_ENABLE_LEGACY
+	    header->planar != NULL &&
+#endif
+	    header->intro &&
 	    (posX != (header->intro == WSA_PLANAR_INTRO_CENTER ? 8 : 0) ||
 	     (uint32)posY + header->height > SCREEN_HEIGHT)) {
 		Warning("Intro WSA %s: unsupported screen position\n", header->filename);
@@ -1229,15 +1280,21 @@ bool WSA_DisplayFrame(void *wsa, uint16 frameNext, uint16 posX, uint16 posY, Scr
 	}
 #endif
 
+#ifdef WSA_ENABLE_LEGACY
 	if (header->flags.displayInBuffer) {
 		dst = (uint8 *)wsa + sizeof(WSAHeader);
 	} else {
 		dst = GFX_Screen_Get_ByIndex(screenID);
 		dst += posX + posY * SCREEN_WIDTH;
 	}
+#endif
 
 #ifdef TOS
-	if (header->planar != NULL && header->intro) {
+	if (
+#ifdef WSA_ENABLE_LEGACY
+	    header->planar != NULL &&
+#endif
+	    header->intro) {
 		WSAPlanarRecording *recording = header->planar;
 		if (GFX_Screen_Get_ByIndex(screenID) == GFX_Screen_Get_ByIndex(SCREEN_0)) {
 			uint16 *screen = Video_Atari_LiveBegin(0, posY, SCREEN_WIDTH, header->height);
@@ -1257,7 +1314,10 @@ bool WSA_DisplayFrame(void *wsa, uint16 frameNext, uint16 posX, uint16 posY, Scr
 
 	if (header->frameCurrent == header->frames) {
 #ifdef TOS
-		if (header->planar != NULL) {
+#ifdef WSA_ENABLE_LEGACY
+		if (header->planar != NULL)
+#endif
+		{
 			WSAPlanarRecording *recording = header->planar;
 			uint16 row;
 			if (recording->screen == NULL)
@@ -1265,8 +1325,12 @@ bool WSA_DisplayFrame(void *wsa, uint16 frameNext, uint16 posX, uint16 posY, Scr
 				    (uint32)recording->groups * header->height * 8);
 			for (row = 0; row < header->height; row++)
 				recording->dirty[row] = (1UL << recording->groups) - 1;
-		} else
+		}
+#ifdef WSA_ENABLE_LEGACY
+		else
 #endif
+#endif
+#ifdef WSA_ENABLE_LEGACY
 		{
 			if (!header->flags.hasNoFirstFrame) {
 				if (!header->flags.displayInBuffer) {
@@ -1276,6 +1340,7 @@ bool WSA_DisplayFrame(void *wsa, uint16 frameNext, uint16 posX, uint16 posY, Scr
 				}
 			}
 		}
+#endif
 
 		header->frameCurrent = 0;
 	}
@@ -1323,7 +1388,10 @@ bool WSA_DisplayFrame(void *wsa, uint16 frameNext, uint16 posX, uint16 posY, Scr
 	header->frameCurrent = frameNext;
 
 #ifdef TOS
-	if (header->planar != NULL) {
+#ifdef WSA_ENABLE_LEGACY
+	if (header->planar != NULL)
+#endif
+	{
 		if (header->intro) {
 			if (header->planar->screen != NULL)
 				Video_Atari_LiveEnd(0, posY, SCREEN_WIDTH, header->height);
@@ -1337,6 +1405,7 @@ bool WSA_DisplayFrame(void *wsa, uint16 frameNext, uint16 posX, uint16 posY, Scr
 		return true;
 	}
 #endif
+#ifdef WSA_ENABLE_LEGACY
 	if (header->flags.displayInBuffer) {
 		WSA_DrawFrame(posX, posY, header->width, header->height, 0, dst, screenID);
 	}
@@ -1362,4 +1431,5 @@ bool WSA_DisplayFrame(void *wsa, uint16 frameNext, uint16 posX, uint16 posY, Scr
 	}
 #endif
 	return true;
+#endif
 }

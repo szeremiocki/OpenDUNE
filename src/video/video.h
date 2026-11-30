@@ -152,6 +152,8 @@ extern void Video_Atari_DebugDamageEnd(void);
  * if neither endpoint is uniform and the caller must fall back to the
  * normal per-tick 256-entry software path. */
 extern bool Video_Atari_TryPaletteFadeUniform(uint8 *data, const uint8 *palette, int16 ticksOfAnimation);
+/* Set ST-Low catalog brightness (0 = black, 8 = full) without changing pen mappings. */
+extern void Video_Atari_SetPaletteBrightness(uint16 eighths, bool keepWhite);
 
 /* Fast path for ShadeScreen()/UnshadeScreen() (options-menu dim/restore):
  * on ST/STE the "shade" effect (subtract one intensity level, restore
@@ -207,6 +209,10 @@ extern bool Video_Atari_PresentFill(int16 x, int16 y, uint16 width, uint16 heigh
 extern bool Video_Atari_BeginModalPage(void);
 extern void Video_Atari_ShowModalPage(void);
 extern void Video_Atari_EndModalPage(void);
+/* Borrow the modal page as a hidden copy; each flip selects the old front
+ * page for drawing. Release it with Video_Atari_EndModalPage(). */
+extern bool Video_Atari_BeginPageFlip(void);
+extern void Video_Atari_FlipPage(void);
 extern void Video_Atari_DrawFactoryOutline(uint16 y);
 enum { ATARI_PLANAR_PAGE_BYTES = 32000, ATARI_PLANAR_RLE_MAX_BYTES = ATARI_PLANAR_PAGE_BYTES + 2 };
 extern uint16 Video_Atari_PackPlanarRlePage(const uint16 *page, uint16 *stream);
@@ -257,8 +263,10 @@ extern uint32 Video_Atari_PlanarMappingHash(const uint8 colours[32]);
 /* Native transitions use logical group skip/count pairs, four opaque words
  * per changed group, and a zero/zero terminator. Runs never cross a logical
  * row. NULL output measures bytes. Replay reports changed logical groups. */
+#if !defined(ATARI_ST_ONLY) || defined(ATARI_WSA_INSTALLER)
 extern uint32 Video_Atari_EncodePlanarDelta(uint16 *dst, const uint16 *previous,
 	const uint16 *next, uint16 groups, uint16 height);
+#endif
 extern void Video_Atari_ApplyPlanarDelta(uint16 *pixels, const uint16 *delta,
 	uint16 groups, uint32 *dirty);
 /* Phase-aware private asset preparation for the startup-selected ST backend.
