@@ -731,61 +731,188 @@ static void GameCredits_SwapScreen(uint16 top, uint16 height, Screen srcScreenID
 	}
 }
 
+enum { CREDITS_PICTURE_COUNT = 11 };
+
+typedef struct CreditsPicture {
+	uint8 *sprite;
+	uint16 x, y;
 #ifdef TOS
-typedef struct CreditsTextRect {
-	uint16 x, y, width, height;
-} CreditsTextRect;
+	uint16 *planar;
+	uint16 width, height;
+#endif
+} CreditsPicture;
 
-static bool GameCredits_DrawPlanarLine(const char *text, int16 x, int16 y, CreditsTextRect *rect)
+#ifdef TOS
+static uint16 GameCredits_AlignPicture(uint16 origin, uint16 position, uint16 limit)
 {
-	uint16 pixels[GLYPH_MAX_GROUPS * 16 * 4], masks[GLYPH_MAX_GROUPS * 16];
-	static const uint8 colours[16] = {0, 255, 12};
-	const Font *font = g_fontCurrent;
-	const uint16 left = g_curWidgetXBase << 3;
-	const uint16 right = left + (g_curWidgetWidth << 3);
-	const uint16 top = g_curWidgetYBase, bottom = top + g_curWidgetHeight;
-	uint16 first, groups, used, skip, rows;
-	int16 visibleTop, visibleBottom;
+	uint16 first = (origin + 15) & ~15;
+	uint16 last = limit & ~15;
 
-	if (*text == '\0' || font == NULL || font->height == 0 || font->height > 16) return false;
-	x = max(x, 0);
-	if (x >= right) return false;
-	visibleTop = max(y, (int16)top);
-	visibleBottom = min(y + font->height, (int16)bottom);
-	if (visibleTop >= visibleBottom) return false;
-	first = x & ~15;
-	/* Font_GetStringWidth includes the final -1 spacing; a glyph may extend past it. */
-	groups = (min((uint32)x + Font_GetStringWidth(text) + 1, right) - first + 15) >> 4;
-	if (first + groups * 16 <= left) return false;
-	skip = visibleTop - y;
-	rows = visibleBottom - y;
-	memset(masks, 0, (size_t)groups * rows * sizeof(*masks));
-	memset(pixels, 0, (size_t)groups * rows * 4 * sizeof(*pixels));
-	used = GUI_Glyph_Line(font, colours, text, x & 15, groups, rows,
-	    pixels, groups * 4, masks, groups);
-	if (used == 0 || used == GLYPH_LINE_UNSUPPORTED || first + used * 16 <= left) return false;
-	if (first < left) {
-		uint16 row;
-		for (row = skip; row < rows; row++)
-			memset(masks + row * groups, 0, ((left - first) >> 4) * sizeof(*masks));
+	/* Keep the picture uncut if a tall image cannot fit on the grid. */
+	if (last < first) return max(origin, min(limit, position));
+	return max(first, min(last, (position + 8) & ~15));
+}
+
+static bool GameCredits_PreparePicture(CreditsPicture *picture, uint16 windowID,
+	uint16 left, uint16 top, uint16 width, uint16 height)
+{
+	uint16 spriteWidth = Sprite_GetWidth(picture->sprite);
+	uint16 spriteHeight = Sprite_GetHeight(picture->sprite);
+	uint16 right = left + width, bottom = top + height;
+	uint8 *chunky = GFX_Screen_Get_ByIndex(SCREEN_1);
+	uint16 x = GameCredits_AlignPicture(left, left + picture->x, right - min(width, spriteWidth));
+	uint16 y = GameCredits_AlignPicture(top, top + picture->y, bottom - min(height, spriteHeight));
+	uint16 w = min((spriteWidth + 15) & ~15, right - x);
+	uint16 h = min(spriteHeight, bottom - y);
+	uint16 row;
+
+	if (w == 0 || h == 0) return false;
+	picture->planar = malloc((size_t)(w / 2) * h);
+	if (picture->planar == NULL) return false;
+
+	for (row = y; row < y + h; row++)
+		memset(chunky + (uint32)row * SCREEN_WIDTH + x, 0, w);
+	GUI_DrawSprite(SCREEN_1, picture->sprite, GUI_SPRITE_ID_UNKNOWN, GUI_SPRITE_COLOUR_EMBEDDED,
+	    x - left, y - top, windowID, DRAWSPRITE_FLAG_WIDGETPOS);
+	{
+		const AtariDitherSource source = {
+			chunky + (uint32)y * SCREEN_WIDTH + x, w, h, SCREEN_WIDTH, x, y, 1, 1
+		};
+		Video_Atari_PreparePlanar(&source, NULL, picture->planar);
 	}
-	Video_Atari_PresentPlanarText(pixels + skip * groups * 4, masks + skip * groups,
-	    groups * 16, rows - skip, first, visibleTop);
-	rect->x = max(first, left);
-	rect->y = visibleTop;
-	rect->width = first + used * 16 - rect->x;
-	rect->height = rows - skip;
+
+	picture->x = x;
+	picture->y = y;
+	picture->width = w;
+	picture->height = h;
 	return true;
 }
 
-static void GameCredits_RestorePlanarText(const uint16 *background, const CreditsTextRect *rect)
+static void GameCredits_PrepareBlank(uint16 *blank, uint16 left, uint16 top, uint16 width)
 {
-	const uint16 left = g_curWidgetXBase << 3, stride = g_curWidgetWidth << 1;
-	const uint16 *pixels = background + Video_Atari_PlanarOffset(stride,
-	    rect->x - left, rect->y - g_curWidgetYBase);
+	/* Four rows cover all phases of the colour and mono conversion tables. */
+	uint16 zero[SCREEN_WIDTH * 2] = {0};
+	const AtariDitherSource source = {(const uint8 *)zero, width, 4, width, left, top, 1, 1};
 
-	Video_Atari_PresentRestoreStrided(rect->x, rect->y, rect->width, rect->height,
-	    (const uint8 *)pixels, stride * 2);
+	Video_Atari_PreparePlanar(&source, NULL, blank);
+}
+#endif
+
+static void GameCredits_LoadPictures(CreditsPicture pictures[CREDITS_PICTURE_COUNT], uint16 windowID, bool native)
+{
+	uint16 width = g_curWidgetWidth << 3, height = g_curWidgetHeight;
+	uint16 right = 0, bottom = 0, i;
+	bool haveAnchor = false;
+	static const bool rightSide[] = {true, false, true, false, true, false};
+
+	for (i = 0; i < CREDITS_PICTURE_COUNT; i++) {
+		CreditsPicture *picture = &pictures[i];
+		char filename[13];
+		uint16 position = i % lengthof(rightSide);
+
+		snprintf(filename, sizeof(filename), "CREDIT%u.SHP", (unsigned)(i + 1));
+		picture->sprite = Sprite_LoadSingle(filename);
+		if (picture->sprite == NULL || Sprite_GetWidth(picture->sprite) == 0 ||
+		    Sprite_GetHeight(picture->sprite) == 0) {
+			Warning("Credits: cannot load %s\n", filename);
+			free(picture->sprite);
+			picture->sprite = NULL;
+			continue;
+		}
+		if (!haveAnchor) {
+			right = width - min(width, Sprite_GetWidth(picture->sprite));
+			bottom = height - min(height, Sprite_GetHeight(picture->sprite));
+			haveAnchor = true;
+		}
+		picture->x = rightSide[position] ? right : 0;
+		picture->y = (position % 3) * bottom / 2;
+
+#ifdef TOS
+		if (native) {
+			if (!GameCredits_PreparePicture(picture, windowID, g_curWidgetXBase << 3,
+			    g_curWidgetYBase, width, height))
+				Warning("Credits: cannot prepare %s in planar memory\n", filename);
+			free(picture->sprite);
+			picture->sprite = NULL;
+		}
+#else
+		(void)windowID;
+		(void)native;
+#endif
+	}
+}
+
+static void GameCredits_FreePictures(CreditsPicture pictures[CREDITS_PICTURE_COUNT])
+{
+	uint16 i;
+
+	for (i = 0; i < CREDITS_PICTURE_COUNT; i++) {
+		free(pictures[i].sprite);
+#ifdef TOS
+		free(pictures[i].planar);
+#endif
+	}
+}
+
+#ifdef TOS
+enum { CREDITS_TEXT_GROUPS = SCREEN_WIDTH / 16, CREDITS_TEXT_WORDS = SCREEN_WIDTH / 4 };
+
+typedef struct CreditsTextPane {
+	uint16 *pixels, *masks;
+	uint16 first, rows;
+} CreditsTextPane;
+
+static void GameCredits_StagePlanarLine(CreditsTextPane *pane, const Font *font,
+	const char *text, int16 x, int16 y)
+{
+	uint16 scratch[GLYPH_MAX_GROUPS * 16 * 5], *masks;
+	static const uint8 colours[16] = {0, 255, 12};
+	uint16 first, groups, used, cells, row, ringRow;
+
+	x = max(x, 0);
+	if (*text == '\0' || x >= SCREEN_WIDTH || y + font->height <= 0 ||
+	    y + font->height > pane->rows) return;
+	first = x & ~15;
+	groups = (SCREEN_WIDTH - first) / 16;
+	cells = groups * font->height;
+	masks = scratch + cells * 4;
+	memset(scratch, 0, (size_t)cells * 5 * sizeof(*scratch));
+	used = GUI_Glyph_Line(font, colours, text, x & 15, groups, font->height,
+	    scratch, groups * 4, masks, groups);
+	if (used == 0 || used == GLYPH_LINE_UNSUPPORTED) return;
+
+	row = max(0, -y);
+	ringRow = pane->first + y + row;
+	if (ringRow >= pane->rows) ringRow -= pane->rows;
+	for (; row < font->height; row++) {
+		uint16 group, *dstMasks = pane->masks + ringRow * CREDITS_TEXT_GROUPS + first / 16;
+		const uint16 *srcMasks = masks + row * groups;
+		uint16 *dst = pane->pixels + Video_Atari_PlanarOffset(CREDITS_TEXT_WORDS, first, ringRow);
+
+		/* Two strings can share a row, and even a 16-pixel group. */
+		Video_Atari_MergePlanarRows(dst, CREDITS_TEXT_WORDS, scratch + row * groups * 4,
+		    groups * 4, srcMasks, groups, used, 1);
+		for (group = 0; group < used; group++) dstMasks[group] |= srcMasks[group];
+		if (++ringRow == pane->rows) ringRow = 0;
+	}
+}
+
+static void GameCredits_PresentTextPane(const CreditsTextPane *pane, uint16 top, uint16 height)
+{
+	uint16 firstRun = min(height, pane->rows - pane->first);
+
+	Video_Atari_PresentPlanarText(pane->pixels + pane->first * CREDITS_TEXT_WORDS,
+	    pane->masks + pane->first * CREDITS_TEXT_GROUPS, SCREEN_WIDTH, firstRun, 0, top);
+	if (firstRun < height)
+		Video_Atari_PresentPlanarText(pane->pixels, pane->masks, SCREEN_WIDTH,
+		    height - firstRun, 0, top + firstRun);
+}
+
+static void GameCredits_ScrollTextPane(CreditsTextPane *pane)
+{
+	memset(pane->pixels + pane->first * CREDITS_TEXT_WORDS, 0, CREDITS_TEXT_WORDS * sizeof(uint16));
+	memset(pane->masks + pane->first * CREDITS_TEXT_GROUPS, 0, CREDITS_TEXT_GROUPS * sizeof(uint16));
+	if (++pane->first == pane->rows) pane->first = 0;
 }
 #endif
 
@@ -801,17 +928,14 @@ static void GameCredits_FadeStep(uint16 counter)
 	GFX_SetPalette(g_palette1 + 256 * 3 * counter);
 }
 
-static bool GameCredits_Play(char *data, uint16 *previous, uint16 windowID, Screen spriteScreenID, Screen backScreenID, uint16 delay)
+static bool GameCredits_Play(char *data, uint16 *previous, uint16 windowID, Screen spriteScreenID,
+	Screen backScreenID, uint16 delay, const CreditsPicture pictures[CREDITS_PICTURE_COUNT])
 {
 	uint16 i;
 	uint16 stringCount = 0;
 	uint32 timetoWait;
-	uint16 spriteID = 514;
+	uint16 pictureIndex = 0;
 	bool textEnd = false;
-	bool completed = true;
-	uint16 spriteX;
-	uint16 spriteY;
-	uint16 spritePos = 0;
 	struct {
 		uint16 x;
 		int16 y;
@@ -819,21 +943,16 @@ static bool GameCredits_Play(char *data, uint16 *previous, uint16 windowID, Scre
 		uint8  separator;
 		uint8  charHeight;
 		uint8  type;
+#ifdef TOS
+		bool staged;
+#endif
 	} strings[33];
-	struct {
-		uint16 x;
-		uint16 y;
-	} positions[6];
 	uint16 stage = 4;
 	uint16 counter = 60;
 #ifdef TOS
 	const bool native = Video_Atari_CursorDirect();
-	struct {
-		CreditsTextRect text[lengthof(strings)];
-		uint16 count;
-		bool staleBackground;
-	} pages[2] = {0};
-	uint16 back = 0;
+	CreditsTextPane pane = {0};
+	uint16 blank[SCREEN_WIDTH];
 	bool flipping = false;
 #endif
 
@@ -844,22 +963,6 @@ static bool GameCredits_Play(char *data, uint16 *previous, uint16 windowID, Scre
 	const uint16 top = g_curWidgetYBase, height = g_curWidgetHeight;
 #endif
 
-	spriteX = (g_curWidgetWidth << 3) - Sprite_GetWidth(g_sprites[spriteID]);
-	spriteY = g_curWidgetHeight - Sprite_GetHeight(g_sprites[spriteID]);
-
-	positions[0].x = spriteX;
-	positions[0].y = 0;
-	positions[1].x = 0;
-	positions[1].y = spriteY / 2;
-	positions[2].x = spriteX;
-	positions[2].y = spriteY;
-	positions[3].x = 0;
-	positions[3].y = 0;
-	positions[4].x = spriteX;
-	positions[4].y = spriteY / 2;
-	positions[5].x = 0;
-	positions[5].y = spriteY;
-
 	/* initialize */
 #ifdef TOS
 	if (native) {
@@ -867,10 +970,19 @@ static bool GameCredits_Play(char *data, uint16 *previous, uint16 windowID, Scre
 			Warning("Credits: planar fonts unavailable\n");
 			return false;
 		}
-		if (!Video_Atari_PresentSave(left, top, width, height, (uint8 *)previous)) {
+		/* The text can extend beyond the picture pane into either side margin. */
+		if (!Video_Atari_PresentSave(0, top, SCREEN_WIDTH, height, (uint8 *)previous)) {
 			Warning("Credits: cannot save the planar background\n");
 			return false;
 		}
+		pane.rows = height + max(g_fontNew6p->height, g_fontNew8p->height);
+		pane.pixels = calloc(pane.rows, (CREDITS_TEXT_WORDS + CREDITS_TEXT_GROUPS) * sizeof(uint16));
+		if (pane.pixels == NULL) {
+			Warning("Credits: cannot allocate the planar text pane\n");
+			return false;
+		}
+		pane.masks = pane.pixels + pane.rows * CREDITS_TEXT_WORDS;
+		GameCredits_PrepareBlank(blank, left, top, width);
 		flipping = Video_Atari_BeginPageFlip();
 		if (!flipping) Warning("Credits: alternate page unavailable; drawing on the visible page\n");
 	} else
@@ -887,10 +999,6 @@ static bool GameCredits_Play(char *data, uint16 *previous, uint16 windowID, Scre
 	Input_History_Clear();
 
 	while ((!textEnd || stage != 0) && (Input_Keyboard_NextKey() == 0)) {
-#ifdef TOS
-		bool pictureChanged = false;
-#endif
-
 		while (timetoWait > g_timerSleep) sleepIdle();
 
 		timetoWait = g_timerSleep + delay;
@@ -952,19 +1060,27 @@ static bool GameCredits_Play(char *data, uint16 *previous, uint16 windowID, Scre
 
 			strings[stringCount].y = y;
 			strings[stringCount].text = text;
+#ifdef TOS
+			strings[stringCount].staged = false;
+#endif
 
 			stringCount++;
 		}
 
 		switch (stage) {
 			case 0:	/* 0 : clear */
-				GUI_ClearScreen(spriteScreenID);
-
 #ifdef TOS
-				if (native) pictureChanged = true;
-				else
+				if (native) {
+					uint16 row;
+					for (row = 0; row < height; row += 4)
+						Video_Atari_CopyPlanar(previous, SCREEN_WIDTH / 4, left, row,
+						    blank, width / 4, 0, 0, width, min(4, height - row));
+				} else
 #endif
-					if (spriteID == 514) GUI_ClearScreen(backScreenID);
+				{
+					GUI_ClearScreen(spriteScreenID);
+					if (pictureIndex == 0) GUI_ClearScreen(backScreenID);
+				}
 
 				stage++;
 				counter = 2;
@@ -979,19 +1095,27 @@ static bool GameCredits_Play(char *data, uint16 *previous, uint16 windowID, Scre
 				}
 				break;
 
-			case 2:	/* 2 : display new picture */
-				if (spriteID == 525) spriteID = 514;
-
-				GUI_DrawSprite(spriteScreenID, g_sprites[spriteID], spriteID, GUI_SPRITE_COLOUR_EMBEDDED, positions[spritePos].x, positions[spritePos].y, windowID, DRAWSPRITE_FLAG_WIDGETPOS);
+			case 2: {	/* 2 : display new picture */
+				const CreditsPicture *picture = &pictures[pictureIndex];
 #ifdef TOS
-				if (native) pictureChanged = true;
+				if (native) {
+					if (picture->planar != NULL) {
+						Video_Atari_CopyPlanar(previous, SCREEN_WIDTH / 4,
+						    picture->x, picture->y - top, picture->planar,
+						    picture->width / 4, 0, 0, picture->width, picture->height);
+					}
+				} else
 #endif
+				if (picture->sprite != NULL)
+					GUI_DrawSprite(spriteScreenID, picture->sprite, GUI_SPRITE_ID_UNKNOWN,
+					    GUI_SPRITE_COLOUR_EMBEDDED, picture->x, picture->y,
+					    windowID, DRAWSPRITE_FLAG_WIDGETPOS);
 
 				counter = 8;
 				stage++;
-				spriteID++;
-				if (++spritePos > 5) spritePos = 0;
+				if (++pictureIndex == CREDITS_PICTURE_COUNT) pictureIndex = 0;
 				break;
+			}
 
 			case 3:	/* 3 : fade from black */
 				if (counter < 8) GameCredits_FadeStep(counter);
@@ -1013,39 +1137,25 @@ static bool GameCredits_Play(char *data, uint16 *previous, uint16 windowID, Scre
 
 		/* copy sprite (image) to back buffer */
 #ifdef TOS
-		if (native) {
-			if (pictureChanged) {
-				GUI_Screen_Copy(left >> 3, top, left >> 3, top, width >> 3, height, spriteScreenID, SCREEN_0);
-				if (!Video_Atari_PresentSave(left, top, width, height, (uint8 *)previous)) {
-					Warning("Credits: cannot save the new planar background\n");
-					completed = false;
-					break;
-				}
-				if (flipping) pages[back ^ 1].staleBackground = true;
-			} else if (pages[back].staleBackground) {
-				Video_Atari_PresentRestore(left, top, width, height, (const uint8 *)previous);
-			} else {
-				for (i = 0; i < pages[back].count; i++)
-					GameCredits_RestorePlanarText(previous, &pages[back].text[i]);
-			}
-			pages[back].staleBackground = false;
-			pages[back].count = 0;
-		} else
+		if (!native)
 #endif
 			GUI_Screen_Copy(g_curWidgetXBase, g_curWidgetYBase, g_curWidgetXBase, g_curWidgetYBase, g_curWidgetWidth, g_curWidgetHeight, spriteScreenID, backScreenID);
 
 		/* draw all strings on back buffer and scroll them 1 pixel up */
 		for (i = 0; i < stringCount; i++) {
+#ifdef TOS
+			if (native && !strings[i].staged && strings[i].y <= height) {
+				const Font *font = strings[i].charHeight == g_fontNew8p->height ? g_fontNew8p : g_fontNew6p;
+				GameCredits_StagePlanarLine(&pane, font, strings[i].text, strings[i].x, strings[i].y);
+				strings[i].staged = true;
+			}
+#endif
 			if ((int16)strings[i].y < g_curWidgetHeight) {
 				Font_Select(g_fontNew8p);
 				if (strings[i].charHeight != g_fontCurrent->height) Font_Select(g_fontNew6p);
 
 #ifdef TOS
-				if (native) {
-					if (GameCredits_DrawPlanarLine(strings[i].text, strings[i].x, strings[i].y + top,
-					        &pages[back].text[pages[back].count]))
-						pages[back].count++;
-				} else
+				if (!native)
 #endif
 				{
 					GFX_Screen_SetActive(backScreenID);
@@ -1059,10 +1169,12 @@ static bool GameCredits_Play(char *data, uint16 *previous, uint16 windowID, Scre
 
 		/* display what we just draw on back buffer */
 #ifdef TOS
-		if (flipping) {
-			Video_Atari_FlipPage();
-			back ^= 1;
-		} else if (!native)
+		if (native) {
+			Video_Atari_PresentRestore(0, top, SCREEN_WIDTH, height, (const uint8 *)previous);
+			GameCredits_PresentTextPane(&pane, top, height);
+			if (flipping) Video_Atari_FlipPage();
+			GameCredits_ScrollTextPane(&pane);
+		} else
 #endif
 			GameCredits_SwapScreen(g_curWidgetYBase, g_curWidgetHeight, backScreenID, previous);
 
@@ -1085,6 +1197,7 @@ static bool GameCredits_Play(char *data, uint16 *previous, uint16 windowID, Scre
 	GUI_SetPaletteAnimated(g_palette2, 120);
 
 #ifdef TOS
+	free(pane.pixels);
 	if (flipping) Video_Atari_EndModalPage();
 #endif
 	GUI_ClearScreen(SCREEN_0);
@@ -1096,7 +1209,7 @@ static bool GameCredits_Play(char *data, uint16 *previous, uint16 windowID, Scre
 		GUI_ClearScreen(backScreenID);
 		memset(previous, 0, (uint32)g_curWidgetHeight * SCREEN_WIDTH);
 	}
-	return completed;
+	return true;
 }
 
 static void GameCredits_LoadPalette(void)
@@ -1146,8 +1259,9 @@ static void GameLoop_GameCredits(void)
 	uint16 i;
 	uint8 remap[256];
 	uint16 *previous;
+	bool native = false;
 #ifdef TOS
-	bool native = Video_Atari_PresentEnter();
+	native = Video_Atari_PresentEnter();
 #endif
 
 	GUI_Mouse_Hide_Safe();
@@ -1217,12 +1331,15 @@ static void GameLoop_GameCredits(void)
 
 	previous = calloc(g_curWidgetHeight,
 #ifdef TOS
-	    native ? g_curWidgetWidth * 4 :
+	    native ? SCREEN_WIDTH / 2 :
 #endif
 	    SCREEN_WIDTH);
 	if (previous == NULL) {
 		Warning("Credits: cannot allocate image scratch\n");
 	} else {
+		CreditsPicture pictures[CREDITS_PICTURE_COUNT] = {0};
+
+		GameCredits_LoadPictures(pictures, 20, native);
 		for (;; sleepIdle()) {
 			const char *filename = String_GenerateFilename("CREDITS");
 			char *text = File_ReadWholeFile(filename);
@@ -1237,16 +1354,17 @@ static void GameLoop_GameCredits(void)
 #ifdef TOS
 			if (native) {
 				Video_Atari_SetPaletteBrightness(8, false);
-				completed = GameCredits_Play(text, previous, 20, SCREEN_1, SCREEN_ACTIVE, 6);
+				completed = GameCredits_Play(text, previous, 20, SCREEN_1, SCREEN_ACTIVE, 6, pictures);
 			} else
 #endif
-				completed = GameCredits_Play(text, previous, 20, SCREEN_1, SCREEN_2, 6);
+				completed = GameCredits_Play(text, previous, 20, SCREEN_1, SCREEN_2, 6, pictures);
 			free(text);
 
 			if (!completed || Input_Keyboard_NextKey() != 0) break;
 
 			Music_Play(33);
 		}
+		GameCredits_FreePictures(pictures);
 		free(previous);
 	}
 

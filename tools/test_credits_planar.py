@@ -15,6 +15,78 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class CreditsPlanarTest(unittest.TestCase):
+    def test_slide_grid_alignment_preserves_pane_bounds(self):
+        source = (ROOT / "src/cutscene.c").read_text()
+        production = function(source, "GameCredits_AlignPicture")
+        run_harness(r"""
+#include <assert.h>
+#include "types.h"
+#define min(a, b) ((a) < (b) ? (a) : (b))
+#define max(a, b) ((a) > (b) ? (a) : (b))
+/* PRODUCTION */
+int main(void)
+{
+    assert(GameCredits_AlignPicture(16, 204, 204) == 192);
+    assert(GameCredits_AlignPicture(24, 24, 60) == 32);
+    assert(GameCredits_AlignPicture(24, 43, 62) == 48);
+    assert(GameCredits_AlignPicture(24, 27, 30) == 27);
+    return 0;
+}
+""".replace("/* PRODUCTION */", production))
+
+    def test_load_single_shp_from_old_and_new_file_layouts(self):
+        source = (ROOT / "src/sprites.c").read_text()
+        production = function(source, "Sprite_LoadSingle")
+        run_harness(r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdlib.h>
+#include <string.h>
+#include "types.h"
+#include "../src/os/endian.h"
+enum { FILE_MODE_READ = 1, SPRITE_DECODE_BUFFER_SIZE = 20000 };
+static uint8 file[22];
+static unsigned length, opened, closed;
+static bool File_Exists(const char *name) { return strcmp(name, "missing") != 0; }
+static uint8 File_Open(const char *name, uint8 mode)
+{
+    assert(File_Exists(name) && mode == FILE_MODE_READ);
+    opened++;
+    return 0;
+}
+static uint32 File_GetSize(uint8 id) { assert(id == 0); return length; }
+static uint32 File_Read(uint8 id, void *dst, uint32 size)
+{
+    assert(id == 0 && size == length);
+    memcpy(dst, file, size);
+    return size;
+}
+static void File_Close(uint8 id) { assert(id == 0); closed++; }
+/* PRODUCTION */
+int main(void)
+{
+    /* One compressed sprite record, preserving the original payload. */
+    const uint8 sprite[] = {0, 0, 2, 4, 0, 2, 11, 0, 8, 0, 0x80};
+    uint8 *loaded;
+
+    assert(Sprite_LoadSingle("missing") == NULL && opened == 0);
+    for (unsigned offset = 4; offset <= 10; offset += 6) {
+        memset(file, 0, sizeof(file));
+        file[0] = 1;
+        file[2] = offset == 10 ? 8 : 4;
+        memcpy(file + offset, sprite, sizeof(sprite));
+        length = offset + sizeof(sprite);
+        loaded = Sprite_LoadSingle("CREDIT1.SHP");
+        assert(loaded && memcmp(loaded, sprite, sizeof(sprite)) == 0);
+        free(loaded);
+        length--;
+        assert(Sprite_LoadSingle("CREDIT1.SHP") == NULL);
+    }
+    assert(opened == 4 && closed == opened);
+    return 0;
+}
+""".replace("/* PRODUCTION */", production))
+
     def test_end_credits_reuses_alternate_page_and_flips_before_retargeting(self):
         source = (ROOT / "src/video/video_atari.c").read_text()
         production = "\n".join(function(source, name) for name in (
@@ -133,75 +205,79 @@ int main(void)
 }
 """.replace("/* PRODUCTION */", production))
 
-    def test_end_credits_clip_and_restore(self):
+    def test_credits_text_ring_wrap_staging_and_shared_groups(self):
         source = (ROOT / "src/cutscene.c").read_text()
-        start = source.index("typedef struct CreditsTextRect")
+        start = source.index("enum { CREDITS_TEXT_GROUPS")
         production = source[start:source.index("\n#endif", start)]
         run_harness(r"""
 #include <assert.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
+#include <stdlib.h>
 #include <string.h>
 #include "types.h"
 #define min(a,b) ((a) < (b) ? (a) : (b))
 #define max(a,b) ((a) > (b) ? (a) : (b))
-enum { GLYPH_MAX_GROUPS = 20, GLYPH_LINE_UNSUPPORTED = 65535 };
+enum { SCREEN_WIDTH = 320, GLYPH_MAX_GROUPS = 20, GLYPH_LINE_UNSUPPORTED = 65535 };
 typedef struct { uint16 height; } Font;
-static const Font font = {8}, *g_fontCurrent = &font;
-static uint16 g_curWidgetXBase = 2, g_curWidgetWidth = 36;
-static uint16 g_curWidgetYBase = 24, g_curWidgetHeight = 152;
-static uint16 image[152 * 72];
-static unsigned draws, restores;
-static bool mono;
-static uint16 Font_GetStringWidth(const char *text) { return strlen(text) * 7 - 1; }
+static const Font font = {2};
+static uint16 expected[4];
+static unsigned builds, presented;
 static uint16 GUI_Glyph_Line(const Font *f, const uint8 *colours, const char *text,
      uint16 phase, uint16 groups, uint16 rows, uint16 *pixels, uint16 stride,
      uint16 *masks, uint16 maskStride)
 {
     assert(f == &font && *text && phase < 16 && colours[1] == 255);
     assert(stride == groups * 4 && maskStride == groups);
+    builds++;
     for (unsigned row = 0; row < rows; row++) {
-        pixels[row * stride] = row + 1;
-        for (unsigned group = 0; group < groups; group++) masks[row * groups + group] = 0xffff;
+        uint16 bit = 0x8000u >> phase;
+        pixels[row * stride] = *text == 'a' ? bit : 0;
+        masks[row * groups] = bit;
     }
-    return groups;
+    return 1;
 }
 static void Video_Atari_PresentPlanarText(const uint16 *pixels, const uint16 *masks,
     uint16 width, uint16 height, uint16 x, uint16 y)
 {
-    if (draws++ == 0) {
-        assert(x == 0 && y == 24 && width == 32 && height == 5);
-        assert(pixels[0] == 4 && masks[0] == 0 && masks[1] == 0xffff);
-    } else {
-        assert(x == 32 && y == 174 && width == 16 && height == 2);
-        assert(pixels[0] == 1 && masks[0] == 0xffff);
+    assert(x == 0 && y == 24 + presented && width == 320);
+    for (unsigned row = 0; row < height; row++, presented++) {
+        assert(presented < 4);
+        assert(masks[row * 20] == expected[presented]);
+        assert(pixels[row * 80] == (expected[presented] & 0x4000));
+        assert(masks[row * 20 + 19] == (expected[presented] ? 0x4000 : 0));
     }
 }
 static uint32 Video_Atari_PlanarOffset(uint16 stride, uint16 x, uint16 y)
 {
-    return y * stride + x / (mono ? 8 : 4);
+    return y * stride + x / 4;
 }
-static void Video_Atari_PresentRestoreStrided(uint16 x, uint16 y, uint16 width,
-    uint16 height, const uint8 *pixels, uint16 stride)
+static void Video_Atari_MergePlanarRows(uint16 *dst, uint16 dstStride, const uint16 *src,
+    uint16 srcStride, const uint16 *masks, uint16 maskStride, uint16 groups, uint16 height)
 {
-    assert(x == 32 && y == 174 && width == 16 && height == 2 && stride == 144);
-    assert(pixels == (const uint8 *)(image + 150 * 72 + (mono ? 2 : 4)));
-    restores++;
+    assert(height == 1 && dstStride == 80 && srcStride == maskStride * 4);
+    for (unsigned g = 0; g < groups; g++)
+        for (unsigned p = 0; p < 4; p++)
+            dst[g * 4 + p] = (dst[g * 4 + p] & ~masks[g]) | (src[g * 4 + p] & masks[g]);
 }
 /* PRODUCTION */
 int main(void)
 {
-    CreditsTextRect rect;
-    assert(!GameCredits_DrawPlanarLine("abc", 9, 15, &rect));
-    assert(!GameCredits_DrawPlanarLine("abc", 9, 176, &rect));
-    assert(GameCredits_DrawPlanarLine("abc", 9, 21, &rect));
-    assert(rect.x == 16 && rect.y == 24 && rect.width == 16 && rect.height == 5);
-    assert(GameCredits_DrawPlanarLine("a", 33, 174, &rect));
-    GameCredits_RestorePlanarText(image, &rect);
-    mono = true;
-    GameCredits_RestorePlanarText(image, &rect);
-    assert(draws == 2 && restores == 2);
+    uint16 pixels[6 * 80] = {0}, masks[6 * 20] = {0};
+    CreditsTextPane pane = {pixels, masks, 1, 6};
+    GameCredits_StagePlanarLine(&pane, &font, "a", 1, 4);
+    GameCredits_StagePlanarLine(&pane, &font, "b", 2, 4);
+    GameCredits_StagePlanarLine(&pane, &font, "a", 305, 4);
+    for (unsigned frame = 0; frame < 8; frame++) {
+        for (unsigned row = 0; row < 4; row++)
+            expected[row] = row + frame >= 4 && row + frame < 6 ? 0x6000 : 0;
+        presented = 0;
+        GameCredits_PresentTextPane(&pane, 24, 4);
+        assert(presented == 4);
+        GameCredits_ScrollTextPane(&pane);
+    }
+    assert(builds == 3);
     return 0;
 }
 """.replace("/* PRODUCTION */", production))

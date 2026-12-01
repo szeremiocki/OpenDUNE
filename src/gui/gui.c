@@ -3021,7 +3021,7 @@ static void GUI_DrawSpriteInternal(Screen screenID, const uint8 *sprite, int16 p
 	int16  distX;
 	const uint8 *palette = NULL;
 	uint16 spriteDecodedLength; /* if encoded with Format80 */
-	uint8 spriteBuffer[20000];	/* for sprites encoded with Format80 : maximum size for credits images is 19841, elsewere it is 3456 */
+	uint8 spriteBuffer[SPRITE_DECODE_BUFFER_SIZE];	/* Format80 scratch; stock credits need up to 19841 bytes. */
 	uint16 rowStride = SCREEN_WIDTH;	/* per-row pointer advance; overridden below when writing into a tightly packed scratch buffer */
 #ifdef TOS
 	/* Private scratch rendering for direct planar UI sprites.

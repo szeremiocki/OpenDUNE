@@ -156,6 +156,41 @@ static void Sprites_Load(const char *filename, const char *altFilename, uint16 e
 	free(buffer);
 }
 
+/* Credits use standalone one-sprite files. Return an owned sprite record
+ * without adding it to the resident sprite table or unpacking it twice. */
+uint8 *Sprite_LoadSingle(const char *filename)
+{
+	uint8 file;
+	uint8 *buffer = NULL;
+	uint32 length, offset;
+	uint16 flags, size;
+
+	if (!File_Exists(filename)) return NULL;
+	file = File_Open(filename, FILE_MODE_READ);
+	length = File_GetSize(file);
+	if (length >= 14) buffer = malloc(length);
+	if (buffer == NULL || File_Read(file, buffer, length) != length) {
+		File_Close(file);
+		free(buffer);
+		return NULL;
+	}
+	File_Close(file);
+
+	if (READ_LE_UINT16(buffer) != 1) goto invalid;
+	offset = READ_LE_UINT32(buffer + 2) == 8 ? 10 : READ_LE_UINT16(buffer + 2);
+	if (offset < 4 || offset > length - 10) goto invalid;
+	flags = READ_LE_UINT16(buffer + offset);
+	size = READ_LE_UINT16(buffer + offset + 6);
+	if (size <= ((flags & 1) ? 26 : 10) || size > length - offset) goto invalid;
+	if (!(flags & 2) && READ_LE_UINT16(buffer + offset + 8) > SPRITE_DECODE_BUFFER_SIZE) goto invalid;
+	memmove(buffer, buffer + offset, size);
+	return buffer;
+
+invalid:
+	free(buffer);
+	return NULL;
+}
+
 /**
  * Gets the width of the given sprite.
  *
@@ -595,17 +630,6 @@ void Sprites_Init(void)
 	Sprites_Load("MENSHPM.SHP", NULL, 15);                    /* 462 - 476 */
 	Sprites_Load("PIECES.SHP", NULL, 28);                     /* 477 - 504 */
 	Sprites_Load("ARROWS.SHP", NULL, 9);                      /* 505 - 513 */
-	Sprites_Load("CREDIT1.SHP", NULL, 1);                     /* 514 */
-	Sprites_Load("CREDIT2.SHP", NULL, 1);                     /* 515 */
-	Sprites_Load("CREDIT3.SHP", NULL, 1);                     /* 516 */
-	Sprites_Load("CREDIT4.SHP", NULL, 1);                     /* 517 */
-	Sprites_Load("CREDIT5.SHP", NULL, 1);                     /* 518 */
-	Sprites_Load("CREDIT6.SHP", NULL, 1);                     /* 519 */
-	Sprites_Load("CREDIT7.SHP", NULL, 1);                     /* 520 */
-	Sprites_Load("CREDIT8.SHP", NULL, 1);                     /* 521 */
-	Sprites_Load("CREDIT9.SHP", NULL, 1);                     /* 522 */
-	Sprites_Load("CREDIT10.SHP", NULL, 1);                    /* 523 */
-	Sprites_Load("CREDIT11.SHP", NULL, 1);                    /* 524 */
 #ifdef TOS
 	GUI_InitViewportSpriteCache();
 #endif

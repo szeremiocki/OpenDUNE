@@ -72,6 +72,8 @@ extern uint16 g_builtSlabTileID;  /*!< built concrete slab. */
 extern uint16 g_wallTileID;       /*!< First wall. */
 
 extern void Sprites_Init(void);
+enum { SPRITE_DECODE_BUFFER_SIZE = 20000 };
+extern uint8 *Sprite_LoadSingle(const char *filename);
 extern void Sprites_Uninit(void);
 extern uint8 Sprite_GetWidth(uint8 *sprite);
 extern uint8 Sprite_GetHeight(uint8 *sprite);
