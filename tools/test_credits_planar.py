@@ -87,6 +87,89 @@ int main(void)
 }
 """.replace("/* PRODUCTION */", production))
 
+    def test_modal_slide_preserves_render_target_and_excludes_scratch(self):
+        source = (ROOT / "src/video/video_atari.c").read_text()
+        production = "\n".join(function(source, name) for name in (
+            "Video_Atari_ForgetModalPage", "Video_Atari_RetainModalPage",
+            "Video_Atari_SlideModalPage", "Video_Atari_BorrowModalScratch",
+            "Video_Atari_ReleaseModalScratch", "Video_Atari_BeginRetainedModalPage",
+            "Video_Atari_BeginModalPage"))
+        run_harness(r"""
+#include <assert.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+typedef uint8_t uint8;
+typedef uint16_t uint16;
+typedef int16_t int16;
+typedef uintptr_t uint32;
+typedef enum { ATARI_MODAL_NONE, ATARI_MODAL_FACTORY, ATARI_MODAL_MENTAT } AtariModalPage;
+enum { SCREEN_HEIGHT = 200, ST_PLANAR_LINE_BYTES = 160, ATARI_PLANAR_PAGE_BYTES = 32000 };
+static uint8 pages[2 * ATARI_PLANAR_PAGE_BYTES], *s_planarBase = pages;
+static uint8 *s_modalGameplayPage, *s_modalPage = pages + ATARI_PLANAR_PAGE_BYTES;
+static uint32 s_stScreenBase;
+static bool s_modalScratch, s_modalShown, s_monoWhiteIsOne, opening;
+static AtariModalPage s_modalRetained;
+static uint16 s_modalRetainedPalette, paletteGeneration;
+static uint16 Video_Atari_GetPaletteGeneration(void) { return paletteGeneration; }
+static unsigned writes, syncs;
+static bool Video_Atari_Mono(void) { return false; }
+static void Video_Tick(void) {}
+static void Video_Atari_SelectModalTarget(uint8 *target) { s_planarBase = target; }
+static void Vsync(void) { syncs++; }
+static void Video_ST_SetBase(void)
+{
+    unsigned row = opening ? 8 * (writes + 1) : 192 - 8 * writes;
+    assert(s_stScreenBase == (uintptr_t)(pages + row * 160));
+    assert((s_stScreenBase - (uintptr_t)pages) % 256 == 0);
+    assert(s_planarBase == s_modalPage && syncs == writes + 1);
+    writes++;
+}
+static void Atari_SupervisorExec(void (*fn)(void)) { fn(); }
+/* PRODUCTION */
+static void release_page(void)
+{
+    s_planarBase = s_modalGameplayPage;
+    s_modalGameplayPage = NULL;
+}
+int main(void)
+{
+    bool reused;
+    assert(Video_Atari_BorrowModalScratch() == s_modalPage);
+    assert(!Video_Atari_BorrowModalScratch() && !Video_Atari_BeginModalPage());
+    Video_Atari_ReleaseModalScratch();
+    memset(pages, 0x5a, sizeof(pages));
+    assert(Video_Atari_BeginModalPage() && !Video_Atari_BorrowModalScratch());
+    assert(!s_modalShown && pages[31999] == 0x5a && pages[32000] == 0);
+    opening = true;
+    Video_Atari_SlideModalPage(true);
+    assert(writes == 25 && syncs == 26 && s_stScreenBase == (uintptr_t)s_modalPage);
+    opening = false;
+    syncs = writes = 0;
+    Video_Atari_SlideModalPage(false);
+    assert(writes == 25 && syncs == 26 && s_stScreenBase == (uintptr_t)pages);
+    s_modalPage[100] = 0xa5;
+    Video_Atari_RetainModalPage(ATARI_MODAL_FACTORY);
+    release_page();
+    assert(Video_Atari_BeginRetainedModalPage(ATARI_MODAL_FACTORY, &reused) && reused);
+    assert(s_modalPage[100] == 0xa5 && pages[31999] == 0x5a);
+    Video_Atari_RetainModalPage(ATARI_MODAL_FACTORY);
+    release_page();
+    assert(Video_Atari_BeginRetainedModalPage(ATARI_MODAL_MENTAT, &reused) && !reused);
+    assert(s_modalPage[100] == 0);
+    Video_Atari_RetainModalPage(ATARI_MODAL_MENTAT);
+    release_page();
+    paletteGeneration++;
+    assert(Video_Atari_BeginRetainedModalPage(ATARI_MODAL_MENTAT, &reused) && !reused);
+    Video_Atari_RetainModalPage(ATARI_MODAL_FACTORY);
+    release_page();
+    assert(Video_Atari_BorrowModalScratch() == s_modalPage);
+    Video_Atari_ReleaseModalScratch();
+    assert(Video_Atari_BeginRetainedModalPage(ATARI_MODAL_FACTORY, &reused) && !reused);
+    return 0;
+}
+""".replace("/* PRODUCTION */", production))
+
     def test_end_credits_reuses_alternate_page_and_flips_before_retargeting(self):
         source = (ROOT / "src/video/video_atari.c").read_text()
         production = "\n".join(function(source, name) for name in (

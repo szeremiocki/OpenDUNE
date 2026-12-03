@@ -27,6 +27,7 @@ class SidebarPlanarTest(unittest.TestCase):
     def check_panels(self, real_resources=False):
         gui = (ROOT / "src/gui/gui.c").read_text()
         widget = (ROOT / "src/gui/widget.c").read_text()
+        click = (ROOT / "src/gui/widget_click.c").read_text()
         font = (ROOT / "src/gui/font.c").read_text()
         video = (ROOT / "src/video/video_atari.c").read_text()
         blitter = (ROOT / "src/video/atari_sidebar.c").read_text()
@@ -222,6 +223,19 @@ static unsigned sidebarChars, sidebarFills, sidebarSprites, sidebarCompositions,
 static unsigned textMeasurements, textLayouts;
 static uint16 display[320 * 200 / 4], reference[320 * 200 / 4];
 static uint8 screens[2][320 * 200], mapping[256], remapping[256];
+static uint16 modalScratch[16000];
+static bool modalBorrowed;
+static unsigned modalBorrows;
+uint8 *Video_Atari_BorrowModalScratch(void) {
+    assert(!modalBorrowed);
+    modalBorrowed = true;
+    modalBorrows++;
+    return (uint8 *)modalScratch;
+}
+void Video_Atari_ReleaseModalScratch(void) {
+    assert(modalBorrowed && g_sidebarChunkyCapture == NULL);
+    modalBorrowed = false;
+}
 static uint8 assetData[355][5 + 32 * 24], *assets[355];
 uint8 **g_sprites = assets;
 uint8 *g_paletteMapping1 = remapping;
@@ -286,8 +300,13 @@ void GFX_Screen_SetDirty_(uint16 l, uint16 t, uint16 r, uint16 b) {
     (void)l; (void)t; (void)r; (void)b;
     assert(!GUI_Sidebar_Active());
 }
+static void put_pen(uint16 *pixels, unsigned x, unsigned y, uint8 pen);
 void GFX_PutPixel(uint16 x, uint16 y, uint8 colour) {
     assert(!GUI_Sidebar_Active());
+    if (direct && g_screenActiveID == SCREEN_0) {
+        put_pen(display,x,y,mapping[colour]);
+        return;
+    }
     screens[g_screenActiveID][y * 320 + x] = colour;
 }
 void Error(const char *format, ...) {
@@ -325,6 +344,7 @@ uint8 GUI_Widget_GetShortcut(uint8 c) { return c; }
 char *String_Get_ByIndex(uint16 id) {
     switch (id) {
         case STR_CANCEL: return "Cancel";
+        case STR_RESUME_GAME2: return "Resume Game";
         case STR_TARGET: return "Target";
         case STR_MOVEMENT: return "Movement";
         case STR_HARVEST: return "Harvest";
@@ -372,6 +392,12 @@ static void put_pen(uint16 *pixels, unsigned x, unsigned y, uint8 pen) {
         *word = (*word & ~bit) | ((pen & (1u << p)) ? bit : 0);
     }
 }
+char g_savegameDesc[5][51];
+Widget g_table_windowWidgets[9];
+char *GUI_String_Get_ByIndex(int16 id) {
+    if(id >= -5 && id < 0) return *g_savegameDesc[-id-1] ? g_savegameDesc[-id-1] : NULL;
+    return String_Get_ByIndex(id);
+}
 static void copy_rect(int xs, int ys, int xd, int yd, unsigned width, unsigned height, Screen src) {
     copies++;
     for (unsigned y = 0; y < height; y++) for (unsigned x = 0; x < width; x++)
@@ -388,6 +414,10 @@ void GFX_Screen_Copy2(int16 xs, int16 ys, int16 xd, int16 yd, int16 w, int16 h,
 }
 void GUI_DrawLine(int16 x1, int16 y1, int16 x2, int16 y2, uint8 colour) {
     assert(x1 == x2 || y1 == y2);
+    if (g_sidebarChunkyCapture != NULL) {
+        GUI_Sidebar_CaptureFill(min(x1,x2),min(y1,y2),max(x1,x2),max(y1,y2)-(y1!=y2),colour);
+        return;
+    }
     if (GUI_Sidebar_Active()) {
         GUI_Sidebar_Fill(min(x1,x2),min(y1,y2),max(x1,x2),max(y1,y2),colour);
         return;
@@ -426,11 +456,22 @@ void GUI_DrawSprite(Screen screen, const uint8 *sprite, uint16 id, uint8 houseID
         if(row+y<200 && col+x<320) dst[(row+y)*320+col+x]=colour;
     }
 }
+static unsigned presentFills;
 bool Video_Atari_PresentFill(int16 x,int16 y,uint16 w,uint16 h,uint8 colour) {
-    (void)x;(void)y;(void)w;(void)h;(void)colour; abort();
+    assert(direct && g_screenActiveID==SCREEN_0);
+    presentFills++;
+    for(unsigned row=0;row<h;row++)
+        for(unsigned col=0;col<w;col++) put_pen(display,x+col,y+row,mapping[colour]);
+    return true;
 }
 bool Video_Atari_PresentChunkyTransparent(const void *src,uint16 stride,int16 x,int16 y,uint16 w,uint16 h) {
-    (void)src;(void)stride;(void)x;(void)y;(void)w;(void)h; abort();
+    const uint8 *pixels=src;
+    assert(direct && g_screenActiveID==SCREEN_0);
+    for(unsigned row=0;row<h;row++) for(unsigned col=0;col<w;col++) {
+        uint8 colour=pixels[row*stride+col];
+        if(colour) put_pen(display,x+col,y+row,mapping[colour]);
+    }
+    return true;
 }
 void Video_Atari_EncodePlanar(const uint8 *src,uint16 *dst,uint16 w,uint16 h) {
     encodes++;
@@ -440,7 +481,7 @@ void Video_Atari_EncodePlanar(const uint8 *src,uint16 *dst,uint16 w,uint16 h) {
             dst[y*(w/4)+(x/16)*4+p]|=0x8000u>>(x&15);
 }
 void Video_Atari_EncodePlanarStrided(const uint8 *src,uint16 stride,uint16 *dst,uint16 w,uint16 h) {
-    assert(stride==320 && g_screenActiveID==SCREEN_1);
+    assert(stride==64 && g_sidebarChunkyCapture == NULL);
     encodes++;
     memset(dst,0,w*h/2);
     for(unsigned y=0;y<h;y++) for(unsigned x=0;x<w;x++)
@@ -472,6 +513,10 @@ static uint8 *GUI_Widget_SpriteRemap(uint16 mode) {
 /* PLANAR */
 /* SIDEBAR */
 #include "gui/widget_draw.c"
+void GUI_Mouse_Hide_Safe(void) {}
+void GUI_Mouse_Show_Safe(void) {}
+void Video_Atari_CursorEraseHidden(void) {}
+/* SCROLL CAPTIONS */
 
 static void setup_widgets(void) {
     static const unsigned positions[9][4] = {
@@ -892,6 +937,7 @@ int main(int argc, char **argv) {
     s_textPlanarAllowed=true;
     GUI_TextState_Get(&textBefore);
     GUI_Sidebar_Preload();
+    assert(!modalBorrowed && modalBorrows == (unsigned)g_videoViewportBlitter);
     GUI_TextState_Get(&textAfter);
     assert(textBefore.font==textAfter.font && textBefore.spacing==textAfter.spacing);
     assert(textBefore.fontFlags==textAfter.fontFlags && textBefore.styleFlags==textAfter.styleFlags);
@@ -924,17 +970,77 @@ int main(int argc, char **argv) {
         memcpy(&caption,g_sidebarCaptions.action[ACTION_MOVE][0].code,sizeof(caption));
         assert(caption.width==64 && caption.height==12 && caption.stride==64 && caption.phase==0 && !caption.masks);
     }
-    /* An unrelated text button retains its legacy pressed colours and bevel. */
+    /* A Hall of Fame-style button draws directly without touching SCREEN_1. */
     Widget outside=widgets[5];
     outside.index=20; outside.offsetX=20; outside.offsetY=30;
-    outside.stringID=STR_MOVE; outside.state.selected=false; outside.state.hover2=true;
+    outside.width=90; outside.height=10;
+    outside.stringID=STR_RESUME_GAME2; outside.state.selected=false; outside.state.hover2=true;
     for(unsigned native=0;native<2;native++) {
         direct=native; g_screenActiveID=SCREEN_0;
         memset(display,0x7b,sizeof(display)); memset(screens,0xa5,sizeof(screens));
+        copy_rect(19,29,19,29,outside.width+2,outside.height+2,SCREEN_1);
+        unsigned beforeCopies=copies;
         GUI_Widget_TextButton2_Draw(&outside);
         if(!native) memcpy(reference,display,sizeof(display));
-        else assert(!memcmp(reference,display,sizeof(display)));
+        else {
+            assert(copies==beforeCopies && g_screenActiveID==SCREEN_0);
+            for(unsigned i=0;i<sizeof(screens[1]);i++) assert(screens[1][i]==0xa5);
+            assert(!memcmp(reference,display,sizeof(display)));
+        }
     }
+    /* Slot hover recolours glyphs without filling the row or disturbing its bevel. */
+    outside.parentID=0; outside.offsetX=32; outside.offsetY=95;
+    outside.width=256; outside.height=15; outside.stringID=STR_MOVE;
+    outside.drawModeNormal=outside.drawModeSelected=outside.drawModeDown=DRAW_MODE_CUSTOM_PROC;
+    outside.drawParameterNormal.proc=outside.drawParameterSelected.proc=
+        outside.drawParameterDown.proc=GUI_Widget_TextButton_Draw;
+    unsigned slotX=(g_widgetProperties[0].xBase<<3)+outside.offsetX;
+    unsigned slotY=g_widgetProperties[0].yBase+outside.offsetY;
+    for(unsigned centered=0;centered<2;centered++) {
+        outside.stringID=centered?STR_CANCEL:STR_MOVE;
+        outside.state.hover2=true;
+        GUI_Widget_TextButton_Draw(&outside);
+        memcpy(reference,display,sizeof(display));
+        outside.state.hover2=false;
+        GUI_Widget_TextButton_Draw(&outside);
+        assert(memcmp(reference,display,sizeof(display)));
+        unsigned fills=presentFills;
+        outside.state.hover2=true;
+        assert(GUI_Widget_TextButton_RepaintHover(&outside,slotX,slotY));
+        assert(presentFills==fills && !memcmp(reference,display,sizeof(display)));
+        outside.state.hover2=false;
+        assert(GUI_Widget_TextButton_RepaintHover(&outside,slotX,slotY));
+        assert(presentFills==fills && memcmp(reference,display,sizeof(display)));
+        memcpy(reference,display,sizeof(display));
+        GUI_Widget_TextButton_Draw(&outside);
+        assert(!memcmp(reference,display,sizeof(display)));
+    }
+    /* A shortened save name leaves no stale glyphs and no changed bevel pixels. */
+    for(unsigned i=0;i<5;i++) {
+        Widget *slot=&g_table_windowWidgets[i];
+        *slot=outside;
+        slot->index=0x1e + i;
+        slot->offsetY=39+17*i;
+        slot->stringID=-(int)i-1;
+        slot->state.selected=i&1;
+        slot->flags.invisible=false;
+        slot->next=i==4?NULL:slot+1;
+        strcpy(g_savegameDesc[i],"Earlier longer save name");
+        GUI_Widget_TextButton_Draw(slot);
+    }
+    uint16 oldWidths[5];
+    assert(GUI_SaveLoad_MeasureCaptions(g_table_windowWidgets,oldWidths));
+    for(unsigned i=0;i<5;i++) strcpy(g_savegameDesc[i],"New");
+    g_savegameDesc[0][0]='\0';
+    assert(GUI_SaveLoad_MeasureCaptions(g_table_windowWidgets,NULL));
+    unsigned stripFills=presentFills;
+    GUI_SaveLoad_RepaintCaptions(oldWidths);
+    assert(presentFills==stripFills+5);
+    memcpy(reference,display,sizeof(display));
+    for(unsigned i=0;i<5;i++) GUI_Widget_TextButton_Draw(&g_table_windowWidgets[i]);
+    assert(!memcmp(reference,display,sizeof(display)));
+    strcpy(g_savegameDesc[0],"Not a\nsingle line");
+    assert(!GUI_SaveLoad_MeasureCaptions(g_table_windowWidgets,oldWidths));
     /* Ready buttons skip layout but preserve both changed and unchanged wrapper state. */
     for(unsigned sameStyle=0;sameStyle<2;sameStyle++) for(unsigned state=0;state<4;state++) {
         direct=false; setup_widgets(); g_screenActiveID=SCREEN_1;
@@ -1212,6 +1318,7 @@ int main(int argc, char **argv) {
     mapping[29]^=1; check_panel();
     g_selectionType=SELECTIONTYPE_UNIT; check_panel();
     /* Returning from a modal redraws the panel without preparing its assets again. */
+    GUI_Sidebar_Preload(); /* Confirm the bank lazily rebuilt after the last resource reset. */
     GUI_Sidebar_Invalidate();
     p=liveEnds;
     unsigned returnEncodes=encodes, returnCompiles=preparedBlits, returnCaptures=sidebarCaptures;
@@ -1221,6 +1328,25 @@ int main(int argc, char **argv) {
     assert(encodes==returnEncodes && preparedBlits==returnCompiles && sidebarCaptures==returnCaptures);
     GUI_Widget_ActionPanel_Draw(true); assert(liveEnds>p);
     assert(GUI_Sidebar_Valid());
+    if(g_videoViewportBlitter) {
+        /* A lazy draw during setup must not leave the battlefield with a black bank. */
+        uint8 backgroundPen=mapping[20];
+        uint16 background[64*82/4];
+        assert(backgroundPen!=0);
+        memcpy(background,s_assetBank,sizeof(background));
+        GUI_Sidebar_Free();
+        mapping[20]=0;
+        generation++;
+        GUI_Widget_ActionPanel_Draw(true);
+        assert(memcmp(background,s_assetBank,sizeof(background))!=0);
+        mapping[20]=backgroundPen;
+        generation++;
+        GUI_Sidebar_Preload();
+        assert(!GUI_Sidebar_Valid());
+        assert(!memcmp(background,s_assetBank,sizeof(background)));
+        GUI_Widget_ActionPanel_Draw(true);
+        assert(GUI_Sidebar_Valid());
+    }
     /* A changed sidebar mapping requires explicit resource invalidation. */
     mapping[29]^=1;
     GUI_Sidebar_Free(); p=liveEnds;
@@ -1397,6 +1523,9 @@ int main(int argc, char **argv) {
         functions = functions.replace(wrap, "\t\tif (x + width > SCREEN_WIDTH) { x += width; s++; continue; }\n")
         harness = harness.replace("/* PRODUCTION */", surface_backend(video) +
                                   function(video, "Video_Atari_DrawPlanarBorder") + functions)
+        harness = harness.replace("/* SCROLL CAPTIONS */", "\n".join(
+            function(click, name) for name in (
+                "GUI_SaveLoad_MeasureCaptions", "GUI_SaveLoad_RepaintCaptions")))
         glyph = "\n".join(line for line in (ROOT / "src/gui/glyph.c").read_text().splitlines()
                           if not line.startswith("#include "))
         harness = harness.replace("/* GLYPH */", glyph_backend(video) + glyph)

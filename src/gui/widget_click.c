@@ -11,6 +11,7 @@
 #include "../os/strings.h"
 
 #include "gui.h"
+#include "font.h"
 #include "widget.h"
 #include "../os/error.h"
 #include "../audio/driver.h"
@@ -466,12 +467,24 @@ static void GUI_Widget_Undraw(Widget *w, uint8 colour)
 static void GUI_Window_Create(WindowDesc *desc)
 {
 	uint8 i;
+	bool planar = false;
+	uint16 inset = 0;
 
 	if (desc == NULL) return;
 
 	g_widgetLinkedListTail = NULL;
 
-	GFX_Screen_SetActive(SCREEN_1);
+#ifdef TOS
+	planar = Video_Atari_CursorDirect();
+	if (planar) {
+		if (desc == &g_optionsWindowDesc || desc == &g_gameControlWindowDesc)
+			inset = 8; /* Keep controls in place when the frame widens by one group. */
+		GUI_Mouse_Hide_Safe();
+		/* Do not route the entire panel through overlay merges for a hidden pointer. */
+		Video_Atari_CursorEraseHidden();
+	}
+#endif
+	GFX_Screen_SetActive(planar ? SCREEN_0 : SCREEN_1);
 
 	Widget_SetCurrentWidget(desc->index);
 
@@ -491,10 +504,12 @@ static void GUI_Window_Create(WindowDesc *desc)
 		if (GUI_String_Get_ByIndex(desc->widgets[i].stringID) == NULL) continue;
 
 		w->next      = NULL;
-		w->offsetX   = desc->widgets[i].offsetX;
+		w->offsetX   = desc->widgets[i].offsetX + inset;
 		w->offsetY   = desc->widgets[i].offsetY;
 		w->width     = desc->widgets[i].width;
 		w->height    = desc->widgets[i].height;
+		if (planar && desc == &g_yesNoWindowDesc && desc->widgets[i].stringID == STR_NO)
+			w->offsetX = g_widgetProperties[desc->index].width * 8 - w->width - 8;
 		w->shortcut  = 0;
 		w->shortcut2 = 0;
 
@@ -523,14 +538,19 @@ static void GUI_Window_Create(WindowDesc *desc)
 
 		g_widgetLinkedListTail = GUI_Widget_Link(g_widgetLinkedListTail, w);
 
-		GUI_Widget_MakeVisible(w);
-		GUI_Widget_MakeNormal(w, false);
+		if (planar) {
+			/* State was already cleared above. Both helpers can paint. */
+			w->flags.invisible = false;
+		} else {
+			GUI_Widget_MakeVisible(w);
+			GUI_Widget_MakeNormal(w, false);
+		}
 		GUI_Widget_Draw(w);
 
 		if (desc->widgets[i].labelStringId == STR_NULL) continue;
 
 		if (g_config.language == LANGUAGE_FRENCH) {
-			GUI_DrawText_Wrapper(GUI_String_Get_ByIndex(desc->widgets[i].labelStringId), (g_widgetProperties[w->parentID].xBase << 3) + 40, w->offsetY + g_widgetProperties[w->parentID].yBase + 3, 232, 0, 0x22);
+			GUI_DrawText_Wrapper(GUI_String_Get_ByIndex(desc->widgets[i].labelStringId), (g_widgetProperties[w->parentID].xBase << 3) + 40 + inset, w->offsetY + g_widgetProperties[w->parentID].yBase + 3, 232, 0, 0x22);
 		} else {
 			GUI_DrawText_Wrapper(GUI_String_Get_ByIndex(desc->widgets[i].labelStringId), w->offsetX + (g_widgetProperties[w->parentID].xBase << 3) - 10, w->offsetY + g_widgetProperties[w->parentID].yBase + 3, 232, 0, 0x222);
 		}
@@ -566,32 +586,100 @@ static void GUI_Window_Create(WindowDesc *desc)
 		g_widgetLinkedListTail = GUI_Widget_Link(g_widgetLinkedListTail, w);
 	}
 
-	GUI_Mouse_Hide_Safe();
-
+	if (!planar) GUI_Mouse_Hide_Safe();
 	Widget_SetCurrentWidget(desc->index);
-
-	GUI_Screen_Copy(g_curWidgetXBase, g_curWidgetYBase, g_curWidgetXBase, g_curWidgetYBase, g_curWidgetWidth, g_curWidgetHeight, SCREEN_1, SCREEN_0);
+	if (!planar)
+		GUI_Screen_Copy(g_curWidgetXBase, g_curWidgetYBase, g_curWidgetXBase, g_curWidgetYBase, g_curWidgetWidth, g_curWidgetHeight, SCREEN_1, SCREEN_0);
 
 	GUI_Mouse_Show_Safe();
 
 	GFX_Screen_SetActive(SCREEN_0);
+#ifdef TOS
+	if (planar) GUI_Widget_MarkWindowPainted(g_widgetLinkedListTail);
+#endif
 }
 
-static void GUI_Window_BackupScreen(WindowDesc *desc)
-{
-	Widget_SetCurrentWidget(desc->index);
+#ifdef TOS
+static uint8 *s_dialogBackup;
 
+static void GUI_Window_AlignPlanar(const WindowDesc *desc)
+{
+	WidgetProperties *props = &g_widgetProperties[desc->index];
+	if (desc == &g_optionsWindowDesc || desc == &g_gameControlWindowDesc) {
+		props->xBase = 4;
+		props->width = 32;
+	} else if (desc == &g_saveLoadWindowDesc) {
+		props->xBase = 2;
+		props->width = 36;
+	} else if (desc == &g_yesNoWindowDesc) {
+		GUITextState text;
+		uint16 width;
+
+		GUI_TextState_Get(&text);
+		GUI_DrawText_Wrapper(NULL, 0, 0, 0, 0, 0x22);
+		width = Font_GetStringWidth(GUI_String_Get_ByIndex(desc->stringID));
+		GUI_TextState_Set(&text);
+
+		/* Center the prompt with at least 8 pixels of padding, if it fits. */
+		props->width = width <= 240 ? 32 : width <= 272 ? 36 : 40;
+		props->xBase = (40 - props->width) / 2;
+	}
+}
+#endif
+
+static bool GUI_Window_BackupScreen(WindowDesc *desc)
+{
+	uint8 *buffer;
+
+#ifdef TOS
+	if (Video_Atari_CursorDirect()) {
+		buffer = Video_Atari_BorrowModalScratch();
+		if (buffer == NULL) {
+			Warning("Dialog: alternate planar page is busy\n");
+			return false;
+		}
+		s_dialogBackup = buffer;
+		GUI_Window_AlignPlanar(desc);
+	}
+#ifndef ATARI_ST_ONLY
+	else
+#endif
+#endif
+#ifndef ATARI_ST_ONLY
+		buffer = GFX_Screen_Get_ByIndex(SCREEN_2);
+#endif
+
+	Widget_SetCurrentWidget(desc->index);
 	GUI_Mouse_Hide_Safe();
-	GFX_CopyToBuffer(g_curWidgetXBase * 8, g_curWidgetYBase, g_curWidgetWidth * 8, g_curWidgetHeight, GFX_Screen_Get_ByIndex(SCREEN_2));
+	GFX_CopyToBuffer(g_curWidgetXBase * 8, g_curWidgetYBase, g_curWidgetWidth * 8, g_curWidgetHeight, buffer);
 	GUI_Mouse_Show_Safe();
+	return true;
 }
 
 static void GUI_Window_RestoreScreen(WindowDesc *desc)
 {
+	uint8 *buffer;
+
 	Widget_SetCurrentWidget(desc->index);
 
+#ifdef TOS
+	if (Video_Atari_CursorDirect()) buffer = s_dialogBackup;
+#ifndef ATARI_ST_ONLY
+	else
+#endif
+#endif
+#ifndef ATARI_ST_ONLY
+		buffer = GFX_Screen_Get_ByIndex(SCREEN_2);
+#endif
+
 	GUI_Mouse_Hide_Safe();
-	GFX_CopyFromBuffer(g_curWidgetXBase * 8, g_curWidgetYBase, g_curWidgetWidth * 8, g_curWidgetHeight, GFX_Screen_Get_ByIndex(SCREEN_2));
+	GFX_CopyFromBuffer(g_curWidgetXBase * 8, g_curWidgetYBase, g_curWidgetWidth * 8, g_curWidgetHeight, buffer);
+#ifdef TOS
+	if (s_dialogBackup != NULL) {
+		Video_Atari_ReleaseModalScratch();
+		s_dialogBackup = NULL;
+	}
+#endif
 	GUI_Mouse_Show_Safe();
 }
 
@@ -605,7 +693,7 @@ static void GUI_Widget_GameControls_Click(Widget *w)
 	WindowDesc *desc = &g_gameControlWindowDesc;
 	bool loop;
 
-	GUI_Window_BackupScreen(desc);
+	if (!GUI_Window_BackupScreen(desc)) return;
 
 	GUI_Window_Create(desc);
 
@@ -698,7 +786,7 @@ static bool GUI_YesNo(uint16 stringID)
 
 	desc->stringID = stringID;
 
-	GUI_Window_BackupScreen(desc);
+	if (!GUI_Window_BackupScreen(desc)) return false;
 
 	GUI_Window_Create(desc);
 
@@ -721,6 +809,8 @@ static bool GUI_YesNo(uint16 stringID)
 
 	return ret;
 }
+static bool GUI_Widget_SaveLoad(bool save, bool *loadAttempted);
+
 /**
  * Handles Click event for "Options" button.
  *
@@ -761,11 +851,11 @@ bool GUI_Widget_Options_Click(Widget *w)
 
 	ShadeScreen();
 
-	GUI_Window_BackupScreen(desc);
+	loop = GUI_Window_BackupScreen(desc);
+	if (loop) GUI_Window_Create(desc);
+	else resumePreserved = canPreserveBattlefield;
 
-	GUI_Window_Create(desc);
-
-	for (loop = true; loop; sleepIdle()) {
+	for (; loop; sleepIdle()) {
 		Widget *w2 = g_widgetLinkedListTail;
 		uint16 key = GUI_Widget_HandleEvents(w2);
 
@@ -775,11 +865,14 @@ bool GUI_Widget_Options_Click(Widget *w)
 			GUI_Window_RestoreScreen(desc);
 
 			switch ((key & 0x7FFF) - 0x1E) {
-				case 0:
+				case 0: {
+					bool loadAttempted;
+
+					if (GUI_Widget_SaveLoad(false, &loadAttempted)) loop = false;
 					/* A failed load can also reset the live game state. */
-					canPreserveBattlefield = false;
-					if (GUI_Widget_SaveLoad_Click(false)) loop = false;
+					if (loadAttempted) canPreserveBattlefield = false;
 					break;
+				}
 
 				case 1:
 					if (GUI_Widget_SaveLoad_Click(true)) loop = false;
@@ -825,9 +918,9 @@ bool GUI_Widget_Options_Click(Widget *w)
 			}
 
 			if (g_running && loop) {
-				GUI_Window_BackupScreen(desc);
-
-				GUI_Window_Create(desc);
+				loop = GUI_Window_BackupScreen(desc);
+				if (loop) GUI_Window_Create(desc);
+				else resumePreserved = canPreserveBattlefield;
 			}
 		}
 
@@ -915,10 +1008,16 @@ static bool GUI_Widget_Savegame_Click(uint16 index)
 	char *saveDesc = g_savegameDesc[index];
 	bool widgetPaint;
 	bool ret;
+	bool redrawField = false;
+
+#ifdef TOS
+	/* Repaint the field separately so its text can use transparent planar glyphs. */
+	redrawField = Video_Atari_CursorDirect();
+#endif
 
 	if (*saveDesc == '[') *saveDesc = 0;
 
-	GUI_Window_BackupScreen(desc);
+	if (!GUI_Window_BackupScreen(desc)) return false;
 
 	GUI_Window_Create(desc);
 
@@ -941,7 +1040,7 @@ static bool GUI_Widget_Savegame_Click(uint16 index)
 
 		GUI_DrawText_Wrapper(NULL, 0, 0, 232, 235, 0x22);
 
-		eventKey = GUI_EditBox(saveDesc, 50, 15, g_widgetLinkedListTail, NULL, widgetPaint, SCREEN_0);
+		eventKey = GUI_EditBox(saveDesc, 50, 15, g_widgetLinkedListTail, NULL, widgetPaint, redrawField);
 		widgetPaint = false;
 
 		if ((eventKey & 0x8000) == 0) continue;
@@ -998,16 +1097,83 @@ static void UpdateArrows(bool save, bool force)
 	}
 }
 
-/**
- * Handles Click event for "Save Game" or "Load Game" button.
- *
- * @param save Wether to save or load.
- * @return True if a game has been saved or loaded, False otherwise.
- */
-bool GUI_Widget_SaveLoad_Click(bool save)
+#ifdef TOS
+static bool GUI_SaveLoad_MeasureCaptions(Widget *list, uint16 widths[5])
+{
+	for (uint16 i = 0; i < 5; i++) {
+		const Widget *slot = &g_table_windowWidgets[i];
+		const char *text = g_savegameDesc[i];
+		uint16 width = 0;
+
+		/* Empty rows at window creation have no button in the list. */
+		if (GUI_Widget_Get_ByIndex(list, 0x1e + i) != slot || slot->flags.invisible ||
+		    g_fontCurrent == NULL || g_fontCurrent->height > slot->height - 4 ||
+		    strpbrk(text, "\r\n%") != NULL) return false;
+
+		/* The 8p dialog style advances one pixel less than the glyph width. */
+		if (*text != '\0') {
+			width = 1;
+			for (; *text != '\0'; text++) {
+				uint16 advance = Font_GetCharWidth(*text);
+				if (advance > slot->width - 5 - width) return false;
+				width += advance;
+			}
+		}
+		if (widths != NULL) widths[i] = width;
+	}
+	return true;
+}
+
+static void GUI_SaveLoad_RepaintCaptions(const uint16 widths[5])
+{
+	GUI_Mouse_Hide_Safe();
+	Video_Atari_CursorEraseHidden();
+	for (uint16 i = 0; i < 5; i++) {
+		const Widget *slot = &g_table_windowWidgets[i];
+		const WidgetProperties *parent = &g_widgetProperties[slot->parentID];
+		uint16 x = parent->xBase * 8 + slot->offsetX;
+		uint16 y = parent->yBase + slot->offsetY;
+
+		/* Both bevel states have an ink-233 face. Use an even offset for ST-High dither. */
+		if (widths[i] != 0)
+			GUI_DrawFilledRectangle(x + 2, y + 2, x + 2 + widths[i], y + 1 + g_fontCurrent->height, 233);
+		GUI_Widget_TextButton_DrawCaption(slot, x, y);
+	}
+	GUI_Mouse_Show_Safe();
+}
+#endif
+
+static void GUI_SaveLoad_Scroll(Widget *list, uint16 base, bool save)
+{
+#ifdef TOS
+	if (Video_Atari_CursorDirect() && GFX_Screen_IsActive(SCREEN_0)) {
+		uint16 oldWidths[5];
+		bool captionsFit;
+
+		if (base == s_savegameIndexBase) return;
+		GUI_DrawText_Wrapper(NULL, 0, 0, 0, 0, 0x22);
+		captionsFit = GUI_SaveLoad_MeasureCaptions(list, oldWidths);
+		s_savegameIndexBase = base;
+		FillSavegameDesc(save);
+		if (captionsFit && GUI_SaveLoad_MeasureCaptions(list, NULL)) {
+			GUI_SaveLoad_RepaintCaptions(oldWidths);
+		} else {
+			GUI_Widget_DrawAll(list);
+		}
+		return;
+	}
+#endif
+	s_savegameIndexBase = base;
+	FillSavegameDesc(save);
+	GUI_Widget_DrawAll(list);
+}
+
+static bool GUI_Widget_SaveLoad(bool save, bool *loadAttempted)
 {
 	WindowDesc *desc = &g_saveLoadWindowDesc;
 	bool loop;
+
+	if (loadAttempted != NULL) *loadAttempted = false;
 
 	s_savegameCountOnDisk = GetSavegameCount();
 
@@ -1017,7 +1183,7 @@ bool GUI_Widget_SaveLoad_Click(bool save)
 
 	desc->stringID = save ? STR_SELECT_A_POSITION_TO_SAVE_TO : STR_SELECT_A_SAVED_GAME_TO_LOAD;
 
-	GUI_Window_BackupScreen(desc);
+	if (!GUI_Window_BackupScreen(desc)) return false;
 
 	GUI_Window_Create(desc);
 
@@ -1037,19 +1203,11 @@ bool GUI_Widget_SaveLoad_Click(bool save)
 
 			switch (key) {
 				case 0x25:
-					s_savegameIndexBase = min(s_savegameCountOnDisk - (save ? 0 : 1), s_savegameIndexBase + 1);
-
-					FillSavegameDesc(save);
-
-					GUI_Widget_DrawAll(w);
+					GUI_SaveLoad_Scroll(w, min(s_savegameCountOnDisk - (save ? 0 : 1), s_savegameIndexBase + 1), save);
 					break;
 
 				case 0x26:
-					s_savegameIndexBase = max(0, s_savegameIndexBase - 1);
-
-					FillSavegameDesc(save);
-
-					GUI_Widget_DrawAll(w);
+					GUI_SaveLoad_Scroll(w, max(0, s_savegameIndexBase - 1), save);
 					break;
 
 				case 0x23:
@@ -1062,12 +1220,13 @@ bool GUI_Widget_SaveLoad_Click(bool save)
 					key -= 0x1E;
 
 					if (!save) {
+						if (loadAttempted != NULL) *loadAttempted = true;
 						return SaveGame_LoadFile(GenerateSavegameFilename(s_savegameIndexBase - key));
 					}
 
 					if (GUI_Widget_Savegame_Click(key)) return true;
 
-					GUI_Window_BackupScreen(desc);
+					if (!GUI_Window_BackupScreen(desc)) return false;
 
 					UpdateArrows(save, true);
 
@@ -1086,6 +1245,17 @@ bool GUI_Widget_SaveLoad_Click(bool save)
 	GUI_Window_RestoreScreen(desc);
 
 	return false;
+}
+
+/**
+ * Handles Click event for "Save Game" or "Load Game" button.
+ *
+ * @param save Whether to save or load.
+ * @return True if a game has been saved or loaded, false otherwise.
+ */
+bool GUI_Widget_SaveLoad_Click(bool save)
+{
+	return GUI_Widget_SaveLoad(save, NULL);
 }
 
 /**
@@ -1237,12 +1407,12 @@ static void GUI_FactoryWindow_FailScrollList(int16 step)
 
 	for (i = 0; i < 6; i++) {
 		y += step;
-		GFX_Screen_Copy2(72, y, 72, 16, 32, 136, SCREEN_1, SCREEN_0, false);
+		GUI_FactoryWindow_PresentScrollFrame(y);
 	}
 
 	for (i = 0; i < 6; i++) {
 		y -= step;
-		GFX_Screen_Copy2(72, y, 72, 16, 32, 136, SCREEN_1, SCREEN_0, false);
+		GUI_FactoryWindow_PresentScrollFrame(y);
 	}
 
 	GUI_Mouse_Show_Safe();
@@ -1350,12 +1520,17 @@ static void GUI_Purchase_ShowInvoice(void)
 {
 	Widget *w = g_widgetInvoiceTail;
 	Screen oldScreenID;
+	bool planar = false;
 	uint16 y = 48;
 	uint16 total = 0;
 	uint16 x;
 	char textBuffer[12];
 
-	oldScreenID = GFX_Screen_SetActive(SCREEN_1);
+#ifdef TOS
+	planar = Video_Atari_CursorDirect();
+#endif
+	oldScreenID = GFX_Screen_SetActive(planar ? SCREEN_0 : SCREEN_1);
+	if (planar) GUI_Mouse_Hide_Safe();
 
 	GUI_DrawFilledRectangle(128, 48, 311, 159, 20);
 
@@ -1403,8 +1578,10 @@ static void GUI_Purchase_ShowInvoice(void)
 	GUI_DrawText_Wrapper(GUI_String_Get_ByIndex(STR_TOTAL_COST_), x - 3, 152, 11, 0, 0x211);
 	GUI_DrawText_Monospace(textBuffer, x, 152, 11, 0, 6);
 
-	GUI_Mouse_Hide_Safe();
-	GUI_Screen_Copy(16, 48, 16, 48, 23, 112, SCREEN_1, SCREEN_0);
+	if (!planar) {
+		GUI_Mouse_Hide_Safe();
+		GUI_Screen_Copy(16, 48, 16, 48, 23, 112, SCREEN_1, SCREEN_0);
+	}
 	GUI_Mouse_Show_Safe();
 
 	GFX_Screen_SetActive(SCREEN_0);

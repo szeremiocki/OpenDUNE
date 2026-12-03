@@ -94,7 +94,8 @@ static bool s_minimapUpdateStarted;
 static uint16 s_minimapPlanar[MINIMAP_SIZE][MINIMAP_WORDS];
 static uint8 s_minimapDirty[MINIMAP_SIZE];
 static uint8 s_minimapPens[256], s_minimapColours[32];
-static uint8 s_minimapRim[MINIMAP_SIZE * 4];
+static uint16 s_minimapRim[MINIMAP_SIZE][MINIMAP_WORDS];
+static bool s_minimapRimReady;
 static uint16 s_minimapPalette, s_minimapOutline = 0xffff;
 static VideoAtariRadarMask s_minimapOutlineMasks[2];
 static uint16 s_minimapMaskLeft = 0xffff, s_minimapMaskScale, s_minimapMaskPalette;
@@ -2422,18 +2423,29 @@ bool GUI_Widget_Viewport_DrawTileForce(uint16 packed)
 }
 
 #ifdef TOS
-static void Minimap_Rim(bool capture)
+void GUI_Widget_Viewport_CaptureMinimapRim(const uint16 *chrome)
+{
+	Video_Atari_CopyPlanar(s_minimapRim[0], MINIMAP_WORDS, 0, 0,
+	    chrome, SCREEN_WIDTH / 4, MINIMAP_X, MINIMAP_Y, MINIMAP_SIZE, MINIMAP_SIZE);
+	s_minimapRimReady = true;
+}
+
+static void Minimap_Rim(void)
 {
 	const MapInfo *map = &g_mapInfos[g_scenario.mapScale];
-	const uint8 *chrome = GFX_Screen_Get_ByIndex(SCREEN_1);
 	uint16 width = map->sizeX * (g_scenario.mapScale + 1);
 	uint16 height = map->sizeY * (g_scenario.mapScale + 1);
-	uint16 x, y, i = 0;
-	for (y = 0; y < MINIMAP_SIZE; y++) {
-		for (x = y < height ? width : 0; x < MINIMAP_SIZE; x++, i++) {
-			if (capture) s_minimapRim[i] = chrome[(uint32)(MINIMAP_Y + y) * SCREEN_WIDTH + MINIMAP_X + x];
-			Minimap_Put(x, y, s_minimapRim[i]);
-		}
+	if (!s_minimapRimReady) return;
+	if (width < MINIMAP_SIZE) {
+		uint16 masks[MINIMAP_SIZE / 16] = {0};
+		for (uint16 x = width; x < MINIMAP_SIZE; x++)
+			masks[x >> 4] |= 0x8000u >> (x & 15);
+		Video_Atari_MergePlanarRows(s_minimapPlanar[0], MINIMAP_WORDS,
+		    s_minimapRim[0], MINIMAP_WORDS, masks, 0, MINIMAP_SIZE / 16, height);
+	}
+	if (height < MINIMAP_SIZE) {
+		memcpy(s_minimapPlanar[height], s_minimapRim[height],
+		    (MINIMAP_SIZE - height) * sizeof(s_minimapRim[0]));
 	}
 }
 
@@ -2449,7 +2461,7 @@ static void Minimap_Rebuild(void)
 	for (y = 0; y < MINIMAP_SIZE; y++)
 		for (g = 0; g < 4; g++) Minimap_Merge(s_minimapPlanar[y], g, 0xffff, pen, y);
 	for (i = 0; i < 4096; i++) GUI_Widget_Viewport_DrawTileForce(i);
-	Minimap_Rim(false);
+	Minimap_Rim();
 	s_minimapReady = true;
 }
 
@@ -2499,7 +2511,7 @@ void GUI_Widget_Viewport_ShowMinimap(void)
 {
 	if (!s_minimapReady) Minimap_Rebuild();
 	Minimap_UpdatePalette();
-	Minimap_Rim(true);
+	Minimap_Rim();
 	s_minimapOutline = g_minimapPosition;
 	GUI_Widget_Viewport_RepublishMinimap();
 }

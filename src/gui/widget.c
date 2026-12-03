@@ -70,7 +70,13 @@ uint8  g_curWidgetFGColourNormal; /*!< Normal colour of the currently selected w
 static bool s_widgetReset; /*!< If true, the widgets will be redrawn. */
 
 #ifdef TOS
+static const Widget *s_prepaintedWindow;
 static bool s_idleBattleWidgets;
+
+void GUI_Widget_MarkWindowPainted(const Widget *w)
+{
+	s_prepaintedWindow = w;
+}
 
 void GUI_Widget_InvalidateIdleBattle(void)
 {
@@ -372,6 +378,8 @@ uint16 GUI_Widget_HandleEvents(Widget *w)
 	static uint16 l_idleX, l_idleY, l_idleSelection;
 	static bool l_idleBackground;
 	bool idleBattle = false;
+	bool prepainted = w != NULL && w == s_prepaintedWindow;
+	if (w != NULL) s_prepaintedWindow = NULL;
 #endif
 
 	/* Get the key from the buffer, if there was any key pressed */
@@ -407,10 +415,11 @@ uint16 GUI_Widget_HandleEvents(Widget *w)
 		/* Check for right click */
 		if (Input_Test(0x42) != 0) l_widget_button_state |= 0x2000;
 
-		/* Draw all the widgets */
-		for (; w != NULL; w = GUI_Widget_GetNext(w)) {
-			GUI_Widget_Draw(w);
-		}
+		/* The first pass resets input; a freshly painted dialog needs no redraw. */
+#ifdef TOS
+		if (prepainted) w = NULL;
+#endif
+		for (; w != NULL; w = GUI_Widget_GetNext(w)) GUI_Widget_Draw(w);
 	}
 
 	mouseX = g_mouseX;
@@ -638,7 +647,9 @@ uint16 GUI_Widget_HandleEvents(Widget *w)
 		if (w->state.selected != w->state.selectedLast || w->state.hover1 != w->state.hover1Last) {
 #ifdef TOS
 			/* A key command opens the target panel at once; a cancel must find the old command still selected. Mouse clicks keep their press feedback. */
-			if (!(Video_Atari_CursorDirect() && w->state.keySelected && GUI_Widget_TextButton_OpensTarget(w)))
+			if (!(Video_Atari_CursorDirect() && w->state.keySelected && GUI_Widget_TextButton_OpensTarget(w)) &&
+			    !(buttonState == 0x8800 && !w->state.keySelected && w->state.selected == w->state.selectedLast &&
+			      GUI_Widget_TextButton_RepaintHover(w, positionX, positionY)))
 #endif
 			GUI_Widget_Draw(w);
 		}

@@ -31,7 +31,7 @@ class MinimapAppearanceTest(unittest.TestCase):
         renderer = "#ifdef TOS\n" + renderer.replace("static bool GUI_Widget_Viewport_DrawTileInternal",
             "#endif\nstatic bool GUI_Widget_Viewport_DrawTileInternal", 1)
         renderer += "\n#ifdef TOS\n" + "\n".join(function(source, name) for name in (
-            "Minimap_Rim", "Minimap_Rebuild", "Minimap_UpdatePalette",
+            "GUI_Widget_Viewport_CaptureMinimapRim", "Minimap_Rim", "Minimap_Rebuild", "Minimap_UpdatePalette",
             "GUI_Widget_Viewport_SetMinimapOutline", "GUI_Widget_Viewport_RefreshMinimapPalette",
             "GUI_Widget_Viewport_RepublishMinimap",
             "GUI_Widget_Viewport_ShowMinimap")) + "\n#endif\n"
@@ -40,7 +40,8 @@ class MinimapAppearanceTest(unittest.TestCase):
             (ROOT / "src/tools.h").read_text(), re.M))
         video = (ROOT / "src/video/video_atari.c").read_text()
         writer = "\n".join(function(video, name) for name in (
-            "Video_Atari_MonoWhiteIsOne", "Video_Atari_CopyRadarWords", "Video_Atari_PublishRadarRows"))
+            "Video_Atari_MonoWhiteIsOne", "Video_Atari_CopyRadarWords", "Video_Atari_PublishRadarRows",
+            "Video_Atari_MergePlanarRows"))
         harness = r"""
 #include <assert.h>
 #include <stdbool.h>
@@ -116,7 +117,6 @@ static unsigned classifications;
 static bool Video_Atari_Mono(void) { return mono; }
 static uint8 Video_Atari_GetPalettePen(uint8 c) { return c == changedColour ? changedPen : c & 15; }
 static uint16 Video_Atari_GetPaletteGeneration(void) { return generation; }
-static void *GFX_Screen_Get_ByIndex(int screen) { return screens[screen]; }
 static void Video_Atari_MonoMaskWords(uint16 mask, uint16 words[4]) {
     unsigned b;
     words[0] = words[1] = 0;
@@ -132,6 +132,14 @@ static void Video_Atari_MonoColourWords(uint8 pen, uint16 y, uint16 words[4]) {
 }
 static uint16 shown[64][16];
 static uint16 frame[200][80];
+static void Video_Atari_CopyPlanar(uint16 *dst, uint16 ds, uint16 dx, uint16 dy,
+    const uint16 *src, uint16 ss, uint16 x, uint16 y, uint16 w, uint16 h) {
+    assert(!dx && !dy && ds == 16 && ss == 80 && x == 256 && y == 136 && w == 64 && h == 64);
+    for (unsigned r = 0; r < h; r++) {
+        memcpy(dst + r * ds, src + (y + r) * ss + (mono ? 32 : 64), mono ? 16 : 32);
+        if (mono) memcpy(dst + r * ds + 8, src + (y + r) * ss + 72, 16);
+    }
+}
 static unsigned presentations, groups, lastY;
 typedef struct VideoAtariRadarMask { uint16 keep[16], set[16]; } VideoAtariRadarMask;
 #define ST_PLANAR_LINE_BYTES 160
@@ -177,6 +185,33 @@ static uint8 pen_at(const uint16 *row, unsigned x) {
     for (p = 0; p < 4; p++)
         if (row[(x / 16) * 4 + p] & (0x8000u >> (x & 15))) value |= 1u << p;
     return value;
+}
+static void check_rim(void) {
+    for (unsigned mode = 0; mode < 2; mode++) {
+        for (unsigned scale = 0; scale < 3; scale++) {
+            unsigned width = g_mapInfos[scale].sizeX * (scale + 1);
+            mono = mode;
+            g_scenario.mapScale = scale;
+            memset(frame, 0xff, sizeof(frame));
+            GUI_Widget_Viewport_CaptureMinimapRim(frame[0]);
+            memset(frame, 0, sizeof(frame)); /* Borrowed page has been reused. */
+            Minimap_Rebuild();
+            for (unsigned y = 0; y < 64; y++) {
+                for (unsigned x = 0; x < 64; x++) {
+                    if (x < width && y < width) continue;
+                    if (mono) {
+                        unsigned shift = 14 - 2 * (x & 7);
+                        assert(((s_minimapPlanar[y][x / 8] >> shift) & 3) == 3);
+                        assert(((s_minimapPlanar[y][8 + x / 8] >> shift) & 3) == 3);
+                    } else {
+                        assert(pen_at(s_minimapPlanar[y], x) == 15);
+                    }
+                }
+            }
+        }
+    }
+    s_minimapRimReady = false;
+    mono = false;
 }
 static void check_shifted_outline(void) {
     GUI_Widget_Viewport_InvalidateMinimap();
@@ -322,6 +357,7 @@ int main(void) {
     check_paint();
     check_shifted_outline();
     check_solid_mono_outline();
+    check_rim();
 #endif
     for (scale = 0; scale < 3; scale++) {
         reset();

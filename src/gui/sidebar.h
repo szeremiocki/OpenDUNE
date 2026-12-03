@@ -25,6 +25,9 @@ extern struct SidebarCaptions {
 } g_sidebarCaptions;
 
 extern bool GUI_Sidebar_Active(void);
+enum { SIDEBAR_X = 256, SIDEBAR_Y = 42, SIDEBAR_WIDTH = 64, SIDEBAR_HEIGHT = 82 };
+extern uint8 *g_sidebarChunkyCapture;
+extern void GUI_Sidebar_CaptureFill(int16 left, int16 top, int16 right, int16 bottom, uint8 colour);
 extern bool GUI_Sidebar_FlatButtons(const struct Widget *w);
 extern bool GUI_Sidebar_Valid(void);
 extern void GUI_Sidebar_Invalidate(void);

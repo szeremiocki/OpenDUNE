@@ -1586,7 +1586,7 @@ bool Structure_BuildObject(Structure *s, uint16 objectType)
 
 			Timer_SetTimer(TIMER_GAME, false);
 
-			res = GUI_DisplayFactoryWindow(g_factoryWindowConstructionYard, s->o.type == STRUCTURE_STARPORT ? 1 : 0, upgradeCost);
+			res = GUI_DisplayFactoryWindow(s->o.type, upgradeCost);
 
 			Timer_SetTimer(TIMER_GAME, true);
 

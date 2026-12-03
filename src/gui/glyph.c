@@ -74,9 +74,9 @@ bool GUI_Glyph_Usable(const Font *font)
 	return font != NULL && font->planar != NULL;
 }
 
-uint16 GUI_Glyph_Line(const Font *font, const uint8 colours[16], const char *string, uint16 phase,
+uint16 GUI_Glyph_LineAtY(const Font *font, const uint8 colours[16], const char *string, uint16 phase,
                       uint16 maxGroups, uint16 rows, uint16 *planes, uint16 planeStride,
-                      uint16 *masks, uint16 maskStride)
+                      uint16 *masks, uint16 maskStride, uint16 originY)
 {
 	static VideoAtariGlyph s_glyphs[GLYPH_MAX_CHARS];
 	const GlyphFont *gf = font->planar;
@@ -115,8 +115,16 @@ uint16 GUI_Glyph_Line(const Font *font, const uint8 colours[16], const char *str
 	if (listed == 0 || rowStart >= rowEnd) return groups;
 
 	{
-		const VideoAtariGlyphRun run = {s_glyphs, paint, count, listed, rowStart, rowEnd - rowStart};
+		const VideoAtariGlyphRun run = {s_glyphs, paint, count, listed, rowStart, rowEnd - rowStart, originY};
 		Video_Atari_DrawPlanarGlyphs(&run, planes, planeStride, masks, maskStride);
 	}
 	return groups;
+}
+
+uint16 GUI_Glyph_Line(const Font *font, const uint8 colours[16], const char *string, uint16 phase,
+                      uint16 maxGroups, uint16 rows, uint16 *planes, uint16 planeStride,
+                      uint16 *masks, uint16 maskStride)
+{
+	return GUI_Glyph_LineAtY(font, colours, string, phase, maxGroups, rows, planes, planeStride,
+	                        masks, maskStride, 0);
 }

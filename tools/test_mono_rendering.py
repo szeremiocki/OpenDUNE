@@ -654,6 +654,12 @@ static void Video_Atari_PresentPlanarText(const uint16 *pixels, const uint16 *ma
         }
 }
 /* TARGET */
+static void GUI_DrawText(const char *text, int16 left, int16 top, uint8 colour, uint8 bg)
+{
+    assert(colour == g_colours[1] && bg == 0);
+    assert(GUI_DrawTextPlanarLive(text, left, top));
+}
+/* MODAL LINES */
 int main(void)
 {
     FontChar chars[128] = {{0}};
@@ -714,6 +720,17 @@ int main(void)
         assert(!GUI_DrawTextPlanarLive("AA", 13, 5));
         g_colours[0] = 0;
         assert(publications == 1);
+
+        char hint[] = "AA\r\nAA\n";
+        for (unsigned i = 0; i < 24 * 80; i++) pixels[i] = live[i] = i * 1973u;
+        GUI_PlanarTarget_Chunky(&chars['A'], 13, 0);
+        GUI_PlanarTarget_Chunky(&chars['A'], 19, 0);
+        GUI_PlanarTarget_Chunky(&chars['A'], 13, 9);
+        GUI_PlanarTarget_Chunky(&chars['A'], 19, 9);
+        publications = 0;
+        GUI_DrawModalTextLines(hint, 13, 0, g_colours[1]);
+        assert(publications == 2 && !memcmp(pixels, live, sizeof(live)));
+        assert(!strcmp(hint, "AA\r\nAA\n"));
     }
     GUI_Glyph_FontFree(&font);
     return 0;
@@ -726,7 +743,8 @@ int main(void)
             "Video_Atari_PlanarMergePlain", "Video_Atari_BlitPlanarSprite", "Video_Atari_BlitChunkyTransparent"))
         run_harness(harness.replace("/* CELL */", function(VIDEO, "Video_Atari_MonoPenWords"))
                     .replace("/* SURFACE */", backend)
-                    .replace("/* GLYPH */", glyph_backend(VIDEO) + glyph).replace("/* TARGET */", target))
+                    .replace("/* GLYPH */", glyph_backend(VIDEO) + glyph).replace("/* TARGET */", target)
+                    .replace("/* MODAL LINES */", function(gui, "GUI_DrawModalTextLines")))
 
     def test_instant_palette_install_outside_animation_enclaves(self):
         production = "\n".join(function(VIDEO, name) for name in (

@@ -215,6 +215,9 @@ extern Widget *GUI_Widget_GetNext(Widget *w);
 extern Widget *GUI_Widget_Get_ByIndex(Widget *w, uint16 index);
 extern uint16  GUI_Widget_HandleEvents(Widget *w);
 #ifdef TOS
+extern void GUI_Widget_MarkWindowPainted(const Widget *w);
+#endif
+#ifdef TOS
 extern void GUI_Widget_InvalidateIdleBattle(void);
 #endif
 #ifdef TOS
@@ -252,6 +255,7 @@ extern void GUI_Widget_Viewport_ReleaseCursor(void);
 extern bool GUI_Widget_Viewport_IsPlanar(void);
 extern void GUI_Widget_Viewport_InvalidateMinimap(void);
 extern void GUI_Widget_Viewport_ShowMinimap(void);
+extern void GUI_Widget_Viewport_CaptureMinimapRim(const uint16 *chrome);
 extern void GUI_Widget_Viewport_SetMinimapOutline(uint16 packed);
 extern void GUI_Widget_Viewport_RefreshMinimapPalette(void);
 extern void GUI_Widget_Viewport_RepublishMinimap(void);
@@ -299,6 +303,10 @@ extern bool GUI_Purchase_Minus_Click(Widget *w);
 
 /* widget_draw.c */
 extern void GUI_Widget_TextButton_Draw(Widget *w);
+extern void GUI_Widget_TextButton_DrawCaption(const Widget *w, uint16 x, uint16 y);
+#ifdef TOS
+extern bool GUI_Widget_TextButton_RepaintHover(const Widget *w, uint16 x, uint16 y);
+#endif
 extern void GUI_Widget_SpriteButton_Draw(Widget *w);
 extern void GUI_Widget_SpriteTextButton_Draw(Widget *w);
 extern void GUI_Widget_TextButton2_Draw(Widget *w);

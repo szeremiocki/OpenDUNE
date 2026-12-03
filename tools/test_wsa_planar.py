@@ -103,29 +103,28 @@ class WSAPlanarTest(unittest.TestCase):
 #include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
+#include <stdio.h>
+#include <string.h>
 typedef uint16_t uint16;
 typedef struct Widget Widget;
-enum { SCREEN_0, SCREEN_1, SCREEN_2, SCREEN_WIDTH = 320, SCREEN_HEIGHT = 200 };
-enum { GUI_SPRITE_COLOUR_EMBEDDED };
-static int g_playerHouseID, g_curWidgetXBase, g_curWidgetYBase, g_shoulderLeft, g_shoulderTop;
-static void *g_sprites[400];
-static bool mono, paletteLit, backgroundLit;
-static int g_palette1[768], copies, fades, previews;
+enum { HOUSE_ATREIDES, HOUSE_MERCENARY };
+static const struct { const char *name; } g_table_houseInfo[] = {{"Atreides"}, {"Mercenary"}};
+static int g_playerHouseID;
+static bool mono, paletteLit, backgroundLit, present, mapped, paletteRead;
+static int g_palette1[768], g_palette2[768], directLoads, fades, dims, previews, mouseDepth;
 #define Video_Atari_Mono() mono
 #define Video_Atari_CursorDirect() true
 #define Sprites_UnloadTiles() ((void)0)
-#define GUI_Mentat_Display(...) ((void)0)
-#define GFX_Screen_SetActive(...) ((void)0)
-#define Widget_SetAndPaintCurrentWidget(...) ((void)0)
-#define GFX_Screen_Get_ByIndex(...) NULL
-#define GFX_Screen_GetSize_ByIndex(...) 0
-static void *WSA_LoadFile(void) { assert(false); return NULL; }
-#define WSA_LoadFile(...) WSA_LoadFile()
-#define WSA_DisplayFrame(...) ((void)wsa)
-#define WSA_Unload(...) ((void)0)
-#define GUI_DrawSprite(...) ((void)0)
-#define GUI_Mouse_Hide_Safe() ((void)0)
-#define GUI_Mouse_Show_Safe() ((void)0)
+#define File_Exists(...) true
+#define GUI_Widget_Viewport_ReleaseCursor() ((void)0)
+static int File_ReadBlockFile(const char *name, int *dst, int size) {
+    assert(!strcmp(name, g_playerHouseID == HOUSE_MERCENARY ? "BENE.PAL" : "IBM.PAL"));
+    assert(present && (mono || !paletteLit) && dst == g_palette1);
+    paletteRead = true;
+    return size;
+}
+#define GUI_Mouse_Hide_Safe() (++mouseDepth)
+#define GUI_Mouse_Show_Safe() (--mouseDepth)
 #define GUI_Mentat_PreparePlanarFrames() ((void)0)
 #define GUI_Mentat_FreePlanarFrames() ((void)0)
 #define GUI_Widget_PrepareSpriteDraws(...) ((void)0)
@@ -138,28 +137,70 @@ static void *WSA_LoadFile(void) { assert(false); return NULL; }
 #define Load_Palette_Mercenaries() ((void)0)
 #define Sprites_LoadTiles() ((void)0)
 static void GUI_SetPaletteAnimated(int *palette, int ticks) {
-    assert(palette == g_palette1 && ticks == 15);
-    assert(copies == !mono);
+    assert(ticks == 15 && present && mouseDepth == 1);
+    if (palette == g_palette2) {
+        assert(!mono && !directLoads && !paletteRead);
+        paletteLit = false;
+        dims++;
+        return;
+    }
+    assert(palette == g_palette1 && paletteRead && directLoads == !mono);
     paletteLit = true;
     fades++;
 }
-#define GUI_Screen_Copy(...) (copies++, backgroundLit = paletteLit)
-#define GUI_Mentat_Loop(...) ((void)stringBuffer, 0)
+static bool Video_Atari_PresentEnter(void) {
+    assert(mouseDepth == 1);
+    present = true;
+    return true;
+}
+static void Video_Atari_PresentPalette(int *palette) {
+    assert(palette == g_palette1 && present && !paletteLit && paletteRead && !directLoads);
+    mapped = true;
+}
+#define GUI_Atari_ArtworkError(...) assert(false)
+static void GUI_Mentat_LoadPlanarRoom(const char *source) {
+    assert(!strcmp(source, g_playerHouseID == HOUSE_MERCENARY ? "MENTATM.CPS" : "MENTATA.CPS"));
+    assert(present && (mono ? paletteLit : mapped && !paletteLit));
+    directLoads++;
+    backgroundLit = paletteLit;
+}
+static void Video_Atari_PresentLeave(void) {
+    assert(present && paletteLit && directLoads == 1);
+    present = false;
+}
+static uint16 GUI_Mentat_LoopInternal(const char *wsaFilename, char *pictureDetails,
+    char *text, bool loopAnimation, Widget *w, bool *installedOK, bool fadeIn) {
+    assert(fadeIn == !mono && directLoads == 1);
+    if (fadeIn) {
+        assert(present && mapped && !paletteLit && fades == 0 && previews == 0);
+        assert(mouseDepth == 1);
+        GUI_SetPaletteAnimated(g_palette1, 15);
+        Video_Atari_PresentLeave();
+        GUI_Mouse_Show_Safe();
+    } else {
+        assert(paletteLit && previews == 1 && mouseDepth == 0);
+    }
+    return 0;
+}
 static bool GUI_Mentat_PresentInstalledStill(const char *filename) {
-    assert(filename != NULL && copies == 1 && fades == mono);
+    assert(filename != NULL && mono && present && directLoads == 1 && fades == 1);
     previews++;
     return true;
 }
-""" + function(source, "GUI_Mentat_Show") + r"""
+""" + function(source, "GUI_Mentat_BeginPlanarRoom") + function(source, "GUI_Mentat_Show") + r"""
 int main(void) {
     for (int mode = 0; mode < 2; mode++) {
-        mono = mode;
-        /* The win path explicitly blackens the palette after the map returns. */
-        paletteLit = false;
-        copies = fades = previews = 0;
-        GUI_Mentat_Show(NULL, "TEST.WSA", NULL);
-        assert(copies == 1 && fades == 1 && previews == 1 && paletteLit);
-        if (mono) assert(backgroundLit);
+        for (int house = 0; house < 2; house++) {
+            mono = mode;
+            g_playerHouseID = house;
+            paletteLit = true; /* Includes Repeat, starting with the previous room visible. */
+            present = mapped = paletteRead = false;
+            directLoads = fades = dims = previews = mouseDepth = 0;
+            GUI_Mentat_Show(NULL, "TEST.WSA", NULL);
+            assert(directLoads == 1 && fades == 1 && dims == !mono && previews == mono && paletteLit);
+            assert(backgroundLit == mono && mapped == !mono);
+            assert(!present && mouseDepth == 0);
+        }
     }
     return 0;
 }
@@ -167,7 +208,7 @@ int main(void) {
         compiler = shlex.split(os.environ.get("CC", "cc"))
         with tempfile.TemporaryDirectory() as directory:
             binary = Path(directory) / "briefing"
-            subprocess.run(compiler + ["-std=c99", "-DTOS", "-x", "c", "-", "-o", str(binary)],
+            subprocess.run(compiler + ["-std=c99", "-DTOS", "-DATARI_ST_ONLY", "-x", "c", "-", "-o", str(binary)],
                            input=harness, text=True, check=True)
             subprocess.run([str(binary)], check=True)
 
@@ -417,91 +458,305 @@ int main(void) {
                                       "-o", str(binary)], check=True)
             subprocess.run([str(binary)], check=True)
 
-    def test_static_logo_planar_cache(self):
-        source = (ROOT / "src/cutscene.c").read_text()
-        production = source[source.index("typedef struct LogoCacheHeader"):
-                            source.index("\n#endif", source.index("typedef struct LogoCacheHeader"))]
+    def test_strategic_map_planar_message_scroll(self):
+        source = (ROOT / "src/gui/gui.c").read_text()
+        start = source.rindex("enum {", 0, source.index("STRATEGIC_TEXT_X"))
+        constants = source[start:source.index("};", start) + 2]
+        production = "\n".join(function(source, name) for name in (
+            "GUI_StrategicMap_PreparePlanarText", "GUI_StrategicMap_DrawText"))
+        harness = r"""
+#include <assert.h>
+#include <stdlib.h>
+#include "types.h"
+typedef enum { SCREEN_0, SCREEN_1, SCREEN_ACTIVE } Screen;
+typedef int PlanarBox;
+static uint16 oldTarget, *s_planarTarget = &oldTarget;
+static uint16 s_planarTargetStride = 80, s_planarTargetRows = 10;
+static PlanarBox touch, *s_planarTouch = &touch;
+static uint8 s_strategicMapTextBgColor = 116;
+static bool mono;
+static unsigned g_timerGUI, g_timerTimeout, frames, slept, rendered;
+static bool Video_Atari_CursorDirect(void) { return true; }
+static bool Video_Atari_Mono(void) { return mono; }
+static uint8 Video_Atari_GetPalettePen(uint8 c) { assert(c == 116); return 5; }
+static void Video_Atari_MonoColourWords(uint8 c, uint16 row, uint16 words[4]) {
+    assert(c == 116 && row < 2);
+    words[0] = 100 + row; words[2] = 200 + row;
+}
+static void Video_Atari_PaintPlanar(uint16 *p, uint16 stride, uint16 x, uint16 y,
+    uint16 w, uint16 h, const uint16 *m, uint16 ms, uint8 pen, int16 ox, int16 oy) {
+    assert(!mono && stride == 48 && !x && !y && w == 192 && h == 27);
+    assert(!m && !ms && pen == 5 && !ox && !oy);
+    for (unsigned i = 0; i < stride * h; i++) p[i] = 5;
+}
+static void GUI_DrawText_Wrapper(const char *text, int16 x, int16 y, uint8 fg, uint8 bg, int flags) {
+    assert(!x && y == 3 && fg == 12 && !bg && flags == 0x12);
+    assert(s_planarTarget != &oldTarget && s_planarTargetStride == 48 && s_planarTargetRows == 27 && !s_planarTouch);
+    if (*text) s_planarTarget[3 * 48] = 999;
+    ++rendered;
+}
+static bool Video_Atari_PresentPlanarSubRect(const uint16 *p, uint16 stride, uint16 sx,
+    uint16 x, uint16 y, uint16 w, uint16 h) {
+    assert(stride == 96 && !sx && x == 64 && y == 165 && w == 192 && h == 14);
+    assert(s_planarTarget == &oldTarget && s_planarTouch == &touch);
+    assert(s_planarTargetStride == 80 && s_planarTargetRows == 10);
+    for (unsigned row = 0; row < h; row++) {
+        unsigned src = 13 - frames + row;
+        assert(p[row * 48] == (!mono && src == 3 ? 999 : mono ? 100 + src % 2 : 5));
+        assert(p[row * 48 + 47] == (mono ? 200 + src % 2 : 5));
+    }
+    ++frames;
+    return true;
+}
+static bool GUI_StrategicMap_FastForwardToggleWithESC(void) { return mono; }
+static void sleepIdle(void) { assert(g_timerTimeout > 0); --g_timerTimeout; ++slept; ++g_timerGUI; }
+static Screen GFX_Screen_SetActive(Screen s) { (void)s; abort(); }
+#define GUI_DrawFilledRectangle(...) abort()
+#define GUI_Screen_Copy(...) abort()
+#define GUI_Atari_ArtworkError(...) abort()
+/* MESSAGE */
+int main(void) {
+    GUI_StrategicMap_DrawText("test");
+    assert(frames == 13 && slept == 39 && rendered == 1);
+    frames = slept = 0;
+    mono = true;
+    GUI_StrategicMap_DrawText("");
+    assert(frames == 13 && slept == 0 && rendered == 2);
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="map-message-") as directory:
+            c_file, binary = Path(directory) / "test.c", Path(directory) / "test"
+            c_file.write_text(harness.replace("/* MESSAGE */", constants + "\n" + production))
+            compiler = shlex.split(os.environ.get("CC", "cc"))
+            subprocess.run(compiler + ["-std=c99", "-DTOS", "-Wall", "-Wextra", "-Werror",
+                                       "-I", str(ROOT / "include"), str(c_file), "-o", str(binary)], check=True)
+            subprocess.run([str(binary)], check=True)
+
+    def test_strategic_map_installed_background(self):
+        source = (ROOT / "src/gui/gui.c").read_text()
+        production = "\n".join(function(source, name) for name in (
+            "GUI_CopyPlanarTrim", "GUI_StrategicMap_ClearPanel",
+            "GUI_StrategicMap_PresentBackground"))
         harness = r"""
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
-#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 typedef uint8_t uint8;
 typedef uint16_t uint16;
-typedef uint32_t uint32;
-typedef struct { uint32 format; } VideoAtariPlanarCacheInfo;
-enum { SCREEN_1 = 1, SCREEN_2 = 2, SCREEN_WIDTH = 320, SCREEN_HEIGHT = 200,
-       ATARI_PLANAR_RLE_MAX_BYTES = 32002, FILE_MODE_READ = 0, FILE_INVALID = 255,
-       SEARCHDIR_PERSONAL_DATA_DIR = 0 };
-#define READ_LE_UINT16(p) ((p)[0] | ((p)[1] << 8))
-#define Warning(...) ((void)0)
-static uint16 screens[2][32000];
-static uint8 g_palette_998A[768], assetColour = 7, mappedColour;
-static bool mono, embedded = true, writable = true;
-static unsigned loads, rleShows;
-static void *GFX_Screen_Get_ByIndex(int screen) { return screens[screen - 1]; }
-static uint8 File_Open(const char *name, int mode) {
-    assert(strcmp(name, "AND.ENG") == 0 && mode == FILE_MODE_READ);
-    return 0;
+enum { SCREEN_WIDTH = 320, SCREEN_HEIGHT = 200,
+       LANGUAGE_ENGLISH, LANGUAGE_GERMAN, LANGUAGE_FRENCH };
+enum { HOUSE_HARKONNEN, HOUSE_ATREIDES, HOUSE_ORDOS };
+static int g_playerHouseID;
+static struct { int language; } g_config;
+static uint8 s_strategicMapTextBgColor, g_remap[256], g_monoWidgetRemap[256], g_palette1[768];
+static uint16 hidden[16000];
+static bool borrowed, nativeMode, mono, missing, paletteSet;
+static unsigned shows;
+static uint8 *Video_Atari_BorrowModalScratch(void) {
+    assert(!borrowed);
+    borrowed = true;
+    return (uint8 *)hidden;
 }
-static uint32 File_Read(uint8 file, void *out, uint32 bytes) {
-    assert(file == 0);
-    memset(out, 0, bytes);
-    if (bytes == 10) ((uint8 *)out)[9] = embedded ? 3 : 0;
-    else { assert(bytes == 768 && embedded); ((uint8 *)out)[0] = assetColour; }
-    return bytes;
+static void Video_Atari_ReleaseModalScratch(void) { assert(borrowed); borrowed = false; }
+static bool Video_Atari_PresentEnter(void) { assert(!nativeMode); return nativeMode = true; }
+static void Video_Atari_PresentLeave(void) { assert(nativeMode); nativeMode = paletteSet = false; }
+static void Video_Atari_PresentPalette(const uint8 *palette) {
+    assert(palette == g_palette1 && nativeMode && borrowed);
+    paletteSet = true;
 }
-static void File_Close(uint8 file) { assert(file == 0); }
-static FILE *fopendatadir(int dir, const char *name, const char *mode) {
-    assert(dir == SEARCHDIR_PERSONAL_DATA_DIR);
-    assert(strcmp(name, mono ? "ANDENG.RLM" : "ANDENG.RLP") == 0);
-    return mode[0] == 'w' && !writable ? NULL : fopen(name, mode);
-}
-static void File_Delete_Personal(const char *name) { remove(name); }
 static bool Video_Atari_Mono(void) { return mono; }
-static void Video_Atari_GetPlanarCacheInfo(VideoAtariPlanarCacheInfo *info) {
-    info->format = mono ? 1 : 4;
+static unsigned raw(unsigned x, unsigned y) {
+    if (x == 13 && (y == 0 || y == 96 || y == 120)) return 0x92;
+    return (3 * x + 7 * y + x / 11 + y / 16) & 15;
 }
-static void Video_Atari_PresentPalette(const uint8 *palette) { mappedColour = palette[0]; }
-static uint32 Video_Atari_PlanarMappingHash(const uint8 *used) {
-    assert(used[0] == 1 && used[31] == 0);
-    return mappedColour;
+static unsigned ink(unsigned c) { return c == 0x92 ? (mono ? 12u : 5u + g_playerHouseID) : c; }
+static uint8 Video_Atari_GetPalettePen(uint8 c) { return c; }
+static unsigned mono_pixel(unsigned c, unsigned x, unsigned y, unsigned subcol, unsigned subrow) {
+    return ((x & 1) + 2 * (y & 1) + 4 * subcol + 8 * subrow) < c;
 }
-static unsigned Sprites_LoadImage(const char *name, int screen, uint8 *palette) {
-    assert(strcmp(name, "AND.ENG") == 0 && screen == SCREEN_1);
-    if (embedded) palette[0] = assetColour;
-    memset(screens[0], 0, sizeof(screens[0]));
-    loads++;
-    return 8;
+static void Video_Atari_MonoColourWords(uint8 c, uint16 y, uint16 fill[4]) {
+    memset(fill, 0, sizeof(uint16) * 4);
+    for (unsigned r = 0; r < 2; r++) {
+        for (unsigned x = 0; x < 16; x++)
+            fill[r * 2] |= mono_pixel(c, x / 2, y, x & 1, r) << (15 - x);
+        fill[r * 2 + 1] = fill[r * 2];
+    }
 }
-static void Video_Atari_EncodePlanar(const uint8 *raw, uint16 *page, uint16 w, uint16 h) {
-    assert(raw == (uint8 *)screens[0] && page == screens[1] && w == 320 && h == 200);
-    page[0] = mappedColour;
+static void set_colour(uint16 *page, unsigned c, unsigned x, unsigned y) {
+    for (unsigned p = 0; p < 4; p++) {
+        uint16 *word = page + y * 80 + x / 16 * 4 + p, bit = 0x8000u >> (x & 15);
+        *word = (*word & ~bit) | ((c & (1u << p)) ? bit : 0);
+    }
 }
-static uint16 Video_Atari_PackPlanarRlePage(const uint16 *page, uint16 *stream) {
-    stream[0] = page[0];
-    return 2;
+static void Video_Atari_PaintPlanar(uint16 *page, uint16 stride, uint16 x, uint16 y,
+    uint16 w, uint16 h, const uint16 *masks, uint16 maskStride, uint8 pen, int ox, int oy) {
+    assert(!mono && stride == 80 && masks == NULL && !maskStride && ox == x && oy == y);
+    for (unsigned dy = 0; dy < h; dy++)
+        for (unsigned dx = 0; dx < w; dx++) set_colour(page, pen, x + dx, y + dy);
 }
-static bool Video_Atari_PresentPlanarRlePage(const uint16 *stream, uint16 bytes) {
-    if (bytes != 2 || stream[0] != mappedColour) return false;
-    rleShows++;
+static void GUI_Atari_ArtworkError(const char *msg, const char *source) {
+    assert(missing && !borrowed && !shows && strstr(msg, "Missing") && !strcmp(source, "MAPMACH.CPS"));
+    exit(17);
+}
+static bool AtariCPS_Load(const char *source, uint16 variant, uint16 *page, const uint8 *map, uint8 *sample) {
+    assert(borrowed && paletteSet && !variant && page == hidden && !strcmp(source, "MAPMACH.CPS"));
+    assert(map[0x92] == (mono ? 12 : 0x92 + g_playerHouseID * 16));
+    if (missing) return false;
+    *sample = 116;
+    memset(page, 0, sizeof(hidden));
+    for (unsigned y = 0; y < 200; y++) {
+        for (unsigned x = 0; x < 320; x++) {
+            unsigned c = ink(raw(x, y));
+            if (!mono) set_colour(page, c, x, y);
+            else for (unsigned r = 0; r < 2; r++)
+                for (unsigned col = 0; col < 2; col++)
+                    page[y * 80 + r * 40 + x / 8] |= mono_pixel(c, x, y, col, r) << (15 - ((x & 7) * 2 + col));
+        }
+    }
     return true;
+}
+static bool Video_Atari_PresentPlanarRect(const uint16 *page, int stride, int x, int y, int w, int h) {
+    assert(page == hidden && borrowed && stride == 160 && x == 0 && y == 0 && w == 320 && h == 200);
+    assert(s_strategicMapTextBgColor == 116);
+    for (unsigned py = 0; py < 200; py++) {
+        for (unsigned px = 0; px < 320; px++) {
+            unsigned sx = px, sy = py;
+            if (py >= 152 && py < 192 && (px < 56 || px >= 264)) {
+                sx = (px >= 264 ? px - 264 : px) +
+                     (g_playerHouseID == HOUSE_HARKONNEN ? 0 : g_playerHouseID == HOUSE_ORDOS ? 8 : 264);
+                sy = g_playerHouseID == HOUSE_ORDOS ? py - 128 : py;
+            }
+            if (px >= 8 && px < 312 && py < 24)
+                sy += g_config.language == LANGUAGE_FRENCH ? 96 : g_config.language == LANGUAGE_GERMAN ? 120 : 0;
+            unsigned c = (px >= 8 && px < 312 && py >= 24 && py < 144) ? 12 : ink(raw(sx, sy));
+            if (!mono) {
+                for (unsigned p = 0; p < 4; p++)
+                    assert(((page[py * 80 + px / 16 * 4 + p] >> (15 - (px & 15))) & 1) == ((c >> p) & 1));
+            } else {
+                for (unsigned r = 0; r < 2; r++)
+                    for (unsigned col = 0; col < 2; col++)
+                        assert(((page[py * 80 + r * 40 + px / 8] >> (15 - ((px & 7) * 2 + col))) & 1) ==
+                            mono_pixel(c, px, py, col, r));
+            }
+        }
+    }
+    shows++;
+    return true;
+}
+static void GUI_SetPaletteAnimated(uint8 *palette, int ticks) {
+    assert(palette == g_palette1 && ticks == 15 && nativeMode && !borrowed);
+}
+/* MAP */
+int main(int argc, char **argv) {
+    (void)argv;
+    missing = argc > 1;
+    for (unsigned mode = 0; mode < 2; mode++) {
+        mono = mode != 0;
+        for (g_playerHouseID = 0; g_playerHouseID < 3; g_playerHouseID++) {
+            for (unsigned i = 0; i < 256; i++) g_remap[i] = g_monoWidgetRemap[i] = i;
+            g_remap[0x92] = 0x92 + 16 * g_playerHouseID;
+            g_monoWidgetRemap[0x92] = 12;
+            for (g_config.language = 0; g_config.language < 3; g_config.language++) {
+                GUI_StrategicMap_PresentBackground();
+                assert(!borrowed && !nativeMode);
+            }
+        }
+    }
+    assert(shows == 18);
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="planar-strategic-map-") as directory:
+            c_file, binary = Path(directory) / "test.c", Path(directory) / "test"
+            c_file.write_text(harness.replace("/* MAP */", production))
+            compiler = shlex.split(os.environ.get("CC", "cc"))
+            subprocess.run(compiler + ["-std=c99", "-O2", "-Wall", "-Wextra", "-Werror",
+                                       str(c_file), "-o", str(binary)], check=True)
+            subprocess.run([str(binary)], cwd=directory, check=True)
+            self.assertEqual(subprocess.run([str(binary), "missing"], cwd=directory).returncode, 17)
+
+    def test_static_logo_uses_installed_artwork(self):
+        source = (ROOT / "src/cutscene.c").read_text()
+        production = "\n".join(function(source, name) for name in (
+            "GameLoop_HasInstalledLogo", "GameLoop_PresentPlanarLogo"))
+        harness = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <setjmp.h>
+#include <string.h>
+typedef uint8_t uint8;
+typedef uint16_t uint16;
+enum { SCREEN_WIDTH = 320, SCREEN_HEIGHT = 200 };
+static uint16 live[16000];
+static uint8 g_palette_998A[768], mappedColour;
+static bool mono, embedded, installed, original, corrupt, writing;
+static unsigned loads, warnings, ends;
+static jmp_buf diagnostic;
+#define Warning(...) (++warnings)
+static bool Video_Atari_Mono(void) { return mono; }
+static bool AtariCPS_Name(const char *source, bool isMono, char name[13]) {
+    assert(!strcmp(source, "AND.ENG") && mono == isMono);
+    strcpy(name, mono ? "AND.PME" : "AND.PCE");
+    return true;
+}
+static bool File_Exists_Personal(const char *name) {
+    assert(!strcmp(name, mono ? "AND.PME" : "AND.PCE"));
+    return installed;
+}
+static bool File_Exists(const char *name) { assert(!strcmp(name, "AND.ENG")); return original; }
+static bool AtariCPS_ReadPalette(const char *name, uint8 *palette) {
+    assert(!strcmp(name, "AND.ENG") && !writing && palette[0] == 12);
+    if (installed && embedded) palette[0] = 9;
+    return installed;
+}
+static void Video_Atari_PresentPalette(const uint8 *palette) {
+    assert(!writing); mappedColour = palette[0];
+}
+static uint16 *Video_Atari_LiveBegin(uint16 x, uint16 y, uint16 w, uint16 h) {
+    assert(!x && !y && w == 320 && h == 200 && !writing);
+    writing = true;
+    return live;
+}
+static bool AtariCPS_Load(const char *name, uint16 variant, uint16 *page, const void *remap, void *sample) {
+    assert(!strcmp(name, "AND.ENG") && installed && writing && page == live);
+    assert(!variant && !remap && !sample && mappedColour == (embedded ? 9 : 12));
+    ++loads;
+    return !corrupt;
+}
+static void Video_Atari_LiveEnd(uint16 x, uint16 y, uint16 w, uint16 h) {
+    assert(!x && !y && w == 320 && h == 200 && writing);
+    writing = false;
+    ++ends;
+}
+static void GUI_Atari_ArtworkError(const char *message, const char *source) {
+    assert(!writing && !strcmp(message, "Missing or unusable artwork: ") && !strcmp(source, "AND.ENG"));
+    longjmp(diagnostic, 1);
 }
 /* LOGO */
 int main(void) {
-    assert(GameLoop_PresentPlanarLogo("AND.ENG") && loads == 1 && rleShows == 1);
-    g_palette_998A[0] = 2;
-    assert(GameLoop_PresentPlanarLogo("AND.ENG") && loads == 1 && rleShows == 2);
-    assert(g_palette_998A[0] == 7);
-    assetColour = 8;
-    assert(GameLoop_PresentPlanarLogo("AND.ENG") && loads == 2 && rleShows == 3);
-    FILE *cache = fopen("ANDENG.RLP", "wb");
-    assert(cache && fclose(cache) == 0);
-    assert(GameLoop_PresentPlanarLogo("AND.ENG") && loads == 3 && rleShows == 4);
-    mono = true; writable = false; embedded = false; g_palette_998A[0] = 9;
-    assert(GameLoop_PresentPlanarLogo("AND.ENG") && loads == 4 && rleShows == 5);
-    assert(mappedColour == 9);
+    static const uint8 westwood[768] = {12};
+    GameLoop_PresentPlanarLogo("AND.ENG", westwood);
+    assert(warnings == 1 && loads == 0);
+    original = true;
+    if (!setjmp(diagnostic)) {
+        GameLoop_PresentPlanarLogo("AND.ENG", westwood);
+        assert(false);
+    }
+    assert(loads == 0 && ends == 0);
+    original = false; installed = true; embedded = true;
+    GameLoop_PresentPlanarLogo("AND.ENG", westwood);
+    assert(loads == 1 && ends == 1 && g_palette_998A[0] == 9);
+    mono = true; embedded = false;
+    GameLoop_PresentPlanarLogo("AND.ENG", westwood);
+    assert(loads == 2 && ends == 2 && g_palette_998A[0] == 12);
+    corrupt = true;
+    if (!setjmp(diagnostic)) {
+        GameLoop_PresentPlanarLogo("AND.ENG", westwood);
+        assert(false);
+    }
+    assert(loads == 3 && ends == 3);
     return 0;
 }
 """
@@ -545,10 +800,14 @@ static inline uint16 Video_Atari_GroupWords(void) { return g_videoAtariMono ? 2 
             "Video_Atari_LiveBegin", "Video_Atari_LiveEnd",
             "Video_Atari_PublishPlanarRun", "Video_Atari_PublishPlanarRect",
             "Video_Atari_PresentRestoreStrided", "Video_Atari_PresentPlanarSubRect",
-            "Video_Atari_PresentPlanarRect"))
+            "Video_Atari_PresentPlanarRect", "Video_Atari_BlitPlanarSprite"))
         gui = (ROOT / "src/gui/gui.c").read_text()
         fade = "\n".join(function(gui, name) for name in (
-            "GUI_Screen_FadeInInternal", "GUI_Screen_FadeIn", "GUI_Screen_FadeInPlanar"))
+            "GUI_Screen_FadeInInternal", "GUI_Screen_FadeIn", "GUI_Screen_FadeInPlanar",
+            "GUI_Screen_FadeInPlanarPage", "GUI_Screen_DissolvePlanarPage"))
+        ownership = "\n".join(function(gui, name) for name in (
+            "GUI_StrategicMap_ShowPlanarRect", "GUI_StrategicMap_DrawPlanarSprite",
+            "GUI_StrategicMap_FlashPlanar"))
         palette_setter = "\n".join(function(video, name) for name in (
             "Video_Atari_MonoCoverage", "Video_Atari_SetMonoCoverage",
             "Video_SetPalette"))
@@ -753,8 +1012,13 @@ uint32 File_GetSize(uint8 i) {
     assert(fseek(files[i], position, SEEK_SET) == 0);
     return size;
 }
+static bool frontBufferOnly;
+bool GFX_Screen_IsActive(Screen screen) {
+    return screen == SCREEN_ACTIVE || screen == g_screenActiveID;
+}
 void *GFX_Screen_Get_ByIndex(Screen screen) {
     if (screen == SCREEN_ACTIVE) screen = g_screenActiveID;
+    assert(!frontBufferOnly || screen == SCREEN_0);
     assert(screen >= SCREEN_0 && screen <= SCREEN_3); return screens[screen];
 }
 void GFX_Screen_SetDirty_(uint16 left, uint16 top, uint16 right, uint16 bottom) {
@@ -814,7 +1078,7 @@ static uint8 *Video_Atari_PlanarBase(void) { return (uint8 *)visible; }
 static bool s_viewportBlitter;
 static bool Video_Atari_CursorRectOverlap(uint8 *base, uint16 first, uint16 end,
                                          uint16 y, uint16 height) {
-    assert(base == (uint8 *)visible && first == 0 && end == 20 && y + height <= 200);
+    assert(base == (uint8 *)visible && first < end && end <= 20 && y + height <= 200);
     assert(!cursorActive);
     return false;
 }
@@ -887,6 +1151,13 @@ static bool traced_region(void *wsa, uint16 x, uint16 y, uint16 left, uint16 top
     record_cell(x + left, y + top);
     return WSA_PresentPlanarRegion(wsa, x, y, left, top, width, height);
 }
+static uint16 expectedCellWidth = 8;
+static bool traced_page(const uint16 *pixels, uint16 stride, uint16 srcX, uint16 x, uint16 y,
+                        uint16 width, uint16 height) {
+    assert(stride == 160 && srcX == x && width == expectedCellWidth && height == 2);
+    record_cell(x, y);
+    return Video_Atari_PresentPlanarSubRect(pixels, stride, srcX, x, y, width, height);
+}
 static void GUI_Mouse_Hide_InRegion(uint16 x, uint16 y, uint16 right, uint16 bottom) {
     assert(x < right && y < bottom);
 }
@@ -903,14 +1174,88 @@ static void GUI_Screen_Copy(int16 xs, int16 ys, int16 xd, int16 yd,
     record_cell(xd * 8, yd);
 }
 #define WSA_PresentPlanarRegion traced_region
+#define Video_Atari_PresentPlanarSubRect traced_page
 /* FADE */
+#undef Video_Atari_PresentPlanarSubRect
 #undef WSA_PresentPlanarRegion
+typedef struct { uint16 *pixels, width, height; } GUI_PlanarSprite;
+typedef struct { int16 index, arrow, offsetX, offsetY; } StrategicMapData;
+static uint8 g_remap[256], testArrow, *g_sprites[514];
+static unsigned mouseDepth, g_timerTimeout, flashTicks;
+static void GUI_Mouse_Hide_Safe(void) { ++mouseDepth; }
+static void GUI_Mouse_Show_Safe(void) { assert(mouseDepth == 1); --mouseDepth; }
+static void sleepIdle(void) { assert(g_timerTimeout > 0 && !mouseDepth); --g_timerTimeout; ++flashTicks; }
+static void GUI_Atari_ArtworkError(const char *message, const char *source) {
+    fprintf(stderr, "%s %s\n", message, source ? source : "");
+    abort();
+}
+static bool GUI_PreparePlanarSprite(GUI_PlanarSprite *frame, uint8 *sprite, uint16 x, uint16 y,
+                                   const uint8 *remap) {
+    assert(sprite && remap[*sprite] == *sprite + 1 && y >= 24);
+    uint16 bit = 0x8000u >> (x & 15);
+    frame->pixels = malloc(5 * sizeof(uint16));
+    for (unsigned i = 0; i < 4; ++i) frame->pixels[i] = 0xffff;
+    frame->pixels[4] = bit;
+    frame->width = 16;
+    frame->height = 1;
+    return true;
+}
+/* OWNERSHIP */
+static void exercise_ownership_flash(void) {
+    static uint16 page[16000], before[16000];
+    StrategicMapData data[20] = {{1, 0, 25, 30}};
+    uint8 piece = 20, arrowRemap[256] = {0};
+    testArrow = 30;
+    g_sprites[505] = &testArrow;
+    arrowRemap[testArrow] = testArrow + 1;
+    g_remap[piece] = piece + 1;
+    memset(page, 0, sizeof(page));
+    memset(visible, 0, sizeof(visible));
+    GUI_StrategicMap_DrawPlanarSprite(page, &piece, 17, 30, g_remap);
+    GUI_StrategicMap_ShowPlanarRect(page, 16, 30, 48, 4);
+    assert(!memcmp(page, visible, sizeof(page)));
+    memcpy(before, page, sizeof(before));
+    GUI_Mouse_Hide_Safe();
+    GUI_StrategicMap_DrawPlanarSprite(NULL, &testArrow, 25, 30, arrowRemap);
+    GUI_Mouse_Show_Safe();
+    assert(memcmp(before, visible, sizeof(before)) && !memcmp(before, page, sizeof(page)));
+    GUI_StrategicMap_FlashPlanar(page, 1, data, &piece, 17, 30, 30, 3, arrowRemap);
+    assert(flashTicks == 80 && !mouseDepth && !g_timerTimeout);
+    assert(memcmp(page, before, sizeof(page)) && !memcmp(visible, before, sizeof(before)));
+    memset(visible, 0, sizeof(visible));
+}
+static void exercise_credits_dissolve(void) {
+    static uint16 target[16000];
+    bool visited[76][36] = {{false}};
+    for (unsigned i = 0; i < 16000; i++) target[i] = i * 271u;
+    memset(visible, 0x5a, sizeof(visible));
+    cells = sleeps = randomState = 0;
+    expectedCellWidth = g_videoAtariMono ? 8 : 16;
+    unsigned columns = 288 / expectedCellWidth;
+    assert(GUI_Screen_DissolvePlanarPage(target, 16, 24, 288, 152, expectedCellWidth));
+    assert(cells == columns * 76 && sleeps == 38);
+    for (unsigned i = 0; i < cells; i++) {
+        assert(cellX[i] >= 16 && (cellX[i] - 16) % expectedCellWidth == 0);
+        assert(cellY[i] >= 24 && (cellY[i] - 24) % 2 == 0);
+        unsigned x = (cellX[i] - 16) / expectedCellWidth, y = (cellY[i] - 24) / 2;
+        assert(x < columns && y < 76 && !visited[y][x]);
+        visited[y][x] = true;
+    }
+    for (unsigned i = 0; i < 16000; i++) {
+        unsigned y = i / 80, x = g_videoAtariMono ? (i % 40) * 8 : (i % 80) / 4 * 16;
+        assert(((uint16 *)visible)[i] == (x >= 16 && x < 304 && y >= 24 && y < 176 ? target[i] : 0x5a5a));
+    }
+    expectedCellWidth = 8;
+    memset(visible, 0, sizeof(visible));
+}
 static void exercise_fade(WSAHeader *wsa) {
+    static uint16 original[16000], target[16000];
     cells = sleeps = randomState = 0;
     GUI_Screen_FadeIn(1, 24, 1, 24, 38, 120, SCREEN_1, SCREEN_0);
     assert(cells == 2280 && sleeps == 30);
     memcpy(expectedX, cellX, sizeof(cellX)); memcpy(expectedY, cellY, sizeof(cellY));
     cells = sleeps = randomState = 0;
+    memcpy(original, visible, sizeof(original));
     unsigned beforeEncodes = encodes, beforeDecodes = decompressions, beforeReads = fileReads;
     assert(GUI_Screen_FadeInPlanar(wsa, 1, 24, 38, 120));
     assert(cells == 2280 && sleeps == 30);
@@ -920,6 +1265,13 @@ static void exercise_fade(WSAHeader *wsa) {
         unsigned x = (cellX[cell] - 8) / 8, y = (cellY[cell] - 24) / 2;
         assert(x < 38 && y < 60 && !visited[y][x]); visited[y][x] = true;
     }
+    memcpy(target, visible, sizeof(target));
+    memcpy(visible, original, sizeof(original));
+    cells = sleeps = randomState = 0;
+    assert(GUI_Screen_FadeInPlanarPage(target, 1, 24, 38, 120));
+    assert(cells == 2280 && sleeps == 30);
+    assert(!memcmp(expectedX, cellX, sizeof(cellX)) && !memcmp(expectedY, cellY, sizeof(cellY)));
+    assert(!memcmp(visible, target, sizeof(target)));
     assert(encodes == beforeEncodes && decompressions == beforeDecodes && fileReads == beforeReads);
 }
 static void check_window(WSAHeader *wsa, unsigned left, unsigned top, bool padded) {
@@ -1510,6 +1862,8 @@ int main(int argc, char **argv) {
     g_videoAtariMono = !strncmp(argv[1], "mono", 4);
     s_monoWhiteIsOne = strcmp(argv[1], "mono-inverted") != 0;
     s_planarBackend = &rectangleBackend[g_videoAtariMono];
+    exercise_ownership_flash();
+    exercise_credits_dissolve();
     argc--; argv++;
     exercise_palette();
     for (unsigned i = 0; i < 256; i++) pens[i] = (i * i + i * 3 + 5) & 15;
@@ -1618,6 +1972,11 @@ int main(int argc, char **argv) {
     unsigned beforePublication = publications;
     assert(WSA_DisplayFrame(wsa, 1, 128, 48, SCREEN_ACTIVE));
     assert(publications > beforePublication);
+    beforePublication = publications;
+    frontBufferOnly = true;
+    assert(WSA_DisplayFrame(wsa, 0, 128, 48, SCREEN_1));
+    frontBufferOnly = false;
+    assert(publications == beforePublication);
     WSA_Unload(wsa);
     static uint8 callerBuffer[65536];
     wsa = WSA_LoadFile(argv[1], callerBuffer, sizeof(callerBuffer), false, false);
@@ -1631,7 +1990,7 @@ int main(int argc, char **argv) {
         harness = (harness.replace("WSA_SOURCE", str(ROOT / "src/wsa.c"))
                    .replace("CODEC_HEADER", str(ROOT / "src/codec/format80.h"))
                    .replace("/* PRESENTER */", presenter).replace("/* FADE */", fade)
-                   .replace("/* PALETTE */", palette_setter))
+                   .replace("/* OWNERSHIP */", ownership).replace("/* PALETTE */", palette_setter))
         with tempfile.TemporaryDirectory(prefix="wsa-planar-") as directory:
             folder = Path(directory)
             c_file, binary = folder / "test.c", folder / "test"
@@ -1709,21 +2068,79 @@ static uint16 g_curWidgetWidth = 23, g_curWidgetHeight = 112;
 static uint16 g_curWidgetXBase = 16, g_curWidgetYBase = 48;
 static uint16 g_shoulderLeft = 131, g_shoulderTop = 58, g_playerHouseID;
 static uint8 s_otherLeft = 72, s_otherTop = 152;
-static uint8 screen[64000], sprite, *g_sprites[480];
+static uint8 sprite, *g_sprites[480];
 static uint8 *s_mentatSprites[3][5];
 static uint32 g_timerGUI;
 static bool g_disableOtherMovement, g_interrogation;
 static uint8 s_eyesLeft = 40, s_eyesTop = 80, s_eyesRight = 60, s_eyesBottom = 88;
 static uint8 s_mouthLeft = 40, s_mouthTop = 96, s_mouthRight = 60, s_mouthBottom = 104;
-static unsigned descriptions, shoulders, encodes, shoulderEncodes, presents;
+static unsigned shoulders, shoulderEncodes, presents, stillPresents;
 static uint16 generation;
 static uint16 g_curWidgetIndex = 8;
-static unsigned otherDraws;
-#define Warning(...) assert(false)
+static uint8 g_curWidgetFGColourBlink = 233;
+typedef struct { uint8 width; const uint8 *data; } FontChar;
+typedef int8_t int8;
+typedef struct { uint16 count, height; FontChar chars[256]; } Font;
+typedef struct { const Font *font; int spacing; uint8 colours[16]; } GUITextState;
+enum { GLYPH_MAX_CHARS = 128, GLYPH_LINE_UNSUPPORTED = 0xFFFF };
+static Font font = { .count = 128, .height = 8, .chars = { ['X'] = {3, (const uint8 *)"x"} } };
+static GUITextState style;
+static int8 g_fontCharOffset = -2;
+static uint16 g_mouseRegionLeft = 1, g_mouseRegionTop = 2, g_mouseRegionRight = 318, g_mouseRegionBottom = 197;
+static uint16 g_mouseX = 12, g_mouseY = 3, g_mouseSpriteHotspotY = 4;
+static unsigned saves, restores;
+static uint16 live[40 * 80];
+static unsigned planarLines;
+static unsigned otherDraws, warnings;
+#define Warning(...) (warnings++)
+static void Mouse_SetRegion(uint16 l, uint16 t, uint16 r, uint16 b) {
+    g_mouseRegionLeft = l; g_mouseRegionTop = t; g_mouseRegionRight = r; g_mouseRegionBottom = b;
+}
+static void GUI_Mouse_SetPosition(uint16 x, uint16 y) {
+    assert(x == g_mouseX);
+    g_mouseY = y;
+}
+static bool Video_Atari_PresentSave(int x, int y, uint16 width, uint16 height, uint8 *dst) {
+    assert(x == 0 && y == 0 && width == 320 && height == 40);
+    memcpy(dst, live, sizeof(live));
+    saves++;
+    return true;
+}
+static bool Video_Atari_PresentRestore(int x, int y, uint16 width, uint16 height, const uint8 *src) {
+    assert(x == 0 && y == 0 && width == 320 && height == 40);
+    memcpy(live, src, sizeof(live));
+    restores++;
+    return true;
+}
+static void GUI_TextState_Get(GUITextState *state) { *state = style; }
+static void GUI_TextState_Set(const GUITextState *state) { style = *state; }
+static void GUI_DrawText_Wrapper(const char *text, int x, int y, uint8 fg, uint8 bg, int flags) {
+    assert(!text && x == 0 && y == 0 && fg == 233 && bg == 0 && (flags == 0x31 || flags == 0x32));
+    style = (GUITextState){ .font = &font, .spacing = -1, .colours = {0, 233, 12, 12, 6} };
+}
+static bool GUI_Glyph_Usable(const Font *candidate) { return candidate == &font; }
+static uint16 GUI_Glyph_LineAtY(const Font *candidate, const uint8 *colours, const char *text,
+                              uint16 phase, uint16 groups, uint16 rows, uint16 *pixels,
+                              uint16 stride, uint16 *masks, uint16 maskStride, uint16 y) {
+    assert(candidate == &font && colours[1] == 233 && colours[2] == 12);
+    if (masks == NULL) {
+        assert(strcmp(text, "X") == 0 && (y == 1 || y == 9));
+        assert(phase == 4 && groups == 20 && rows == 40 - y && stride == 80 && maskStride == 0);
+        assert(g_fontCharOffset == -1);
+        *pixels = 0x1234;
+        return 1;
+    }
+    assert(strcmp(text, "X") == 0 && (y == 3 || y == 11));
+    assert(phase == 5 && groups == 12 && rows == 112 - y && stride == 48 && maskStride == 12);
+    planarLines++;
+    *masks |= 0x0600;
+    masks[11] |= 0x0180; /* Last visible pixel and first padding pixel. */
+    *pixels |= 0x0600;
+    return 12;
+}
 static uint8 Sprite_GetWidth(uint8 *src) { assert(src == &sprite); return 96; }
 static uint8 Sprite_GetHeight(uint8 *src) { assert(src == &sprite); return 48; }
 static uint16 Video_Atari_GetPaletteGeneration(void) { return generation; }
-static void *GFX_Screen_Get_ByIndex(unsigned index) { assert(index == 2); return screen; }
 static void GUI_Mouse_Hide_InRegion(unsigned left, unsigned top, unsigned right, unsigned bottom) {
     (void)left; (void)top; (void)right; (void)bottom;
 }
@@ -1734,15 +2151,6 @@ static unsigned Mouse_InsideRegion(int left, int top, int right, int bottom) {
 }
 static uint16 Tools_RandomLCG_Range(uint16 low, uint16 high) {
     return low == 1 && high == 3 ? 1 : high;
-}
-static void GUI_Mentat_DrawInfo(char *text, unsigned x, unsigned y, unsigned height,
-                                unsigned skip, int lines, unsigned flags) {
-    assert(text && x == 133 && y == 51 && height == 8 && skip == 0 && flags == 0x31);
-    descriptions++;
-    for (int i = 0; i < lines; i++) {
-        screen[(y + i * 8) * 320 + x] = 12;
-        screen[(y + i * 8) * 320 + x + 1] = 31;
-    }
 }
 static void GUI_DrawSprite(unsigned screenID, const uint8 *src, unsigned id,
                             unsigned colour, unsigned x, unsigned y, unsigned window, int flags) {
@@ -1760,7 +2168,7 @@ static void GUI_DrawSpriteToBuffer(uint8 *dst, uint16 width, uint16 height, cons
     dst[y * width + x] = 12;
     dst[y * width + x + 1] = 0; /* Opaque colour 0. */
     dst[(y + 1) * width + x] = 31;
-    dst[(y + 1) * width + x + 2] = 81;
+    dst[(y + 1) * width + x + 2] = 82;
 }
 static void GUI_DrawSpriteMask(uint8 *dst, uint16 width, uint16 height, const uint8 *src,
                                int x, int y, int flags, ...) {
@@ -1783,12 +2191,6 @@ static void encode(const uint8 *src, uint16 stride, uint16 *dst, uint16 width, u
                 if ((src[y * stride + x] == 12 ? 0 : src[y * stride + x] & 15) & (1u << p))
                     dst[y * (width / 4) + (x / 16) * 4 + p] |= 0x8000u >> (x & 15);
 }
-static void Video_Atari_EncodePlanarStrided(const uint8 *src, uint16 stride, uint16 *dst,
-                                           uint16 width, uint16 height) {
-    assert(stride == 320 && width == 192 && height == 112);
-    encodes++;
-    encode(src, stride, dst, width, height);
-}
 static void Video_Atari_EncodePlanar(const uint8 *src, uint16 *dst, uint16 width, uint16 height) {
     assert(width == 112 && height == 50);
     shoulderEncodes++;
@@ -1810,12 +2212,18 @@ static void Video_Atari_MergePlanarRows(uint16 *dst, uint16 dstStride,
 }
 static void GUI_Mouse_Hide_InWidget(uint16 widget) { assert(widget == 8); }
 static void GUI_Mouse_Show_InWidget(void) {}
+static void Video_Atari_DisplayListFlush(void) {}
+static void Video_Atari_PresentPlanarText(const uint16 *pixels, const uint16 *masks,
+                                         uint16 width, uint16 height, uint16 x, uint16 y) {
+    assert(width == 192 && height == 112 && x == 128 && y == 48);
+    assert((pixels[3 * 48] & 0x0600) == 0x0600 && masks[10 * 12] == 0x1800);
+    stillPresents++;
+}
 static bool WSA_PresentPlanar(void *wsa, uint16 x, uint16 y, const uint16 *pixels,
                               const uint16 *masks, bool force) {
     assert(wsa == &sprite && x == 128 && y == 48 && force);
-    assert(descriptions == 0 && encodes == 0);
     assert(masks[3 * 12] == 0 && masks[10 * 12] == 0x1800);
-    assert(pixels[(11 * 12) * 4] == 0x1400);
+    assert(pixels[(11 * 12) * 4] == 0x1000);
     presents++;
     return true;
 }
@@ -1825,29 +2233,32 @@ static bool WSA_PresentPlanar(void *wsa, uint16 x, uint16 y, const uint16 *pixel
 /* SHOULDER */
 /* OVERLAY */
 int main(void) {
-    memset(screen, 0x55, sizeof(screen));
     g_sprites[397] = &sprite;
     MentatPlanarOverlay *overlay = GUI_Mentat_CreatePlanarOverlay();
     assert(overlay && overlay->width == 192 && overlay->height == 112);
     assert(GUI_Mentat_PresentPlanarFrame(&sprite, overlay, NULL, 0));
     assert(presents == 1 && shoulders == 1 && shoulderEncodes == 1);
-    assert(screen[51 * 320 + 133] == 0x55);
-    assert(GUI_Mentat_BuildPlanarOverlay(overlay, "test", 1));
+    assert(GUI_Mentat_PresentPlanarFrame(NULL, overlay, "X\0X", 1));
+    assert(GUI_Mentat_PresentPlanarFrame(NULL, overlay, "X\0X", 1));
+    assert(stillPresents == 1);
     for (unsigned y = 0; y < 112; y++)
         for (unsigned x = 0; x < 192; x++) {
-            bool expected = (y == 3 && (x == 5 || x == 6)) ||
+            bool expected = (y == 3 && (x == 5 || x == 6 || x == 183)) ||
                 (y == 10 && (x == 3 || x == 4)) || (y == 11 && (x == 3 || x == 5));
             bool mask = !!(overlay->masks[y * 12 + x / 16] & (0x8000u >> (x & 15)));
             assert(mask == expected);
         }
     assert(overlay->pixels[(10 * 12) * 4] == 0);
     assert(overlay->masks[10 * 12] & (0x8000u >> 4)); /* Black is not a hole. */
-    assert(screen[48 * 320 + 127] == 0x55 && screen[47 * 320 + 128] == 0x55);
-    assert(!GUI_Mentat_BuildPlanarOverlay(overlay, "test", 1));
-    assert(encodes == 1 && descriptions == 1 && shoulders == 1);
-    assert(GUI_Mentat_BuildPlanarOverlay(overlay, "test", 2));
+    assert(!GUI_Mentat_BuildPlanarOverlay(overlay, "X\0X", 1));
+    assert(planarLines == 1 && shoulders == 1);
+    assert(GUI_Mentat_BuildPlanarOverlay(overlay, "X\0X", 2));
     assert(overlay->masks[11 * 12] & (0x8000u >> 6));
-    assert(encodes == 2 && descriptions == 2 && shoulders == 1);
+    assert((overlay->pixels[(11 * 12) * 4] & 0x0600) == 0x0200); /* Shoulder wins at x=5. */
+    assert(planarLines == 3 && shoulders == 1 && style.font == NULL);
+    assert(!GUI_Mentat_PresentPlanarFrame(NULL, overlay, "X\0X\rX\0X", 3));
+    assert(planarLines == 4 && shoulders == 1 && warnings == 1);
+    assert(!overlay->ready && stillPresents == 1); /* Never publish a partial build. */
     GUI_Mentat_FreePlanarOverlay(overlay);
     GUI_Mentat_FreePlanarOverlay(NULL);
     overlay = GUI_Mentat_CreatePlanarOverlay();
@@ -1868,7 +2279,24 @@ int main(void) {
     assert(otherDraws == 0);
     g_timerGUI = 71;
     GUI_Mentat_Animation(0);
-    assert(otherDraws == 1 && encodes == 2);
+    assert(otherDraws == 1 && planarLines == 4);
+    MentatNarration strip = {0};
+    GUITextState narrationStyle;
+    memset(live, 0x55, sizeof(live));
+    assert(!GUI_Mentat_BeginNarration(&strip, &narrationStyle, "X\0\xff", 2));
+    assert(saves == 0 && g_mouseRegionTop == 2);
+    assert(GUI_Mentat_BeginNarration(&strip, &narrationStyle, "X\rX\0X", 2));
+    assert(saves == 1 && g_mouseRegionTop == 44 && g_mouseY == 44);
+    GUI_Mentat_PresentNarration(&strip, &narrationStyle, "X\rX");
+    assert(live[80] == 0x1234 && live[9 * 80] == 0x1234 && live[9 * 80 + 1] == 0x5555);
+    GUI_Mentat_PresentNarration(&strip, &narrationStyle, "X");
+    assert(live[80] == 0x1234 && live[9 * 80] == 0x5555);
+    GUI_Mentat_EndNarration(&strip);
+    GUI_Mentat_EndNarration(&strip);
+    assert(restores == 3 && strip.background == NULL && g_fontCharOffset == -2);
+    assert(g_mouseRegionLeft == 1 && g_mouseRegionTop == 2 &&
+           g_mouseRegionRight == 318 && g_mouseRegionBottom == 197);
+    for (unsigned i = 0; i < sizeof(live) / sizeof(*live); i++) assert(live[i] == 0x5555);
     GUI_Mentat_Animation(0);
     assert(otherDraws == 1);
     g_disableOtherMovement = true;
@@ -1878,9 +2306,12 @@ int main(void) {
     return 0;
 }
 """
+        mentat_header = (ROOT / "src/gui/mentat.h").read_text()
+        narration = mentat_header[mentat_header.index("typedef struct MentatNarration"):mentat_header.index(
+            "\n\nextern bool GUI_Mentat_BeginNarration")]
         harness = (harness.replace("/* OPACITY */", opacity).replace("/* DRAW FRAME */", draw_frame)
                    .replace("/* ANIMATION */", animation).replace("/* SHOULDER */", shoulder)
-                   .replace("/* OVERLAY */", production))
+                   .replace("/* OVERLAY */", narration + "\n" + production))
         with tempfile.TemporaryDirectory(prefix="mentat-overlay-") as directory:
             c_file, binary = Path(directory) / "test.c", Path(directory) / "test"
             c_file.write_text(harness)
@@ -1897,7 +2328,7 @@ int main(void) {
         cache = mentat[mentat.index("static GUI_PlanarSprite s_planarFrames"):mentat.index(
             "\n#endif", mentat.index("void GUI_Mentat_PreparePlanarFrames"))]
         disk_cache = mentat[mentat.index("typedef struct MentatFrameHeader"):mentat.index(
-            "static bool GUI_Mentat_PresentBackground")]
+            "static void GUI_Mentat_LoadPlanarRoom")]
         widget = (ROOT / "src/gui/widget.c").read_text()
         widget_cache = widget[widget.index("typedef struct WidgetSpriteDraw"):widget.index(
             "\n#endif", widget.index("static bool GUI_Widget_DrawPreparedSprite"))]
@@ -1913,7 +2344,9 @@ int main(void) {
 #include "gui/widget.h"
 #include "os/endian.h"
 #include "os/math.h"
+#include "sprites.h"
 #include "video/atari_mono.h"
+#include "video/video.h"
 WidgetProperties g_widgetProperties[22] = {{0, 0, 40, 200, 0, 0, 0}};
 static uint8 screen[64000];
 static uint8 reference[96 * 48];
@@ -1927,14 +2360,15 @@ void GFX_Screen_SetDirty(Screen screenID, uint16 left, uint16 top, uint16 right,
     assert(screenID == SCREEN_0 && left < right && top < bottom);
     dirty++;
 }
-static bool Video_Atari_CursorDirect(void) { return true; }
+bool Video_Atari_CursorDirect(void) { return true; }
+void Video_Atari_GetPlanarCacheInfo(VideoAtariPlanarCacheInfo *info) { info->format = 1; }
 static uint16 Format80_Decode(uint8 *dst, const uint8 *src, uint16 size) {
     (void)dst; (void)src; (void)size; assert(false); return 0;
 }
 void GUI_Widget_Viewport_RepairTiles(int16 left, int16 top, int16 right, int16 bottom) {
     (void)left; (void)top; (void)right; (void)bottom; assert(false);
 }
-static bool Video_Atari_PresentChunkyTransparent(const void *pixels, uint16 stride,
+bool Video_Atari_PresentChunkyTransparent(const void *pixels, uint16 stride,
                                                  int16 x, int16 y, uint16 width, uint16 height) {
     const uint8 *src = pixels;
     assert(x == 72 && y == 152 && width == 96 && height == 48 && stride == 96);
@@ -1950,7 +2384,8 @@ static bool Video_Atari_PresentChunkyTransparent(const void *pixels, uint16 stri
 /* SPRITES */
 static uint8 s_otherLeft = 72, s_otherTop = 152;
 static uint8 s_eyesLeft = 40, s_eyesTop = 80, s_mouthLeft = 56, s_mouthTop = 96;
-static bool g_disableOtherMovement, g_videoDisplayListActive, mono, whiteIsOne;
+bool g_videoDisplayListActive;
+static bool g_disableOtherMovement, mono, whiteIsOne;
 static uint16 generation;
 static unsigned preparations, publications, fallbacks, hides, shows;
 static AtariDitherLookup lookup;
@@ -1958,9 +2393,9 @@ static AtariMonoPackedLookup packed;
 static unsigned left, top, spriteWidth, spriteHeight;
 static const uint8 *expectedSprite;
 #define Warning(...) assert(false)
-static uint8 Sprite_GetWidth(const uint8 *sprite) { return sprite ? sprite[3] : 0; }
-static uint8 Sprite_GetHeight(const uint8 *sprite) { return sprite ? sprite[2] : 0; }
-static uint16 Video_Atari_GetPaletteGeneration(void) { return generation; }
+uint8 Sprite_GetWidth(uint8 *sprite) { return sprite ? sprite[3] : 0; }
+uint8 Sprite_GetHeight(uint8 *sprite) { return sprite ? sprite[2] : 0; }
+uint16 Video_Atari_GetPaletteGeneration(void) { return generation; }
 void GUI_Mouse_Hide_InRegion(uint16 x, uint16 y, uint16 right, uint16 bottom) {
     assert(x == left && y == top && right == x + spriteWidth && bottom == y + spriteHeight);
     hides++;
@@ -1973,7 +2408,7 @@ void GUI_DrawSprite(Screen screenID, const uint8 *sprite, uint16 id, uint8 colou
     assert(window == 0 && flags == 0);
     fallbacks++;
 }
-static void Video_Atari_PreparePlanar(const AtariDitherSource *src,
+void Video_Atari_PreparePlanar(const AtariDitherSource *src,
                                      const AtariDitherLookup *dither, uint16 *dst) {
     assert(dither == NULL);
     preparations++;
@@ -1987,7 +2422,7 @@ static void Video_Atari_PreparePlanar(const AtariDitherSource *src,
                         dst[y * src->width / 4 + x / 16 * 4 + p] |= 0x8000u >> (x & 15);
     }
 }
-static void Video_Atari_PresentPlanarText(const uint16 *pixels, const uint16 *masks,
+void Video_Atari_PresentPlanarText(const uint16 *pixels, const uint16 *masks,
                                          uint16 width, uint16 height, uint16 x, uint16 y) {
     unsigned phase = left & 15, groups = width / 16;
     assert(x == (left & ~15u) && y == top &&
@@ -2026,12 +2461,13 @@ FILE *fopendatadir(enum SearchDirectory dir, const char *path, const char *mode)
     return fopen(path, mode);
 }
 static uint32 mapping = 1;
-static uint32 Video_Atari_PlanarMappingHash(const uint8 colours[32]) {
+uint32 Video_Atari_PlanarMappingHash(const uint8 colours[32]) {
     return colours[4] ^ mapping;
 }
 /* DISK CACHE */
 uint8 g_remap[256], g_monoWidgetRemap[256];
 static bool s_widgetReset;
+#undef Video_Atari_Mono
 static bool Video_Atari_Mono(void) { return mono; }
 bool GFX_Screen_IsActive(Screen screenID) { return screenID == SCREEN_0; }
 Widget *GUI_Widget_GetNext(Widget *w) { return w->next; }
@@ -2129,31 +2565,25 @@ int main(int argc, char **argv) {
     assert(presents == 1 && dirty == 2);
 
     assert(argc == 2);
-    FILE *file = fopen(argv[1], "wb");
-    assert(file != NULL && fwrite("PAGE", 1, 4, file) == 4 && fclose(file) == 0);
-    file = fopen(argv[1], "rb");
-    assert(file != NULL && fseek(file, 4, SEEK_SET) == 0);
-    assert(!GUI_Mentat_ReadFrames(file)); /* Old background-only file. */
-    fclose(file);
     uint8 colours[32] = {0};
     g_disableOtherMovement = false;
     assert(GUI_Mentat_PrepareFrames(colours));
     assert(colours[37 >> 3] & (1u << (37 & 7)));
-    GUI_Mentat_WriteFrames(argv[1], 4, colours);
+    GUI_Mentat_WriteFrames(argv[1], colours);
     GUI_Mentat_FreePlanarFrames();
-    file = fopen(argv[1], "rb");
-    char page[4];
-    assert(file != NULL && fread(page, 1, 4, file) == 4 && memcmp(page, "PAGE", 4) == 0);
+    FILE *file = fopen(argv[1], "rb");
+    assert(file != NULL);
     mapping++;
     assert(!GUI_Mentat_ReadFrames(file));
     mapping--;
     const unsigned beforeRead = preparations;
-    assert(fseek(file, 4, SEEK_SET) == 0 && GUI_Mentat_ReadFrames(file));
+    rewind(file);
+    assert(GUI_Mentat_ReadFrames(file));
     assert(preparations == beforeRead);
     check_frame(MENTAT_MOUTH, 4, s_mouthLeft, s_mouthTop, mouth);
     GUI_Mentat_FreePlanarFrames();
     FILE *shortFile = tmpfile();
-    assert(shortFile != NULL && fseek(file, 4, SEEK_SET) == 0);
+    assert(shortFile != NULL && fseek(file, 0, SEEK_SET) == 0);
     /* Preserve the header and the first frame; truncate the remaining payload. */
     const size_t partialSize = sizeof(MentatFrameHeader) + 10 * ((eyes[3] + 8 + 15) / 16) * eyes[2];
     for (size_t i = 0; i < partialSize; i++) {
@@ -2183,7 +2613,7 @@ int main(int argc, char **argv) {
                                       "-I", str(ROOT / "include"), "-iquote", str(ROOT / "src"),
                                       str(c_file), str(ROOT / "src/video/atari_mono.c"),
                                       "-o", str(binary)], check=True)
-            subprocess.run([str(binary), str(Path(directory) / "MENTATA.RLP")], check=True)
+            subprocess.run([str(binary), str(Path(directory) / "MENTATA.MFP")], check=True)
 
     def test_palette_quantization(self):
         video = (ROOT / "src/video/video_atari.c").read_text()

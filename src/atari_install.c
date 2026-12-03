@@ -1,4 +1,4 @@
-/** @file atari_install.c Console installer for prepared Atari WSA assets. */
+/** @file atari_install.c Console installer for prepared Atari assets. */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,18 +11,21 @@
 #include "file.h"
 #include "gfx.h"
 #include "inifile.h"
+#include "video/atari_cps.h"
 #include "video/video.h"
 #include "wsa.h"
 
+enum { PALETTE_GAME, PALETTE_INTRO, PALETTE_WESTWOOD, PALETTE_MENTAT, PALETTE_COUNT };
+
 typedef struct InstallState {
-	uint8 palettes[3][768];
-	bool available[3];
+	uint8 palettes[PALETTE_COUNT][768];
+	bool available[PALETTE_COUNT];
 	bool monoWhiteIsOne;
 	unsigned modes;
 	unsigned total, failed;
+	unsigned cpsTotal, cpsFailed;
+	unsigned pictureTotal, pictureFailed;
 } InstallState;
-
-enum { PALETTE_GAME, PALETTE_INTRO, PALETTE_WESTWOOD };
 
 enum { BIOS_CONSOLE = 2 };
 enum { INSTALL_COLOUR = 1, INSTALL_MONO = 2, INSTALL_BOTH = 3 };
@@ -126,16 +129,120 @@ static bool Install_WSA(const char *name, void *context)
 	return true;
 }
 
+static bool Install_CreditsPicture(const char *name, InstallState *state)
+{
+	uint8 palette[768];
+	bool ok = true;
+
+	if (Install_StopRequested()) return false;
+	state->pictureTotal++;
+	if (!state->available[PALETTE_GAME]) {
+		printf("%.12s: missing IBM.PAL\n", name);
+		state->pictureFailed++;
+		return true;
+	}
+	memcpy(palette, state->palettes[PALETTE_GAME], sizeof(palette));
+	AtariCPS_SetCreditsWhite(palette);
+	for (unsigned mode = INSTALL_COLOUR; mode <= INSTALL_MONO; mode <<= 1) {
+		bool mono = mode == INSTALL_MONO, installed;
+		if ((state->modes & mode) == 0) continue;
+		printf("%.12s (%s)... ", name, mono ? "mono" : "colour");
+		fflush(stdout);
+		installed = AtariCPS_InstallCreditsPicture(name, palette, mono, state->monoWhiteIsOne);
+		puts(installed ? "OK" : "FAILED");
+		if (!installed && g_errlog != NULL)
+			fprintf(g_errlog, "%.12s (%s): credits picture conversion failed\n", name, mono ? "mono" : "colour");
+		ok = ok && installed;
+		if (Install_StopRequested()) return false;
+	}
+	if (!ok) state->pictureFailed++;
+	return true;
+}
+
+static bool Install_Asset(const char *name, void *context)
+{
+	static const char *const localized[] = {"AND", "HERALD", "MISC", "TITLE"};
+	InstallState *state = context;
+	const char *extension = strrchr(name, '.');
+	unsigned palette = PALETTE_GAME;
+	bool cps, factory, map, creditsMap, ok = true;
+	uint8 creditsPalette[768];
+	char pictureName[13];
+
+	if (extension == NULL) return true;
+	if (!strcasecmp(extension, ".WSA")) return Install_WSA(name, context);
+	if (AtariCPS_CreditsPictureName(name, false, pictureName)) return Install_CreditsPicture(name, state);
+	cps = !strcasecmp(extension, ".CPS");
+	if (!cps && (!strcasecmp(extension, ".ENG") || !strcasecmp(extension, ".FRE") ||
+	    !strcasecmp(extension, ".GER") || !strcasecmp(extension, ".ITA") ||
+	    !strcasecmp(extension, ".SPA"))) {
+		for (unsigned i = 0; i < sizeof(localized) / sizeof(*localized); i++) {
+			if (strlen(localized[i]) == (size_t)(extension - name) &&
+			    !strncasecmp(name, localized[i], extension - name)) cps = true;
+		}
+	}
+	if (!cps) return true;
+	if (Install_StopRequested()) return false;
+	if (!strcasecmp(name, "RGNCLK.CPS")) {
+		printf("%.12s (click map)... ", name);
+		fflush(stdout);
+		ok = AtariCPS_InstallRegionClick(name);
+		puts(ok ? "OK" : "FAILED");
+		state->cpsTotal++;
+		if (!ok) {
+			state->cpsFailed++;
+			if (g_errlog != NULL) fprintf(g_errlog, "%.12s: click map conversion failed\n", name);
+		}
+		return !Install_StopRequested();
+	}
+	factory = !strcasecmp(name, "CHOAM.CPS");
+	map = !strcasecmp(name, "MAPMACH.CPS");
+	creditsMap = !strcasecmp(name, "MAPPLAN.CPS");
+	if (!strncasecmp(name, "AND.", 4) || !strcasecmp(name, "VIRGIN.CPS")) palette = PALETTE_WESTWOOD;
+	else if (!strcasecmp(name, "INTTITLE.CPS") || !strcasecmp(name, "BIGPLAN.CPS")) palette = PALETTE_INTRO;
+	else if (!strncasecmp(name, "MISC.", 5) || !strcasecmp(name, "MENTATM.CPS")) palette = PALETTE_MENTAT;
+	state->cpsTotal++;
+	if (!state->available[palette]) {
+		printf("%.12s: missing palette\n", name);
+		state->cpsFailed++;
+		return true;
+	}
+	if (creditsMap) {
+		memcpy(creditsPalette, state->palettes[PALETTE_GAME], sizeof(creditsPalette));
+		AtariCPS_SetCreditsWhite(creditsPalette);
+	}
+	for (unsigned mode = INSTALL_COLOUR; mode <= INSTALL_MONO; mode <<= 1) {
+		bool mono = mode == INSTALL_MONO, installed;
+		bool mask = factory || map || creditsMap || (!mono && !strcasecmp(name, "SCREEN.CPS"));
+		if ((state->modes & mode) == 0) continue;
+		printf("%.12s (%s)... ", name, mono ? "mono" : "colour");
+		fflush(stdout);
+		installed = AtariCPS_Install(name, creditsMap ? creditsPalette : state->palettes[palette],
+		    mono, state->monoWhiteIsOne,
+		    !creditsMap && palette != PALETTE_MENTAT && strncasecmp(name, "MENTAT", 6) != 0, 0x90, mask ? 7 : 0,
+		    factory ? 23L * SCREEN_WIDTH + 72 : map ? 165L * SCREEN_WIDTH + 64 : -1);
+		puts(installed ? "OK" : (g_errlog != NULL ? "FAILED (see log)" : "FAILED"));
+		if (!installed && g_errlog != NULL) {
+			fprintf(g_errlog, "%.12s (%s): CPS conversion failed\n", name, mono ? "mono" : "colour");
+			fflush(g_errlog);
+		}
+		if (!installed) ok = false;
+		if (Install_StopRequested()) return false;
+	}
+	if (!ok) state->cpsFailed++;
+	return true;
+}
+
 int main(void)
 {
-	static const char *const paletteNames[] = {"IBM.PAL", "INTRO.PAL", "WESTWOOD.PAL"};
+	static const char *const paletteNames[PALETTE_COUNT] = {"IBM.PAL", "INTRO.PAL", "WESTWOOD.PAL", "BENE.PAL"};
 	InstallState state = {0};
 	struct stat info;
 	bool currentMono = Getrez() == 2;
 	unsigned i;
 	int result = EXIT_FAILURE;
 
-	puts("OpenDUNE planar WSA installer");
+	puts("OpenDUNE planar asset installer");
 	state.modes = Install_SelectModes(currentMono);
 	if (state.modes == 0) {
 		puts("Cancelled. No files changed.");
@@ -160,17 +267,19 @@ int main(void)
 		    File_ReadBlockFile(paletteNames[i], state.palettes[i], sizeof(state.palettes[i])) ==
 		    sizeof(state.palettes[i]);
 	}
-	if (!File_ForEachGlobalWSA(Install_WSA, &state)) {
+	if (!File_ForEachGlobalAsset(Install_Asset, &state)) {
 		puts("Cancelled. Installation is incomplete.");
 		puts("Completed cache files were kept.");
 		goto done;
 	}
 	printf("WSAs: %u installed, %u failed.\n", state.total - state.failed, state.failed);
+	printf("CPS artwork: %u installed, %u failed.\n", state.cpsTotal - state.cpsFailed, state.cpsFailed);
+	printf("Credits pictures: %u installed, %u failed.\n", state.pictureTotal - state.pictureFailed, state.pictureFailed);
 	if (state.total == 0) {
 		puts("No WSA files found in DATA or its PAKs.");
 		goto done;
 	}
-	if (state.failed != 0) goto done;
+	if (state.failed != 0 || state.cpsFailed != 0 || state.pictureFailed != 0) goto done;
 	if (stat("OPENDUNE.STE", &info) == 0) {
 		if (stat("OPENDUNE.TOS", &info) == 0) {
 			puts("Existing OPENDUNE.TOS left unchanged.");

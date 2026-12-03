@@ -28,6 +28,10 @@ extern void GUI_Glyph_FontFree(Font *f);
 extern uint16 GUI_Glyph_Line(const Font *font, const uint8 colours[16], const char *string, uint16 phase,
                              uint16 maxGroups, uint16 rows, uint16 *planes, uint16 planeStride,
                              uint16 *masks, uint16 maskStride);
+/* As GUI_Glyph_Line, with the line's Y origin in the dithered surface. */
+extern uint16 GUI_Glyph_LineAtY(const Font *font, const uint8 colours[16], const char *string, uint16 phase,
+                               uint16 maxGroups, uint16 rows, uint16 *planes, uint16 planeStride,
+                               uint16 *masks, uint16 maskStride, uint16 originY);
 extern bool GUI_Glyph_Usable(const Font *font);
 #endif
 

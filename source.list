@@ -209,6 +209,7 @@ video/video_fps.c
 #if TOS
 video/c2p1x1_8.s
 video/atari_dither.c
+video/atari_cps.c
 video/atari_mono.c
 video/atari_viewport_tile.s
 video/atari_sprite_blit.s

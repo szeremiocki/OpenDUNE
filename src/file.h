@@ -39,7 +39,7 @@ extern bool File_Init(void);
 extern void File_Uninit(void);
 #ifdef TOS
 /* Returns false if the visitor stops enumeration. */
-extern bool File_ForEachGlobalWSA(bool (*visit)(const char *name, void *context), void *context);
+extern bool File_ForEachGlobalAsset(bool (*visit)(const char *name, void *context), void *context);
 #endif
 extern bool File_Exists_Ex(enum SearchDirectory dir, const char *filename, uint32 *fileSize);
 extern uint8 File_Open_Ex(enum SearchDirectory dir, const char *filename, uint8 mode);

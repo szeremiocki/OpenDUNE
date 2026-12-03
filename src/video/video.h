@@ -57,12 +57,12 @@ typedef struct VideoAtariGlyphValue {
 typedef struct VideoAtariGlyphRun {
 	const VideoAtariGlyph *glyphs;
 	const VideoAtariGlyphValue *values;
-	uint16 count, valueCount, firstRow, rows;
+	uint16 count, valueCount, firstRow, rows, originY;
 } VideoAtariGlyphRun;
 
 /* A shared layout of logical glyph masks, in overwrite order. Each value has
  * one mask per row; colours are original palette slots, zero is transparent.
- * Dither phase starts at each glyph's source origin, not its destination x.
+ * originY gives the destination buffer's logical Y origin for mono dithering.
  * The caller owns fit checks and optional compact-mask accumulation storage. */
 extern void Video_Atari_DrawPlanarGlyphs(const VideoAtariGlyphRun *run,
 	uint16 *dst, uint16 stride, uint16 *masks, uint16 maskStride);
@@ -105,6 +105,7 @@ extern bool Video_Atari_CursorPrepare(const void *sprite, uint16 x, uint16 y,
 #define VIDEO_ATARI_CURSOR_MAX_HEIGHT 64
 extern void Video_Atari_CursorBuild(const uint8 *chunky, uint16 stride);
 extern void Video_Atari_CursorHide(void);
+extern void Video_Atari_CursorEraseHidden(void);
 
 /* Persistent, pre-shifted (all 16 sub-16px horizontal phases) bitplane cache
  * for every mouse cursor icon (MOUSE.SHP), built once at load time and once
@@ -207,7 +208,17 @@ extern bool Video_Atari_PresentChunky(const void *src, uint16 srcStride,
                                       int16 x, int16 y, uint16 width, uint16 height);
 extern bool Video_Atari_PresentFill(int16 x, int16 y, uint16 width, uint16 height, uint8 colour);
 extern bool Video_Atari_BeginModalPage(void);
-extern void Video_Atari_ShowModalPage(void);
+typedef enum AtariModalPage {
+	ATARI_MODAL_NONE, ATARI_MODAL_FACTORY, ATARI_MODAL_MENTAT
+} AtariModalPage;
+/* A matching owner and palette keep the hidden pixels intact. The caller
+ * checks its own UI state and must retain again before ending the visit. */
+extern bool Video_Atari_BeginRetainedModalPage(AtariModalPage owner, bool *reused);
+extern void Video_Atari_RetainModalPage(AtariModalPage owner);
+extern void Video_Atari_ForgetModalPage(void);
+extern uint8 *Video_Atari_BorrowModalScratch(void);
+extern void Video_Atari_ReleaseModalScratch(void);
+extern void Video_Atari_ShowModalPage(bool forceSlide);
 extern void Video_Atari_EndModalPage(void);
 /* Borrow the modal page as a hidden copy; each flip selects the old front
  * page for drawing. Release it with Video_Atari_EndModalPage(). */
@@ -216,6 +227,8 @@ extern void Video_Atari_FlipPage(void);
 extern void Video_Atari_DrawFactoryOutline(uint16 y);
 enum { ATARI_PLANAR_PAGE_BYTES = 32000, ATARI_PLANAR_RLE_MAX_BYTES = ATARI_PLANAR_PAGE_BYTES + 2 };
 extern uint16 Video_Atari_PackPlanarRlePage(const uint16 *page, uint16 *stream);
+extern uint16 Video_Atari_PackPlanarRle(const uint16 *page, uint16 *stream, uint16 groups);
+extern bool Video_Atari_UnpackPlanarRle(uint16 *dst, const uint16 *src, uint16 bytes, uint16 groups);
 extern bool Video_Atari_PresentPlanarRlePage(const uint16 *stream, uint16 bytes);
 /* Like Video_Atari_PresentChunky(), but a source byte of 0 leaves the
  * corresponding planar pixel untouched instead of drawing it -- i.e. 0 is

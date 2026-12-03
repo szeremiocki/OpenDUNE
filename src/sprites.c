@@ -1,6 +1,7 @@
 /** @file src/sprites.c Sprite routines. */
 
 #include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include "multichar.h"
@@ -30,6 +31,9 @@
 #include "string.h"
 #include "tile.h"
 #include "video/video.h"
+#ifdef TOS
+#include "video/atari_cps.h"
+#endif
 
 
 uint8 **g_sprites = NULL;
@@ -39,7 +43,10 @@ uint8 *g_iconRPAL = NULL;
 uint8 *g_tilesPixels = NULL;
 uint16 *g_iconMap = NULL;
 
-uint8 *g_fileRgnclkCPS = NULL;
+static uint8 *s_regionClickPixels;
+#ifdef TOS
+static uint16 *s_regionClickRuns;
+#endif
 void *g_fileRegionINI = NULL;
 uint16 *g_regions = NULL;
 
@@ -366,9 +373,13 @@ void Sprites_LoadTiles(void)
 	GFX_ClassifyPlanarBuildingTiles(iconMapWords);
 	GFX_InitPlanarRockArtwork(iconMapWords);
 	GFX_InitPlanarSandArtwork(iconMapWords);
+#endif
+#ifndef ATARI_ST_ONLY
+#ifdef TOS
 	if (Video_Atari_CursorDirect()) return;
 #endif
 	Script_LoadFromFile("UNIT.EMC", g_scriptUnit, g_scriptFunctionsUnit, GFX_Screen_Get_ByIndex(SCREEN_2));
+#endif
 }
 
 /**
@@ -562,21 +573,96 @@ static void InitRegions(void)
 	for (i = 0; i < regions[0]; i++) regions[i + 1] = 0xFFFF;
 }
 
+#ifdef TOS
+void Sprites_CPS_FreeRegionClick(void)
+{
+	if (s_regionClickRuns == NULL) return;
+	free(s_regionClickRuns); s_regionClickRuns = NULL;
+	free(g_fileRegionINI); g_fileRegionINI = NULL;
+	free(g_regions); g_regions = NULL;
+}
+
+static void Sprites_LoadInstalledRegionClick(const char *filename)
+{
+	char text[81], error[80], *end;
+	uint8 index;
+	uint32 length;
+	long count;
+	char *ini;
+	bool readOK;
+
+	Sprites_CPS_FreeRegionClick();
+	s_regionClickRuns = AtariCPS_LoadRegionClick();
+	if (s_regionClickRuns == NULL)
+		GUI_Atari_ArtworkError("Missing or unusable region click map: ", ATARI_REGION_CLICK_FILE);
+
+	snprintf(error, sizeof(error), "Missing or unusable strategic map data: %s", filename);
+	index = File_Open(filename, FILE_MODE_READ);
+	if (index == FILE_INVALID) {
+		GUI_Atari_ArtworkError(error, NULL);
+		return;
+	}
+	length = File_GetSize(index);
+	ini = length != 0 && length < SIZE_MAX ? malloc((size_t)length + 1) : NULL;
+	readOK = ini != NULL && File_Read(index, ini, length) == length;
+	File_Close(index);
+	g_fileRegionINI = ini;
+	if (!readOK) {
+		GUI_Atari_ArtworkError(error, NULL);
+		return;
+	}
+	ini[length] = '\0';
+	Ini_GetString("INFO", "TOTAL REGIONS", NULL, text, sizeof(text), ini);
+	count = strtol(text, &end, 10);
+	if (end == text || count < 0 || count > ATARI_REGION_ID_MAX) {
+		GUI_Atari_ArtworkError(error, NULL);
+		return;
+	}
+	g_regions = malloc(((size_t)count + 1) * sizeof(*g_regions));
+	if (g_regions == NULL) {
+		GUI_Atari_ArtworkError("Cannot allocate strategic map ownership table.", NULL);
+		return;
+	}
+	g_regions[0] = (uint16)count;
+	for (uint16 i = 1; i <= count; i++) g_regions[i] = 0xFFFF;
+}
+#endif
+
+uint8 Sprites_CPS_RegionAt(uint16 x, uint16 y)
+{
+	if (x < 8 || x >= 312 || y < 24 || y >= 144) return 0;
+	x -= 8;
+	y -= 24;
+#ifdef TOS
+	if (s_regionClickRuns != NULL) return AtariCPS_RegionAt(s_regionClickRuns, x, y);
+#endif
+	return s_regionClickPixels != NULL ? s_regionClickPixels[y * 304 + x] : 0;
+}
+
 void Sprites_CPS_LoadRegionClick(void)
 {
+#ifndef ATARI_ST_ONLY
 	uint8 *buf;
 	uint8 i;
+#endif
 	char filename[16];
 
+	snprintf(filename, sizeof(filename), "REGION%c.INI", g_table_houseInfo[g_playerHouseID].name[0]);
+#ifdef TOS
+	if (Video_Atari_CursorDirect()) {
+		Sprites_LoadInstalledRegionClick(filename);
+		return;
+	}
+#endif
+#ifndef ATARI_ST_ONLY
 	buf = GFX_Screen_Get_ByIndex(SCREEN_2);
 
-	g_fileRgnclkCPS = buf;
+	s_regionClickPixels = buf;
 	Sprites_LoadCPSFile("RGNCLK.CPS", SCREEN_2, NULL);
 	for (i = 0; i < 120; i++) memcpy(buf + (i * 304), buf + 7688 + (i * 320), 304);
 	buf += 120 * 304;
 
 	g_fileRegionINI = buf;
-	snprintf(filename, sizeof(filename), "REGION%c.INI", g_table_houseInfo[g_playerHouseID].name[0]);
 	buf += File_ReadFile(filename, buf);
 
 	/* REGION?.INI has an odd size for 2 of the 3 houses, which would leave
@@ -586,6 +672,7 @@ void Sprites_CPS_LoadRegionClick(void)
 	g_regions = (uint16 *)buf;
 
 	InitRegions();
+#endif
 }
 
 /**
@@ -639,6 +726,7 @@ void Sprites_Uninit(void)
 {
 	uint16 i;
 #ifdef TOS
+	Sprites_CPS_FreeRegionClick();
 	GUI_FreeViewportSpriteCache();
 	GUI_FreeMinimapIconCache();
 #endif

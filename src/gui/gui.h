@@ -241,6 +241,10 @@ extern void GUI_SetViewportPlanar(bool active);
 extern void GUI_Sprite_Stats_Report(void);
 #endif
 extern void GUI_DrawInterfaceAndRadar(Screen screenID);
+#ifdef TOS
+extern void GUI_Atari_ArtworkError(const char *message, const char *source);
+extern void GUI_Atari_PresentArtwork(const char *source, int16 fadeTicks);
+#endif
 extern void GUI_Palette_RemapScreen(uint16 left, uint16 top, uint16 width, uint16 height, Screen screenID, const uint8 *remap);
 extern void GUI_Screen_Copy(int16 xSrc, int16 ySrc, int16 xDst, int16 yDst, int16 width, int16 height, Screen screenSrc, Screen screenDst);
 extern void GUI_Screen_CopyOverlap(int16 xSrc, int16 ySrc, int16 xDst, int16 yDst, int16 width, int16 height, Screen screen);
@@ -249,6 +253,7 @@ extern void GUI_Screen_FadeIn2(int16 x, int16 y, int16 width, int16 height, Scre
 #ifdef TOS
 /* Same 8x2 dissolve and timing, reading the retained native WSA image. */
 extern bool GUI_Screen_FadeInPlanar(void *wsa, uint16 xDst, uint16 yDst, uint16 width, uint16 height);
+extern bool GUI_Screen_DissolvePlanarPage(const uint16 *page, uint16 x, uint16 y, uint16 width, uint16 height, uint16 cellWidth);
 #endif
 
 extern void GUI_DrawBlockedRectangle(int16 left, int16 top, int16 width, int16 height, uint8 colour);
@@ -287,7 +292,7 @@ extern uint8 GUI_PickHouse(void);
 extern void GUI_ChangeSelectionType(uint16 selectionType);
 extern void GUI_InitColors(const uint8 *colors, uint8 first, uint8 last);
 extern void GUI_SetClippingArea(uint16 left, uint16 top, uint16 right, uint16 bottom);
-extern FactoryResult GUI_DisplayFactoryWindow(bool isConstructionYard, bool isStarPort, uint16 upgradeCost);
+extern FactoryResult GUI_DisplayFactoryWindow(uint8 structureType, uint16 upgradeCost);
 extern void GUI_FactoryWindow_RestoreSelection(void);
 extern char *GUI_String_Get_ByIndex(int16 stringID);
 extern uint16 GUI_StrategicMap_Show(uint16 campaignID, bool win);
@@ -314,6 +319,6 @@ extern void GUI_HallOfFame_Show(uint16 score);
 extern uint16 GUI_HallOfFame_DrawData(HallOfFameStruct *data, bool show);
 
 /* editbox.c */
-extern uint16 GUI_EditBox(char *text, uint16 maxLength, uint16 widgetID, struct Widget *w, uint16 (*tickProc)(void), bool paint, Screen drawScreen);
+extern uint16 GUI_EditBox(char *text, uint16 maxLength, uint16 widgetID, struct Widget *w, uint16 (*tickProc)(void), bool paint, bool redrawField);
 
 #endif /* GUI_GUI_H */

@@ -35,14 +35,73 @@ contains both.
 Run `INSTALL.TOS` from the directory containing the game and `DATA`.
 Choose `C` for colour (`.PWS`), `M` for mono (`.PWM`), or `B` for both.
 Enter selects only the current display mode. The installer prepares
-loose and archived WSAs for the selected mode(s), showing progress for
-each asset. It leaves recordings for unselected modes untouched. The output goes to
+loose and archived WSAs, CPS artwork, and credits pictures for the selected mode(s), showing
+progress for each asset. It leaves assets for unselected modes untouched. The output goes to
 `SAVES` by default, or the `savedir` set in `opendune.ini`. Press Esc or
 Ctrl+C to stop after the current cache file; completed caches are kept.
 Detailed diagnostics go to `INSTALL.LOG` in the current directory.
 Run it in ST-High if your mono polarity differs from the default. After a successful
 pass it renames `OPENDUNE.STE` to `OPENDUNE.TOS` if the latter does not
 already exist. It will not overwrite an existing game executable.
+
+Prepared artwork uses `.PCP` (colour) and `.PMP` (mono). Localized
+sources keep a distinct extension, e.g. `TITLE.GER` becomes `TITLE.PCG`
+or `TITLE.PMG`. `SCREEN.CPS` is the first game screen to read this format:
+one image per mode, with house ink masks in colour and the original
+captions left intact under the runtime sprites. On native ST/STE, a
+missing or incompatible `SCREEN.PCP` (colour) or `SCREEN.PMP` (mono)
+stops the game with a request to run `INSTALL.TOS` for that mode.
+The end credits prepare `CREDIT1.SHP` through `CREDIT11.SHP` as `.CRP`
+(colour) or `.CRM` (mono). The roll reads each picture into its planar
+background when its turn comes; an unavailable picture leaves that slot blank.
+Factory (`CHOAM`), in-game Mentat Help (`MENTAT` plus house initial), and
+the house confirmation room (`MENTATM`) also require their `.PCP` or `.PMP`
+artwork. Help loads its room on the alternate page and slides it into view.
+The confirmation room uses `BENE.PAL` and loads while ST-Low is dark.
+Briefings, win/lose scenes, and copy protection likewise load their house room directly,
+using `IBM.PAL`, and fade in once the initial preview is ready.
+Hall of Fame likewise composes installed `FAME` artwork and the score table
+on the main page before fading in. The mission statistics screen uses the
+same artwork and draws its animated counters and bars directly in planar.
+Rerun the installer to regenerate the Mentat artwork and to add
+the Factory background's logical colour sample. The main menu loads the
+installed `TITLE` artwork directly into the planar display page, then draws
+the menu and version label. The three-house picker likewise loads installed
+`HERALD` artwork directly, then fades it in on ST-Low. The confirmation banner
+uses installed `MISC` artwork encoded with the Mentat's `BENE.PAL`, without
+changing the display palette. Rerun the installer to regenerate `MISC` for
+this path. Mentat facial frames
+are cached separately on first use (`.MFP` or `.MFM`); these caches are
+optional. `RGNCLK.CPS` is region data, not artwork. The installer writes
+one `RGNCLK.RLE` for both modes. Its `RGC1` tag is followed by 121
+big-endian word offsets into the run stream (including the end offset).
+Each run word stores a 5-bit region ID and an 11-bit length. Clicks
+scan only the clicked row in the 304x120 map window.
+
+The `CPS1` container uses big-endian fields and words. Its 132-byte header
+is magic, a 32-bit native format, 16-bit variant and palette-byte counts,
+then three directory entries (32-bit absolute offset, 32-bit mapping
+hash, and 32-byte used-colour mask per entry). A 768-byte RGB palette
+follows if present. Each 320x200 variant contains 50 bands of four
+logical rows. Each band has a 16-bit packed byte count followed by
+literal/repeat RLE commands over eight-byte planar groups (the high bit
+selects repeat; the other 15 bits are the group count).
+`CPS2` stores a single base variant and adds optional ink masks: two
+bytes (first source index and range length, 1-8) after the palette, then
+after each band's RLE data a presence byte followed by the masks for
+present indices in ascending order. Each mask starts with a 10-byte
+bitmap of nonempty 16-pixel groups (low bit first), followed by one
+big-endian word per set group, in group order (high bit is the leftmost
+pixel). The game streams the masks while loading the image; existing
+`CPS1` files remain readable. Rerun the installer to generate masked
+`SCREEN` colour artwork and `MAPMACH` artwork for either mode.
+An optional `IDX1` footer after a single page's bands stores one
+original logical palette index, used for the Factory list background
+and strategic map parchment. `MAPMACH.PCP` or `.PMP` is required on
+ST/STE; the game uses that one page per mode to compose the current
+house crests and language title. Rerun the installer for the sample.
+The first strategic map transition also requires installed `PLANET`
+and `DUNEMAP` images; the game reveals them directly in the map window.
 
 Campaign intermissions and endings on ST/STE use screen-stride recordings
 prepared with `INTRO.PAL`. Rerun the installer if upgrading from a release
@@ -817,12 +876,16 @@ opaque caption. Capture112 measures opaque portrait playback at 0.4023 ms/image
 (0.5872 ms). Seven cold images average 15.83 ms including command preparation
 (17.58 ms for nine images in capture111). These are averages from different
 workloads, before unit-selection component retention.
-Factory-list scrolling rebuilds its SCREEN_1 animation strip from the item
-sprites and a retained background colour, including the preceding/following
-items. It never reads chunky SCREEN_0 back. ST/STE scrolling advances two
-pixels per step (16 updates per item); other paths retain one-pixel steps.
+ST/STE Factory-list scrolling composes its 32x200 animation strip directly
+into a 4,800-byte planar cache, including the preceding/following items.
+The cache keeps the eight-pixel word phase of the visible strip and does
+not use either chunky screen buffer or borrow a hardware page. ST/STE
+scrolling advances two pixels per step (16 updates per item); other paths
+retain the SCREEN_1 strip and one-pixel steps.
 Both directions retain unavailable-item remapping and the selection outline;
 outline removal also uses the retained colour rather than sampling SCREEN_0.
+The item caption and Starport invoice draw on the current Factory planar
+page, leaving the saved battlefield page untouched.
 The planar viewport defers dirty terrain publication until the first
 foreground draw touching each tile. Independently dirty sprites still publish
 their whole visible bounds and propagate them to later foreground. Unchanged

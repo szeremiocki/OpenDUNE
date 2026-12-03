@@ -21,8 +21,7 @@
 #include "../video/video.h"
 #include "../video/atari_sidebar.h"
 
-enum { SIDEBAR_X = 256, SIDEBAR_Y = 42, SIDEBAR_WIDTH = 64, SIDEBAR_HEIGHT = 82,
-       SIDEBAR_GROUPS = 4, SIDEBAR_SPRITE_FIRST = 24, SIDEBAR_SPRITE_LAST = 105,
+enum { SIDEBAR_GROUPS = 4, SIDEBAR_SPRITE_FIRST = 24, SIDEBAR_SPRITE_LAST = 105,
        SIDEBAR_SPRITES = SIDEBAR_SPRITE_LAST - SIDEBAR_SPRITE_FIRST + 1, SIDEBAR_STATS_Y = 88,
        SIDEBAR_STATS_HEIGHT = SIDEBAR_Y + SIDEBAR_HEIGHT - SIDEBAR_STATS_Y };
 
@@ -64,17 +63,19 @@ typedef struct SidebarBankBlock {
 static SidebarBankBlock *s_assetOverflow;
 static const uint16 *s_statsBackgroundCode, *s_repairBackgroundCode, *s_titleBackgroundCode;
 static size_t s_assetUsed;
+static uint16 s_assetPaletteGeneration;
+static bool s_assetPaletteConfirmed;
+static void GUI_Sidebar_PrepareBank(void);
 static SidebarAsset *s_caption;
 static const Widget *s_captionWidget;
 static bool s_batch, s_capturing, s_preparing;
-static uint8 *s_chrome, *s_buttonTemplate;
+static uint8 *s_capture, *s_chrome, *s_buttonTemplate;
+uint8 *g_sidebarChunkyCapture;
 static struct {
 	int16 top, bottom, x, y;
 	uint16 width, height;
 	bool ready;
 } s_template;
-static Screen s_captureScreen;
-
 static bool GUI_Sidebar_Assets(void)
 {
 	return s_active && s_batch && !s_capturing;
@@ -82,31 +83,44 @@ static bool GUI_Sidebar_Assets(void)
 
 static void GUI_Sidebar_CaptureBegin(void)
 {
-	assert(s_preparing && !s_capturing);
-	s_captureScreen = GFX_Screen_SetActive(SCREEN_1);
+	assert(s_preparing && !s_capturing && s_capture != NULL);
+	g_sidebarChunkyCapture = s_capture;
 	s_active = false;
 	s_capturing = true;
 }
 
 static void GUI_Sidebar_CaptureEnd(void)
 {
-	GFX_Screen_SetActive(s_captureScreen);
+	g_sidebarChunkyCapture = NULL;
 	s_active = true;
 	s_capturing = false;
 }
 
+static uint8 *GUI_Sidebar_CaptureAt(int16 x, int16 y)
+{
+	return s_capture + (y - SIDEBAR_Y) * SIDEBAR_WIDTH + x - SIDEBAR_X;
+}
+
+void GUI_Sidebar_CaptureFill(int16 left, int16 top, int16 right, int16 bottom, uint8 colour)
+{
+	left = max(left, SIDEBAR_X);
+	top = max(top, SIDEBAR_Y);
+	right = min(right, SIDEBAR_X + SIDEBAR_WIDTH - 1);
+	bottom = min(bottom, SIDEBAR_Y + SIDEBAR_HEIGHT - 1);
+	if (left > right) return;
+	for (; top <= bottom; top++)
+		memset(GUI_Sidebar_CaptureAt(left, top), colour, right - left + 1);
+}
+
 static void GUI_Sidebar_RestoreChrome(int16 top, int16 bottom)
 {
-	uint8 *screen = GFX_Screen_Get_ByIndex(SCREEN_1);
-
 	for (int16 row = top; row <= bottom; row++)
-		memcpy(screen + row * SCREEN_WIDTH + SIDEBAR_X,
+		memcpy(GUI_Sidebar_CaptureAt(SIDEBAR_X, row),
 		    s_chrome + (row - SIDEBAR_Y) * SIDEBAR_WIDTH, SIDEBAR_WIDTH);
 }
 
 static void GUI_Sidebar_RestoreButton(const Widget *w, int16 top, int16 bottom)
 {
-	uint8 *screen = GFX_Screen_Get_ByIndex(SCREEN_1);
 	bool same = s_template.ready && s_template.top == top && s_template.bottom == bottom &&
 	    s_template.x == w->offsetX && s_template.y == w->offsetY &&
 	    s_template.width == w->width && s_template.height == w->height;
@@ -122,7 +136,7 @@ static void GUI_Sidebar_RestoreButton(const Widget *w, int16 top, int16 bottom)
 		s_template.ready = true;
 	}
 	for (int16 row = top; row <= bottom; row++) {
-		uint8 *dst = screen + row * SCREEN_WIDTH + SIDEBAR_X;
+		uint8 *dst = GUI_Sidebar_CaptureAt(SIDEBAR_X, row);
 		uint8 *cached = s_buttonTemplate + (row - top) * SIDEBAR_WIDTH;
 		if (same) memcpy(dst, cached, SIDEBAR_WIDTH);
 		else memcpy(cached, dst, SIDEBAR_WIDTH);
@@ -181,8 +195,7 @@ static void GUI_Sidebar_AssetLoad(SidebarAsset *entry, int16 x, int16 y,
 	assert(top >= SIDEBAR_Y && top + height <= SIDEBAR_Y + SIDEBAR_HEIGHT);
 	entry->width = width; entry->height = height;
 	entry->dx = left - x; entry->dy = top - y;
-	Video_Atari_EncodePlanarStrided((uint8 *)GFX_Screen_Get_ByIndex(SCREEN_1) +
-	    top * SCREEN_WIDTH + left, SCREEN_WIDTH, pixels, width, height);
+	Video_Atari_EncodePlanarStrided(GUI_Sidebar_CaptureAt(left, top), SIDEBAR_WIDTH, pixels, width, height);
 	if (masks != NULL)
 		Video_Atari_ExpandSpriteMasks(pixels, expanded, masks, width, height);
 	entry->code = GUI_Sidebar_StoreAssetBlit(pixels, expanded, width, height);
@@ -229,6 +242,7 @@ void GUI_Sidebar_Free(void)
 	s_repairBackgroundCode = NULL;
 	s_titleBackgroundCode = NULL;
 	s_assetUsed = 0;
+	s_assetPaletteConfirmed = false;
 	s_caption = NULL;
 	s_captionWidget = NULL;
 	for (i = 0; i < SIDEBAR_SPRITES; i++) {
@@ -247,7 +261,7 @@ void GUI_Sidebar_Begin(bool force)
 	VARIABLE_NOT_USED(force);
 	assert(Video_Atari_CursorDirect() && !s_active);
 	if (s_assetUsed == 0 && Video_Atari_ViewportBlitter())
-		GUI_Sidebar_Preload();
+		GUI_Sidebar_PrepareBank();
 	s_dst = Video_Atari_LiveBegin(SIDEBAR_X, SIDEBAR_Y, SIDEBAR_WIDTH, SIDEBAR_HEIGHT);
 	s_stride = VIDEO_ATARI_LIVE_STRIDE;
 	s_active = true;
@@ -374,10 +388,7 @@ bool GUI_Sidebar_WidgetBorder(uint16 widgetIndex, uint16 borderType, bool presse
 		GUI_Sidebar_CaptureBegin();
 		GUI_Widget_DrawBorder(widgetIndex, borderType, pressed);
 		GUI_Sidebar_CaptureEnd();
-		for (uint16 row = 0; row < SIDEBAR_HEIGHT; row++)
-			memcpy(s_chrome + row * SIDEBAR_WIDTH,
-			    (uint8 *)GFX_Screen_Get_ByIndex(SCREEN_1) +
-			    (SIDEBAR_Y + row) * SCREEN_WIDTH + SIDEBAR_X, SIDEBAR_WIDTH);
+		memcpy(s_chrome, s_capture, SIDEBAR_WIDTH * SIDEBAR_HEIGHT);
 		GUI_Sidebar_AssetLoad(&s_sidebar.background, x, y, SIDEBAR_X, SIDEBAR_Y,
 		    SIDEBAR_WIDTH, SIDEBAR_HEIGHT, NULL);
 	}
@@ -474,7 +485,8 @@ bool GUI_Sidebar_DamageGauge(void)
 		uint16 height;
 		GUI_Sidebar_CaptureBegin();
 		GUI_DrawBorder(292, 51, 26, 9, 1, false);
-		GUI_DrawSprite(SCREEN_ACTIVE, g_sprites[27], 27, GUI_SPRITE_COLOUR_EMBEDDED, 292, 60, 0, 0);
+		GUI_DrawSpriteToBuffer(s_capture, SIDEBAR_WIDTH, SIDEBAR_HEIGHT, g_sprites[27],
+		    292 - SIDEBAR_X, 60 - SIDEBAR_Y);
 		GUI_DrawText_Wrapper(label, 296, 65, 29, 0, 0x11);
 		GUI_TextState_Get(&text);
 		height = 65 + text.font->height - 51;
@@ -988,11 +1000,11 @@ static void GUI_Sidebar_PrepareAssets(void)
 	}
 }
 
-void GUI_Sidebar_Preload(void)
+static void GUI_Sidebar_PrepareBank(void)
 {
 	GUITextState text, chunky;
-	Screen screen;
-	uint8 *saved;
+	const size_t stripBytes = SIDEBAR_WIDTH * SIDEBAR_HEIGHT;
+	bool borrowed;
 	const Widget *repair;
 
 	if (!Video_Atari_CursorDirect() || !Video_Atari_ViewportBlitter() ||
@@ -1006,16 +1018,18 @@ void GUI_Sidebar_Preload(void)
 	chunky.planarAllowed = false;
 	GUI_TextState_Set(&chunky);
 	GUI_Sidebar_Free();
-	saved = malloc(SCREEN_WIDTH * SCREEN_HEIGHT + 2 * SIDEBAR_WIDTH * SIDEBAR_HEIGHT);
-	if (saved == NULL) {
+	s_assetPaletteGeneration = Video_Atari_GetPaletteGeneration();
+	s_capture = Video_Atari_BorrowModalScratch();
+	borrowed = s_capture != NULL;
+	if (!borrowed) s_capture = malloc(3 * stripBytes);
+	if (s_capture == NULL) {
 		Error("Out of memory for sidebar chunky workspace\n");
 		exit(1);
 	}
-	memcpy(saved, GFX_Screen_Get_ByIndex(SCREEN_1), SCREEN_WIDTH * SCREEN_HEIGHT);
-	s_chrome = saved + SCREEN_WIDTH * SCREEN_HEIGHT;
-	s_buttonTemplate = s_chrome + SIDEBAR_WIDTH * SIDEBAR_HEIGHT;
+	memset(s_capture, 0, stripBytes);
+	s_chrome = s_capture + stripBytes;
+	s_buttonTemplate = s_chrome + stripBytes;
 	s_template.ready = false;
-	screen = GFX_Screen_SetActive(SCREEN_1);
 	/* Setup selects asset interception only; it never opens a live screen/list batch. */
 	s_active = s_batch = s_preparing = true;
 	GUI_DrawText_Wrapper(NULL, 0, 0, 15, 0, 0x11);
@@ -1033,13 +1047,24 @@ void GUI_Sidebar_Preload(void)
 		else if (band == 1) s_titleBackgroundCode = compiled;
 		else s_repairBackgroundCode = compiled;
 	}
-	memcpy(GFX_Screen_Get_ByIndex(SCREEN_1), saved, SCREEN_WIDTH * SCREEN_HEIGHT);
-	free(saved);
+	if (borrowed) Video_Atari_ReleaseModalScratch();
+	else free(s_capture);
+	s_capture = NULL;
 	s_chrome = NULL;
 	s_buttonTemplate = NULL;
 	s_template.ready = false;
-	GFX_Screen_SetActive(screen);
 	GUI_TextState_Set(&text);
 	/* Preparation has not replaced any pixels of the visible panel. */
 	s_valid = false;
+}
+
+void GUI_Sidebar_Preload(void)
+{
+	/* Lazy draws can prepare assets before the battlefield palette is installed.
+	 * Confirm the bank here, after the fade; subsequent modal returns reuse it. */
+	if (s_assetUsed != 0 && !s_assetPaletteConfirmed &&
+	    s_assetPaletteGeneration != Video_Atari_GetPaletteGeneration())
+		GUI_Sidebar_Free();
+	GUI_Sidebar_PrepareBank();
+	s_assetPaletteConfirmed = s_assetUsed != 0;
 }

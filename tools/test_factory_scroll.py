@@ -8,25 +8,155 @@ import tempfile
 import unittest
 
 from tools.test_viewport_sprite_cache import function
+from tools.test_dither_preparation import run_harness
 
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class FactoryScrollTest(unittest.TestCase):
+    def test_retained_page_matches_factory_type_and_current_catalog(self):
+        source = (ROOT / "src/gui/gui.c").read_text()
+        start = source.index("typedef struct FactoryPageKey")
+        end = source.index("static bool GUI_FactoryWindow_MatchPage", start)
+        production = source[start:end] + function(source, "GUI_FactoryWindow_MatchPage")
+        run_harness(r"""
+#include <assert.h>
+#include <string.h>
+#include "types.h"
+#define max(a, b) ((a) > (b) ? (a) : (b))
+enum { UNIT_MAX = 8, STRUCTURE_MAX = 6, LIGHT = 3, HEAVY = 4 };
+static uint16 g_factoryWindowUpgradeCost;
+static uint8 g_playerHouseID;
+static bool g_factoryWindowConstructionYard;
+static struct { struct { int8 available; } o; }
+    g_table_unitInfo[UNIT_MAX], g_table_structureInfo[STRUCTURE_MAX];
+/* PRODUCTION */
+int main(void)
+{
+    FactoryPageKey key = {0};
+    g_table_unitInfo[1].o.available = 1;
+    g_table_unitInfo[4].o.available = -1;
+    g_factoryWindowUpgradeCost = 400;
+    assert(!GUI_FactoryWindow_MatchPage(&key, LIGHT));
+    s_factoryPageKey = key;
+    assert(GUI_FactoryWindow_MatchPage(&key, LIGHT));
+    assert(!GUI_FactoryWindow_MatchPage(&key, HEAVY));
+    g_table_unitInfo[4].o.available = 1;
+    assert(!GUI_FactoryWindow_MatchPage(&key, LIGHT));
+    g_table_unitInfo[4].o.available = -1;
+    g_factoryWindowUpgradeCost = 0;
+    assert(!GUI_FactoryWindow_MatchPage(&key, LIGHT));
+    return 0;
+}
+""".replace("/* PRODUCTION */", production))
+
+    def test_caption_and_stock_notice_do_not_use_chunky_on_ste(self):
+        source = (ROOT / "src/gui/gui.c").read_text()
+        production = "\n".join(function(source, name) for name in (
+            "GUI_FactoryWindow_DrawCaption", "GUI_FactoryWindow_UpdateDetails"))
+        run_harness(r"""
+#include <assert.h>
+#include <stddef.h>
+#include "types.h"
+#define TOS
+typedef enum { SCREEN_0, SCREEN_1, SCREEN_ACTIVE } Screen;
+typedef struct { int stringID_full, available; } ObjectInfo;
+typedef struct { ObjectInfo *objectInfo; int credits, amount; } FactoryWindowItem;
+enum { STR_COST_999, STR_COST_3D, STR_QTY_99, STR_QTY_2D };
+static Screen active;
+static bool native, restoreOK, s_factoryStatusBackgroundReady, g_factoryWindowStarport;
+static int g_factoryWindowSelected, hidden, text, copies, redraws, notices, row;
+static ObjectInfo info = {0, 3};
+static FactoryWindowItem item = {&info, 120, 2};
+static uint16 s_factoryStatusBackground[1];
+static bool Video_Atari_CursorDirect(void) { return native; }
+static bool GFX_Screen_IsActive(Screen screen) { return active == screen; }
+static Screen GFX_Screen_SetActive(Screen screen) {
+    Screen old = active;
+    assert(!native || screen != SCREEN_1);
+    active = screen;
+    return old;
+}
+static void GUI_Mouse_Hide_Safe(void) { hidden++; }
+static void GUI_Mouse_Show_Safe(void) { assert(hidden-- > 0); }
+static FactoryWindowItem *GUI_FactoryWindow_GetItem(int i) { assert(!i); return &item; }
+static const char *String_Get_ByIndex(int i) { (void)i; return "item"; }
+static int Font_GetStringWidth(const char *s) { assert(s); return 20; }
+static void GUI_DrawFilledRectangle(int x, int y, int r, int b, int c) {
+    assert(active == (native ? SCREEN_0 : SCREEN_1));
+    assert(x == 128 && y == 21 && c == 116);
+    assert(r == (native ? 309 : 310) && b == (native ? 34 : 35));
+}
+static void GUI_DrawText_Wrapper(const char *s, int x, int y, int fg, int bg, int flags, ...) {
+    assert(s && x >= 128 && y == 23 && fg == 12 && !bg && flags == 0x12);
+    assert(active == (native ? SCREEN_0 : SCREEN_1) && hidden == native);
+    text++;
+}
+static void GFX_Screen_Copy2(int x, int y, int dx, int dy, int w, int h,
+                            Screen src, Screen dst, bool skip) {
+    assert(!native && hidden && x == dx && y == dy && w == 182 && h == 14);
+    assert(src == SCREEN_1 && dst == SCREEN_0 && !skip);
+    copies++;
+}
+static int GUI_FactoryWindow_StockNoticeRow(const FactoryWindowItem *i) { assert(i == &item); return row; }
+static bool Video_Atari_PresentPlanarRect(const uint16 *src, int stride, int x, int y, int w, int h) {
+    assert(src == s_factoryStatusBackground && stride == 96 && x == 128 && y == 99);
+    assert(w == 184 && h == 9 && hidden && native);
+    return restoreOK;
+}
+static void GUI_FactoryWindow_DrawPlanarDetails(const FactoryWindowItem *i) {
+    assert(native && hidden && i == &item);
+    redraws++;
+}
+static void GUI_FactoryWindow_DrawStockNotice(int r) { assert(hidden && r == row); notices++; }
+static void GUI_Screen_Copy(int x, int y, int dx, int dy, int w, int h, Screen src, Screen dst) {
+    assert(!native && hidden && x == dx && y == row && dy == 99 && w == 23 && h == 9);
+    assert(src == SCREEN_1 && dst == SCREEN_ACTIVE);
+    copies++;
+}
+/* PRODUCTION */
+int main(void) {
+    native = true;
+    GUI_FactoryWindow_DrawCaption(NULL);
+    assert(text == 2 && !copies && !hidden);
+    g_factoryWindowStarport = true;
+    GUI_FactoryWindow_DrawCaption(NULL);
+    GUI_FactoryWindow_DrawCaption("Invoice");
+    assert(text == 6 && !copies && active == SCREEN_0 && !hidden);
+
+    row = 169;
+    GUI_FactoryWindow_UpdateDetails(&item);
+    s_factoryStatusBackgroundReady = true;
+    GUI_FactoryWindow_UpdateDetails(&item);
+    restoreOK = true;
+    GUI_FactoryWindow_UpdateDetails(&item);
+    assert(redraws == 2 && notices == 1 && !copies && !hidden);
+    native = false;
+    GUI_FactoryWindow_DrawCaption(NULL);
+    GUI_FactoryWindow_UpdateDetails(&item);
+    assert(copies == 2 && active == SCREEN_0 && !hidden);
+    return 0;
+}
+""".replace("/* PRODUCTION */", production))
+
     def test_scroll_source_and_arrow_navigation(self):
         gui = (ROOT / "src/gui/gui.c").read_text()
         clicks = (ROOT / "src/gui/widget_click.c").read_text()
         init = function(gui, "GUI_FactoryWindow_Init")
         capture = init.index("s_factoryWindowBackgroundColour = GFX_GetPixel(72, 23)")
-        self.assertLess(init.index("GFX_Screen_SetActive(SCREEN_1)"), capture)
+        self.assertLess(init.index("GFX_Screen_SetActive(drawScreen)"), capture)
         self.assertLess(capture, init.index("GUI_FactoryWindow_PrepareScrollList()"))
+        start = gui.rindex("enum {", 0, gui.index("FACTORY_SCROLL_X"))
+        constants = gui[start:gui.index("};", start) + 2]
         production = "\n".join([
             function(gui, "GUI_FactoryWindow_GetItem"),
             function(gui, "GUI_FactoryWindow_PrepareScrollList"),
+            "#ifdef TOS", constants, function(gui, "GUI_FactoryWindow_BuildPlanarScroll"), "#endif",
             function(gui, "GUI_FactoryWindow_PresentScrollFrame"),
             function(gui, "GUI_FactoryWindow_B495_0F30"),
             function(clicks, "GUI_FactoryWindow_ScrollList"),
+            function(clicks, "GUI_FactoryWindow_FailScrollList"),
             function(clicks, "GUI_Production_FinishNavigation"),
             function(clicks, "GUI_Production_Down_Click"),
             function(clicks, "GUI_Production_Up_Click"),
@@ -36,7 +166,9 @@ class FactoryScrollTest(unittest.TestCase):
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdarg.h>
+#include <stdlib.h>
 #include <string.h>
+#define min(a, b) ((a) < (b) ? (a) : (b))
 typedef uint8_t uint8;
 typedef uint16_t uint16;
 typedef int16_t int16;
@@ -60,27 +192,52 @@ static uint8 s_factoryWindowGraymapTbl[256], s_factoryWindowBackgroundColour;
 static Screen active;
 static unsigned mouseHides, frames, detailsDraws;
 static uint16 detailsTimeout;
-static int animationStep, animationBase;
+static int animationStep, animationBase, bounceStep;
 static bool native;
 
 static uint8 *display(void) { return native ? visible : screens[SCREEN_0]; }
 #ifdef TOS
 static bool s_factoryScrollPlanarReady;
+static uint16 s_factoryScrollBase;
+typedef struct { uint16 *pixels, width, height; } GUI_PlanarSprite;
 static uint32 g_timerSleep;
 static uint16 paletteGeneration;
 static unsigned encodes;
 static const uint16 *planarBase;
-static uint8 planarSource[200][48];
 static bool Video_Atari_CursorDirect(void) { return native; }
 static uint16 Video_Atari_GetPaletteGeneration(void) { return paletteGeneration; }
-static void *GFX_Screen_Get_ByIndex(Screen screen) { return screens[screen]; }
 static void Video_Atari_EncodePlanarStrided(const uint8 *src, uint16 stride, uint16 *pixels,
                                            uint16 width, uint16 height) {
-    assert(native && src == screens[SCREEN_1] + 64);
-    assert(width == 48 && height == 200 && stride == 320);
+    assert(native && width == 48 && height == 2 && stride == 48);
     encodes++;
     planarBase = pixels;
-    for (unsigned y = 0; y < height; y++) memcpy(planarSource[y], src + y * stride, width);
+    for (unsigned i = 0; i < width * height; i++) {
+        assert(src[i] == s_factoryWindowBackgroundColour);
+        pixels[i / 4] = (s_factoryWindowBackgroundColour & 15) * 0x1111u;
+    }
+}
+static bool GUI_PreparePlanarSprite(GUI_PlanarSprite *frame, const uint8 *sprite, uint16 x,
+    uint16 y, const uint8 *remap) {
+    unsigned item = 0;
+    while (item < 10 && sprite != g_sprites[item]) ++item;
+    assert(item < 10 && x == 8 && y >= 8 && y + 24 <= 192);
+    assert(remap == (objects[item].available == -1 ? s_factoryWindowGraymapTbl : NULL));
+    *frame = (GUI_PlanarSprite){calloc(15 * 24, sizeof(uint16)), 48, 24};
+    frame->pixels[0] = item;
+    return true;
+}
+static void Video_Atari_BlitPlanarSprite(uint16 *dst, uint16 stride, uint16 groups,
+    const uint16 *pixels, const uint16 *masks, uint16 w, uint16 h, int16 x) {
+    assert(stride == 12 && groups == 3 && w == 48 && h == 24 && x == 0 && masks == pixels + 12 * 24);
+    for (unsigned row = 0; row < h; row++)
+        for (unsigned col = 0; col < 32; col++) {
+            unsigned index = 8 + col, shift = 4 * (index % 4);
+            uint8 value = spriteData[pixels[0]][row * 32 + col];
+            uint16 *word = dst + row * stride + index / 4;
+            if (!value) continue;
+            if (objects[pixels[0]].available == -1) value = s_factoryWindowGraymapTbl[value];
+            *word = (*word & ~(15u << shift)) | ((value & 15) << shift);
+        }
 }
 #endif
 static Screen GFX_Screen_SetActive(Screen screen) {
@@ -141,19 +298,25 @@ static bool Video_Atari_PresentPlanarSubRect(const uint16 *pixels, uint16 stride
     if (animationStep) {
         frames++;
         assert((int)sourceY == 32 + animationStep * 2 * (int)frames);
+    } else if (bounceStep) {
+        ++frames;
+        assert((int)sourceY == 32 + bounceStep * (int)(frames <= 6 ? frames : 12 - frames));
     }
     for (unsigned row = 0; row < height; row++) {
         for (unsigned col = 0; col < width; col++) {
-            uint8 pixel = planarSource[sourceY + row][srcX + col];
+            unsigned index = srcX + col;
+            uint8 pixel = (pixels[row * 12 + index / 4] >> (4 * (index % 4))) & 15;
             uint8 expected = strip_pixel(animationStep ? animationBase : g_factoryWindowBase,
                                           col, sourceY + row);
-            assert(pixel == expected);
-            display()[(y + row) * 320 + x + col] = pixel;
+            assert(pixel == (expected & 15));
+            display()[(y + row) * 320 + x + col] = expected;
         }
     }
     return true;
 }
-static void Warning(const char *msg) { (void)msg; assert(false); }
+static void GUI_Atari_ArtworkError(const char *message, const char *source) {
+    (void)message; (void)source; abort();
+}
 #endif
 static void GFX_Screen_Copy2(int xs, int ys, int xd, int yd, int w, int h,
                              Screen source, Screen destination, bool skipNull) {
@@ -167,6 +330,9 @@ static void GFX_Screen_Copy2(int xs, int ys, int xd, int yd, int w, int h,
             for (int x = 0; x < w; x++)
                 assert(screens[source][(ys + y) * 320 + xs + x] ==
                        strip_pixel(animationBase, x, ys + y));
+    } else if (bounceStep) {
+        ++frames;
+        assert(ys == 32 + bounceStep * (int)(frames <= 6 ? frames : 12 - frames));
     }
     for (int y = 0; y < h; y++)
         memcpy(display() + (yd + y) * 320 + xd,
@@ -204,7 +370,7 @@ static void check_source(void) {
     assert(active == SCREEN_0 && mouseHides == 0);
     for (int y = 0; y < 200; y++)
         for (int x = 0; x < 320; x++)
-            if (x >= 72 && x <= 103)
+            if (!native && x >= 72 && x <= 103)
                 assert(screens[SCREEN_1][y * 320 + x] == strip_pixel(g_factoryWindowBase, x - 72, y));
             else
                 assert(screens[SCREEN_1][y * 320 + x] == before[y * 320 + x]);
@@ -246,10 +412,11 @@ static void click(bool down) {
     detailsDraws = 0;
 #ifdef TOS
     unsigned beforeEncodes = encodes;
+    bool needsBuild = !s_factoryScrollPlanarReady;
 #endif
     assert(down ? GUI_Production_Down_Click(&widget) : GUI_Production_Up_Click(&widget));
 #ifdef TOS
-    assert(encodes == beforeEncodes + (native && animationStep != 0));
+    assert(encodes == beforeEncodes + (native && animationStep != 0 && needsBuild));
 #endif
     assert(frames == (animationStep ? (native ? 16u : 32u) : 0u));
     assert((int)g_factoryWindowBase == oldBase + animationStep);
@@ -309,6 +476,11 @@ int main(void) {
         }
 #endif
         GUI_FactoryWindow_UpdateSelection(true);
+        bounceStep = -1;
+        frames = 0;
+        GUI_FactoryWindow_FailScrollList(bounceStep);
+        assert(frames == 12);
+        bounceStep = 0;
         check_source();
         check_display();
         for (unsigned i = 0; i < g_factoryWindowTotal + 3u; i++) click(true);

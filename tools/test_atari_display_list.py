@@ -16,6 +16,84 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class DisplayListTest(unittest.TestCase):
+    def test_solid_fill_preserves_edge_pixels_and_overlay_routes(self):
+        source = (ROOT / "src/video/video_atari.c").read_text()
+        harness = r"""
+#include <assert.h>
+#include <string.h>
+#include "types.h"
+#define ST_PLANAR_LINE_BYTES 160
+static uint16 canvas[4][80], expected[4][80];
+static bool overlays;
+static bool s_curVisible, s_curDrawn;
+static unsigned merged, flushed, restored, erased;
+static void Video_Atari_CursorEraseFull(void) { erased++; s_curDrawn = false; }
+static bool Video_Atari_Mono(void) { return false; }
+static void Video_Atari_MonoPenWords(uint8 pen, int16 x, int16 y, uint16 words[4])
+{ (void)pen; (void)x; (void)y; (void)words; assert(false); }
+static uint8 *Video_Atari_PlanarBase(void) { return (uint8 *)canvas; }
+static bool Video_Atari_PlanarOverlaysOverlap(uint8 *base, uint16 x, uint16 y, uint16 w, uint16 h)
+{ (void)base; (void)x; (void)y; (void)w; (void)h; return overlays || s_curDrawn; }
+static void Video_Atari_DisplayListFlush(void) { flushed++; }
+static void Video_Atari_RestoreTileCursor(void) { restored++; }
+/* HELPERS */
+static void Video_Atari_PlanarMergeGroup(uint8 *base, uint16 y, uint16 group,
+    uint16 mask, const uint16 pixels[4])
+{
+    assert(base == (uint8 *)canvas && (overlays || s_curDrawn) && flushed == 1);
+    merged++;
+    Video_Atari_PlanarMergePlain(&canvas[y][group * 4], mask, pixels);
+}
+/* FILL */
+int main(void)
+{
+    const uint16 widths[] = {1, 2, 15, 16, 17, 47, 48, 49, 256, 288, 320};
+    for (unsigned mode = 0; mode < 2; mode++)
+        for (unsigned x = 0; x < 32; x++)
+            for (unsigned i = 0; i < sizeof(widths)/sizeof(widths[0]); i++) {
+                unsigned w = widths[i];
+                if (x + w > 320) continue;
+                for (unsigned pen = 0; pen < 16; pen++) {
+                    for (unsigned row = 0; row < 4; row++)
+                        for (unsigned word = 0; word < 80; word++)
+                            canvas[row][word] = (uint16)(word * 62131u + row * 1237u);
+                    memcpy(expected, canvas, sizeof(canvas));
+                    for (unsigned row = 1; row < 3; row++)
+                        for (unsigned col = x; col < x + w; col++) {
+                            uint16 bit = 0x8000u >> (col & 15);
+                            for (unsigned p = 0; p < 4; p++) {
+                                uint16 *word = &expected[row][(col / 16) * 4 + p];
+                                if (pen & (1u << p)) *word |= bit;
+                                else *word &= (uint16)~bit;
+                            }
+                        }
+                    merged = flushed = restored = 0;
+                    overlays = mode != 0;
+                    Video_Atari_PlanarFill(x, 1, w, 2, pen);
+                    assert(!memcmp(canvas, expected, sizeof(canvas)));
+                    assert(merged == (overlays ? 2 * ((x + w + 15) / 16 - x / 16) : 0));
+                    assert(flushed == 1 && restored == 1);
+                }
+            }
+    overlays = false;
+    s_curDrawn = s_curVisible = true;
+    Video_Atari_CursorEraseHidden();
+    assert(s_curDrawn && erased == 0);
+    s_curVisible = false;
+    Video_Atari_CursorEraseHidden();
+    merged = flushed = restored = 0;
+    Video_Atari_PlanarFill(16, 1, 288, 2, 6);
+    assert(!s_curDrawn && erased == 1 && merged == 0);
+    return 0;
+}
+"""
+        helpers = "\n".join(function(source, name) for name in (
+            "Video_Atari_PlanarMergePlain", "Video_Atari_PlanarCopyGroup",
+            "Video_Atari_PenGroupWords", "Video_Atari_CursorEraseHidden",
+        ))
+        run_harness(harness.replace("/* HELPERS */", helpers).replace(
+            "/* FILL */", function(source, "Video_Atari_PlanarFill")))
+
     def test_cpu_cursor_handoff_with_an_active_display_list(self):
         viewport = (ROOT / "src/gui/viewport.c").read_text()
         start = viewport.index("\tif (planarViewport && s_tileCursorShown &&")

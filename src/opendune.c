@@ -557,24 +557,59 @@ static void Window_WidgetClick_Create(void)
 
 static void ReadProfileIni(const char *filename)
 {
-	char *source;
+	enum { KEY_BYTES = 2000, MAX_PROFILE_BYTES = 64500 };
+	char *source = NULL;
 	char *key;
 	char *keys;
 	char buffer[120];
 	uint16 locsi;
+	uint8 file;
+	uint32 bytes;
+	size_t sourceBytes, workspaceBytes;
+#ifdef TOS
+	bool borrowed = false;
+#endif
 
 	if (filename == NULL) return;
 	if (!File_Exists(filename)) return;
 
-	source = GFX_Screen_Get_ByIndex(SCREEN_1);
+	file = File_Open(filename, FILE_MODE_READ);
+	if (file == FILE_INVALID) return;
+	bytes = File_GetSize(file);
+	if (bytes > MAX_PROFILE_BYTES) {
+		Warning("%s is too large to load\n", filename);
+		File_Close(file);
+		return;
+	}
 
-	memset(source, 0, 32000);
-	File_ReadBlockFile(filename, source, GFX_Screen_GetSize_ByIndex(SCREEN_1));
+	sourceBytes = (size_t)bytes + 2;
+	/* The debug path may insert all default entries and both section headers. */
+	if (g_debugGame) sourceBytes += (2 * UNIT_MAX + STRUCTURE_MAX) * sizeof(buffer) + 32;
+	workspaceBytes = sourceBytes + KEY_BYTES;
+#ifdef TOS
+	if (Video_Atari_CursorDirect() && workspaceBytes <= ATARI_PLANAR_PAGE_BYTES) {
+		source = (char *)Video_Atari_BorrowModalScratch();
+		borrowed = source != NULL;
+	}
+#endif
+	if (source == NULL) source = malloc(workspaceBytes);
+	if (source == NULL) {
+		Warning("Out of memory loading %s\n", filename);
+		File_Close(file);
+		return;
+	}
 
-	keys = source + strlen(source) + 5000;
-	*keys = '\0';
+	if (File_Read(file, source, bytes) != bytes) {
+		Warning("Could not read all of %s\n", filename);
+		File_Close(file);
+		goto cleanup;
+	}
+	File_Close(file);
+	if (bytes != 0 && source[bytes - 1] != '\n') source[bytes++] = '\n';
+	source[bytes] = '\0';
+	keys = source + sourceBytes;
 
-	Ini_GetString("construct", NULL, keys, keys, 2000, source);
+	Ini_GetString("construct", NULL, NULL, keys, KEY_BYTES, source);
 
 	for (key = keys; *key != '\0'; key += strlen(key) + 1) {
 		ObjectInfo *oi = NULL;
@@ -599,8 +634,9 @@ static void ReadProfileIni(const char *filename)
 
 		if (oi == NULL) continue;
 
-		Ini_GetString("construct", key, buffer, buffer, 120, source);
+		Ini_GetString("construct", key, NULL, buffer, sizeof(buffer), source);
 		count = sscanf(buffer, "%hu,%hu,%hu,%hu,%hu,%hu,%hu,%hu", &buildCredits, &buildTime, &hitpoints, &fogUncoverRadius, &availableCampaign, &priorityBuild, &priorityTarget, &sortPriority);
+		if (count < 7) continue;
 		oi->buildCredits      = buildCredits;
 		oi->buildTime         = buildTime;
 		oi->hitpoints         = hitpoints;
@@ -634,9 +670,7 @@ static void ReadProfileIni(const char *filename)
 		}
 	}
 
-	*keys = '\0';
-
-	Ini_GetString("combat", NULL, keys, keys, 2000, source);
+	Ini_GetString("combat", NULL, NULL, keys, KEY_BYTES, source);
 
 	for (key = keys; *key != '\0'; key += strlen(key) + 1) {
 		uint16 damage;
@@ -644,7 +678,7 @@ static void ReadProfileIni(const char *filename)
 		uint16 fireDelay;
 		uint16 fireDistance;
 
-		Ini_GetString("combat", key, buffer, buffer, 120, source);
+		Ini_GetString("combat", key, NULL, buffer, sizeof(buffer), source);
 		String_Trim(buffer);
 		if (sscanf(buffer, "%hu,%hu,%hu,%hu", &fireDistance, &damage, &fireDelay, &movingSpeedFactor) < 4) continue;
 
@@ -661,14 +695,19 @@ static void ReadProfileIni(const char *filename)
 		}
 	}
 
-	if (!g_debugGame) return;
-
-	for (locsi = 0; locsi < UNIT_MAX; locsi++) {
+	for (locsi = 0; g_debugGame && locsi < UNIT_MAX; locsi++) {
 		const UnitInfo *ui = &g_table_unitInfo[locsi];
 
 		sprintf(buffer, "%*s%4d,%4d,%4d,%4d", 15 - (int)strlen(ui->o.name), "", ui->fireDistance, ui->damage, ui->fireDelay, ui->movingSpeedFactor);
 		Ini_SetString("combat", ui->o.name, buffer, source);
 	}
+
+cleanup:
+#ifdef TOS
+	if (borrowed) Video_Atari_ReleaseModalScratch();
+	else
+#endif
+		free(source);
 }
 
 /**
@@ -817,16 +856,26 @@ static void GameLoop_GameIntroAnimationMenu(void)
 		g_widgetProperties[13].yBase  = 160 - ((g_widgetProperties[21].height * g_fontCurrent->height) >> 1);
 		g_widgetProperties[13].height = (g_widgetProperties[21].height * g_fontCurrent->height) + 11;
 
-		if (File_Exists("TITLE.CPS")) Sprites_LoadImage("TITLE.CPS", SCREEN_1, NULL);
-		else Sprites_LoadImage(String_GenerateFilename("TITLE"), SCREEN_1, NULL);
-
 		GUI_Mouse_Hide_Safe();
 
-		GUI_ClearScreen(SCREEN_0);
+		{
+			const char *source = File_Exists("TITLE.CPS") ? "TITLE.CPS" : String_GenerateFilename("TITLE");
 
-		GUI_Screen_Copy(0, 0, 0, 0, SCREEN_WIDTH / 8, SCREEN_HEIGHT, SCREEN_1, SCREEN_0);
-
-		GUI_SetPaletteAnimated(g_palette1, 30);
+#ifdef TOS
+			if (Video_Atari_CursorDirect()) GUI_Atari_PresentArtwork(source, 30);
+#ifndef ATARI_ST_ONLY
+			else
+#endif
+#endif
+#ifndef ATARI_ST_ONLY
+			{
+				Sprites_LoadImage(source, SCREEN_1, NULL);
+				GUI_ClearScreen(SCREEN_0);
+				GUI_Screen_Copy(0, 0, 0, 0, SCREEN_WIDTH / 8, SCREEN_HEIGHT, SCREEN_1, SCREEN_0);
+				GUI_SetPaletteAnimated(g_palette1, 30);
+			}
+#endif
+		}
 
 		GUI_DrawText_Wrapper("V1.07", 319, 192, 133, 0, 0x231, 0x39);
 		GUI_DrawText_Wrapper(NULL, 0, 0, 0, 0, 0x22);
@@ -916,6 +965,38 @@ static void InGame_Numpad_Move(uint16 key)
 
 		default: return;
 	}
+}
+
+static void GameLoop_DissolveOnExit(void)
+{
+#ifdef TOS
+	if (Video_Atari_CursorDirect()) {
+		enum { STRIDE = SCREEN_WIDTH / 4 };
+		uint16 *page = (uint16 *)Video_Atari_BorrowModalScratch();
+		if (page != NULL) {
+			bool shown;
+
+			/* Two logical rows contain the full ST-High pen pattern. */
+			Video_Atari_PaintPlanar(page, STRIDE, 0, 0, SCREEN_WIDTH, 2,
+			    NULL, 0, Video_Atari_GetPalettePen(0), 0, 0);
+			for (uint16 rows = 2; rows < SCREEN_HEIGHT;) {
+				uint16 count = min(rows, SCREEN_HEIGHT - rows);
+				memcpy(page + (size_t)rows * STRIDE, page, (size_t)count * STRIDE * sizeof(*page));
+				rows += count;
+			}
+			shown = GUI_Screen_DissolvePlanarPage(page, 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, 8);
+			Video_Atari_ReleaseModalScratch();
+			if (shown) return;
+		}
+		Warning("Shutdown dissolve unavailable; clearing the planar screen directly\n");
+		Video_Atari_PresentFill(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, 0);
+		return;
+	}
+#endif
+	Widget_SetCurrentWidget(0);
+	GFX_Screen_SetActive(SCREEN_1);
+	GFX_ClearScreen(SCREEN_1);
+	GUI_Screen_FadeIn(g_curWidgetXBase, g_curWidgetYBase, g_curWidgetXBase, g_curWidgetYBase, g_curWidgetWidth, g_curWidgetHeight, SCREEN_1, SCREEN_0);
 }
 
 /**
@@ -1153,13 +1234,7 @@ static void GameLoop_Main(void)
 
 	GUI_Mouse_Hide_Safe();
 
-	Widget_SetCurrentWidget(0);
-
-	GFX_Screen_SetActive(SCREEN_1);
-
-	GFX_ClearScreen(SCREEN_1);
-
-	GUI_Screen_FadeIn(g_curWidgetXBase, g_curWidgetYBase, g_curWidgetXBase, g_curWidgetYBase, g_curWidgetWidth, g_curWidgetHeight, SCREEN_1, SCREEN_0);
+	GameLoop_DissolveOnExit();
 }
 
 /**
@@ -1441,6 +1516,9 @@ void Game_Prepare(void)
 	Tile *t;
 	int i;
 
+#ifdef TOS
+	Video_Atari_ForgetModalPage();
+#endif
 	g_validateStrictIfZero++;
 
 	oldSelectionType = g_selectionType;

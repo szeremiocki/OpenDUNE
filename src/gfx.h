@@ -17,8 +17,10 @@ enum {
 typedef enum Screen {
 	SCREEN_0 = 0,
 	SCREEN_1 = 1,
+#ifndef ATARI_ST_ONLY
 	SCREEN_2 = 2,
 	SCREEN_3 = 3,
+#endif
 	SCREEN_ACTIVE = -1
 } Screen;
 

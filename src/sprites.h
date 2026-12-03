@@ -58,7 +58,6 @@ extern uint16 *g_iconMap;
 extern uint8 **g_sprites;
 extern uint16 g_mouseSpriteIconIndex;
 
-extern uint8 *g_fileRgnclkCPS;
 extern void *g_fileRegionINI;
 extern uint16 *g_regions;
 
@@ -82,6 +81,10 @@ extern void Sprites_UnloadTiles(void);
 extern uint16 Sprites_LoadImage(const char *filename, Screen screenID, uint8 *palette);
 extern void Sprites_SetMouseSprite(uint16 x, uint16 y, const uint8 *sprite);
 extern void Sprites_CPS_LoadRegionClick(void);
+extern uint8 Sprites_CPS_RegionAt(uint16 x, uint16 y);
+#ifdef TOS
+extern void Sprites_CPS_FreeRegionClick(void);
+#endif
 extern bool Tile_IsUnveiled(uint16 spriteID);
 
 

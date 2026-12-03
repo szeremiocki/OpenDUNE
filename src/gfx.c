@@ -675,13 +675,13 @@ void GFX_InvalidateTileLut(void)
 }
 
 /* SCREEN_0 = 320x200 = 64000 = 0xFA00   The main screen buffer, 0xA0000 Video RAM in DOS Dune 2
- * SCREEN_1 = 64506 = 0xFBFA
- * SCREEN_2 = 320x200 = 64000 = 0xFA00
+ * SCREEN_1 = 64500 = 0xFBF4   Legacy back buffer
+ * SCREEN_2 = 320x200 = 64000 = 0xFA00   Legacy scratch
  * SCREEN_3 = 64781 = 0xFD0D    * NEVER ACTIVE * only used by legacy WSA playback */
 static const uint16 s_screenBufferSize[] = {
-	0xFA00, 0xFBF4, 0xFA00,
+	0xFA00,
 #ifndef ATARI_ST_ONLY
-	0xFD0D,
+	0xFBF4, 0xFA00, 0xFD0D,
 #endif
 };
 enum { GFX_SCREEN_BUFFER_COUNT = lengthof(s_screenBufferSize) };
@@ -719,6 +719,15 @@ void *GFX_Screen_GetActive(void)
 }
 #endif
 
+#ifdef ATARI_ST_ONLY
+static void GFX_RequireScreenBuffer(Screen screenID)
+{
+	if (screenID == SCREEN_0) return;
+	Error("Unexpected chunky screen access: screen %d\n", (int)screenID);
+	abort();
+}
+#endif
+
 /**
  * Returns the size of a screenbuffer.
  * @param screenID The screenID to get the size of.
@@ -728,6 +737,9 @@ uint16 GFX_Screen_GetSize_ByIndex(Screen screenID)
 {
 	if (screenID == SCREEN_ACTIVE)
 		screenID = s_screenActiveID;
+#ifdef ATARI_ST_ONLY
+	GFX_RequireScreenBuffer(screenID);
+#endif
 	assert(screenID >= 0 && screenID < GFX_SCREEN_BUFFER_COUNT);
 	return s_screenBufferSize[screenID];
 }
@@ -741,6 +753,9 @@ void *GFX_Screen_Get_ByIndex(Screen screenID)
 {
 	if (screenID == SCREEN_ACTIVE)
 		screenID = s_screenActiveID;
+#ifdef ATARI_ST_ONLY
+	GFX_RequireScreenBuffer(screenID);
+#endif
 	assert(screenID >= 0 && screenID < GFX_SCREEN_BUFFER_COUNT);
 	return s_screenBuffer[screenID];
 }
@@ -1058,13 +1073,16 @@ struct dirty_area * GFX_Screen_GetDirtyArea(Screen screenID)
  */
 void GFX_Init(void)
 {
+#ifndef ATARI_ST_ONLY
 	uint8 *screenBuffers;
 	uint32 totalSize = 0;
 	int i;
+#endif
 
 	/* init g_paletteActive with invalid values so first GFX_SetPalette() will be ok */
 	memset(g_paletteActive, 0xff, 3*256);
 
+#ifndef ATARI_ST_ONLY
 	for (i = 1; i < GFX_SCREEN_BUFFER_COUNT; i++) {
 		totalSize += GFX_Screen_GetSize_ByIndex(i);
 	}
@@ -1076,6 +1094,7 @@ void GFX_Init(void)
 
 		screenBuffers += GFX_Screen_GetSize_ByIndex(i);
 	}
+#endif
 
 	/* special case for SCREEN_0 which is the MCGA frame buffer */
 	s_screenBuffer[0] = Video_GetFrameBuffer(GFX_Screen_GetSize_ByIndex(0));
@@ -1090,7 +1109,9 @@ void GFX_Uninit(void)
 {
 	int i;
 
+#ifndef ATARI_ST_ONLY
 	free(s_screenBuffer[1]);
+#endif
 
 	for (i = 0; i < GFX_SCREEN_BUFFER_COUNT; i++) {
 		s_screenBuffer[i] = NULL;

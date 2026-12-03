@@ -48,8 +48,46 @@ static void GUI_Security_InstalledAssetError(const char *filename)
 	Crawcin();
 	exit(EXIT_FAILURE);
 }
+
+static void GUI_Security_DrawPlanarText(MentatNarration *strip, char *text)
+{
+	GUITextState style;
+
+	GUI_Mentat_SplitText(text, 304);
+	if (!GUI_Mentat_BeginNarration(strip, &style, text, 1))
+		GUI_Atari_ArtworkError("Cannot prepare the security question text.", NULL);
+	GUI_Mentat_PresentNarration(strip, &style, text);
+}
+
+typedef struct SecurityAnswerBackup {
+	uint8 *pixels;
+	uint16 x, y, width, height;
+} SecurityAnswerBackup;
+
+static void GUI_Security_SaveAnswerBox(SecurityAnswerBackup *box)
+{
+	uint16 right;
+
+	box->x = (g_curWidgetXBase - 1) << 3;
+	box->y = g_curWidgetYBase - 8;
+	box->width = (g_curWidgetWidth + 2) << 3;
+	box->height = g_curWidgetHeight + 16;
+	right = (box->x + box->width + 15) & ~15;
+	box->pixels = malloc((size_t)(right - (box->x & ~15)) * box->height / 2);
+	if (box->pixels == NULL ||
+	    !Video_Atari_PresentSave(box->x, box->y, box->width, box->height, box->pixels))
+		GUI_Atari_ArtworkError("Cannot save the security answer box background.", NULL);
+}
+
+static void GUI_Security_RestoreAnswerBox(SecurityAnswerBackup *box)
+{
+	if (!Video_Atari_PresentRestore(box->x, box->y, box->width, box->height, box->pixels))
+		GUI_Atari_ArtworkError("Cannot restore the security answer box background.", NULL);
+	free(box->pixels);
+}
 #endif
 
+#ifndef ATARI_ST_ONLY
 static void GUI_Security_DrawText(char *text)
 {
 	Screen oldScreenID;
@@ -79,6 +117,7 @@ static void GUI_Security_UndrawText(void)
 	GUI_Screen_Copy(0, 160, 0, 0, SCREEN_WIDTH / 8, 40, SCREEN_2, SCREEN_0);
 	GUI_Mouse_Show_Safe();
 }
+#endif
 
 static void GUI_Security_NormaliseText(char *str)
 {
@@ -123,38 +162,37 @@ bool GUI_Security_Show(void)
 	wsaHouseFilename = House_GetWSAHouseFilename(g_playerHouseID);
 	if (wsaHouseFilename == NULL) return true;
 
-	GUI_SetPaletteAnimated(g_palette2, 15);
-
 #ifdef TOS
 #ifndef ATARI_ST_ONLY
 	if (native)
 #endif
 	{
-		if (!Video_Atari_PresentEnter())
+		Screen previous = GFX_Screen_SetActive(SCREEN_0);
+		bool fadeIn = GUI_Mentat_BeginPlanarRoom();
+
+		if (!GUI_Mentat_PresentInstalledStill(wsaHouseFilename))
 			GUI_Security_InstalledAssetError(wsaHouseFilename);
-		Video_Atari_PresentPalette(g_palette1);
-		GUI_Mentat_Display(NULL, g_playerHouseID);
+		if (fadeIn) GUI_SetPaletteAnimated(g_palette1, 15);
+		Video_Atari_PresentLeave();
+		GUI_Mouse_Show_Safe();
+		GFX_Screen_SetActive(previous);
 	}
 #ifndef ATARI_ST_ONLY
 	else
 #endif
 #endif
 #ifndef ATARI_ST_ONLY
+	{
+		GUI_SetPaletteAnimated(g_palette2, 15);
 		GUI_Mentat_Display(wsaHouseFilename, g_playerHouseID);
+		GUI_Mouse_Hide_Safe();
+		GUI_Screen_Copy(0, 0, 0, 0, SCREEN_WIDTH / 8, SCREEN_HEIGHT, SCREEN_1, SCREEN_0);
+		GUI_Mouse_Show_Safe();
+		GUI_SetPaletteAnimated(g_palette1, 15);
+	}
 #endif
 
-	GUI_Mouse_Hide_Safe();
-	GUI_Screen_Copy(0, 0, 0, 0, SCREEN_WIDTH / 8, SCREEN_HEIGHT, SCREEN_1, SCREEN_0);
-	GUI_Mouse_Show_Safe();
-
 #ifdef TOS
-	if (native && !GUI_Mentat_PresentInstalledStill(wsaHouseFilename))
-		GUI_Security_InstalledAssetError(wsaHouseFilename);
-#endif
-	GUI_SetPaletteAnimated(g_palette1, 15);
-
-#ifdef TOS
-	if (native) Video_Atari_PresentLeave();
 	GUI_Mentat_PreparePlanarFrames();
 #endif
 	strncpy(g_readBuffer, String_Get_ByIndex(STR_SECURITY_TEXT_HARKONNEN + g_playerHouseID * 3), g_readBufferSize);
@@ -178,13 +216,25 @@ bool GUI_Security_Show(void)
 
 	oldCurrentWidget = Widget_SetCurrentWidget(8);
 
-	oldScreenID = GFX_Screen_SetActive(SCREEN_2);
+	oldScreenID = GFX_Screen_SetActive(
+#if defined(ATARI_ST_ONLY)
+	    SCREEN_0
+#elif defined(TOS)
+	    native ? SCREEN_0 : SCREEN_2
+#else
+	    SCREEN_2
+#endif
+	);
 
 	for (i = 0, valid = false; i < 3 && !valid; i++) {
 		const char *filename;
 		uint16 questionIndex;
 		uint32 tickWaitTill;
 		char buffer[81];
+#ifdef TOS
+		MentatNarration strip = {0};
+		SecurityAnswerBackup answerBox;
+#endif
 
 		questionIndex = Tools_RandomLCG_Range(0, questionsCount - 1) * 3 + STR_SECURITY_QUESTIONS;
 
@@ -218,15 +268,33 @@ bool GUI_Security_Show(void)
 #endif
 
 		strncpy(g_readBuffer, String_Get_ByIndex(questionIndex), g_readBufferSize);
-		GUI_Security_DrawText(g_readBuffer);
+#ifdef TOS
+		if (native) GUI_Security_DrawPlanarText(&strip, g_readBuffer);
+#ifndef ATARI_ST_ONLY
+		else
+#endif
+#endif
+#ifndef ATARI_ST_ONLY
+			GUI_Security_DrawText(g_readBuffer);
+#endif
 
 		g_interrogationTimer = g_timerGUI + (uint32)strlen(g_readBuffer) * 4;
 
 		Widget_SetCurrentWidget(9);
 
-		GUI_Mouse_Hide_Safe();
-		GUI_Screen_Copy(g_curWidgetXBase - 1, g_curWidgetYBase - 8, 0, 0, g_curWidgetWidth + 2, g_curWidgetHeight + 16, SCREEN_0, SCREEN_2);
-		GUI_Mouse_Show_Safe();
+#ifdef TOS
+		if (native) GUI_Security_SaveAnswerBox(&answerBox);
+#ifndef ATARI_ST_ONLY
+		else
+#endif
+#endif
+#ifndef ATARI_ST_ONLY
+		{
+			GUI_Mouse_Hide_Safe();
+			GUI_Screen_Copy(g_curWidgetXBase - 1, g_curWidgetYBase - 8, 0, 0, g_curWidgetWidth + 2, g_curWidgetHeight + 16, SCREEN_0, SCREEN_2);
+			GUI_Mouse_Show_Safe();
+		}
+#endif
 
 		GFX_Screen_SetActive(SCREEN_0);
 
@@ -242,13 +310,25 @@ bool GUI_Security_Show(void)
 		GUI_DrawText_Wrapper(NULL, 0, 0, 0, 0, 0x22);
 
 		Debug("Answer : %s\n", String_Get_ByIndex(questionIndex + 2));
-		GUI_EditBox(buffer, sizeof(buffer) - 1, 9, NULL, &GUI_Mentat_Tick, false, SCREEN_0);
+		GUI_EditBox(buffer, sizeof(buffer) - 1, 9, NULL, &GUI_Mentat_Tick, false, false);
 
-		GUI_Security_UndrawText();
-
-		GUI_Mouse_Hide_Safe();
-		GUI_Screen_Copy(0, 0, g_curWidgetXBase - 1, g_curWidgetYBase - 8, g_curWidgetWidth + 2, g_curWidgetHeight + 16, SCREEN_2, SCREEN_0);
-		GUI_Mouse_Show_Safe();
+#ifdef TOS
+		if (native) {
+			GUI_Mentat_EndNarration(&strip);
+			GUI_Security_RestoreAnswerBox(&answerBox);
+		}
+#ifndef ATARI_ST_ONLY
+		else
+#endif
+#endif
+#ifndef ATARI_ST_ONLY
+		{
+			GUI_Security_UndrawText();
+			GUI_Mouse_Hide_Safe();
+			GUI_Screen_Copy(0, 0, g_curWidgetXBase - 1, g_curWidgetYBase - 8, g_curWidgetWidth + 2, g_curWidgetHeight + 16, SCREEN_2, SCREEN_0);
+			GUI_Mouse_Show_Safe();
+		}
+#endif
 
 		GUI_Security_NormaliseText(buffer);
 
@@ -263,7 +343,15 @@ bool GUI_Security_Show(void)
 			valid = true;
 		}
 
-		GUI_Security_DrawText(g_readBuffer);
+#ifdef TOS
+		if (native) GUI_Security_DrawPlanarText(&strip, g_readBuffer);
+#ifndef ATARI_ST_ONLY
+		else
+#endif
+#endif
+#ifndef ATARI_ST_ONLY
+			GUI_Security_DrawText(g_readBuffer);
+#endif
 
 		tickWaitTill = g_timerGUI + (uint32)strlen(g_readBuffer) * 4;
 
@@ -281,7 +369,15 @@ bool GUI_Security_Show(void)
 			sleepIdle();
 		}
 
-		GUI_Security_UndrawText();
+#ifdef TOS
+		if (native) GUI_Mentat_EndNarration(&strip);
+#ifndef ATARI_ST_ONLY
+		else
+#endif
+#endif
+#ifndef ATARI_ST_ONLY
+			GUI_Security_UndrawText();
+#endif
 	}
 
 	Widget_SetCurrentWidget(oldCurrentWidget);

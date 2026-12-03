@@ -19,7 +19,7 @@ char *Ini_GetString(const char *category, const char *key, const char *defaultVa
 	char *current;
 	char *ret;
 
-	if (dest != NULL) {
+	if (dest != NULL && length != 0) {
 		*dest = '\0';
 		/* Set the default value in case we jump out early */
 		if (defaultValue != NULL) strncpy(dest, defaultValue, length);
@@ -66,6 +66,7 @@ char *Ini_GetString(const char *category, const char *key, const char *defaultVa
 				char *value;
 				char *lineEnd;
 
+				if (end - current < keyLength) break;
 				/* Check to see if there is nothing behind the key ('a' should not match 'aa') */
 				value = current + keyLength;
 				while (isspace((uint8)*value)) value++;
@@ -93,8 +94,9 @@ char *Ini_GetString(const char *category, const char *key, const char *defaultVa
 				if (lineEnd > end) break;
 
 				/* Copy the value */
-				if (dest != NULL) {
-					uint16 len = (uint16)(lineEnd - current);
+				if (dest != NULL && length != 0) {
+					size_t len = lineEnd - current;
+					if (len >= length) len = length - 1;
 					memcpy(dest, current, len);
 					*(dest + len) = '\0';
 
@@ -110,6 +112,7 @@ char *Ini_GetString(const char *category, const char *key, const char *defaultVa
 
 		ret = current;
 		if (dest == NULL) return ret;
+		if (length < 2) return ret;
 
 		/* Read all the keys from this section */
 		while (true) {
@@ -119,12 +122,16 @@ char *Ini_GetString(const char *category, const char *key, const char *defaultVa
 			lineEnd = strchr(current, '=');
 			if (lineEnd == NULL || lineEnd > end) break;
 
+			/* Leave room for this key's NUL and the two list terminators. */
+			if (lineEnd - current + 3 > length) break;
 			len = (uint16)(lineEnd - current);
 			memcpy(dest, current, len);
 			*(dest + len) = '\0';
 
 			String_Trim(dest);
-			dest += strlen(dest) + 1;
+			len = (uint16)strlen(dest) + 1;
+			dest += len;
+			length -= len;
 
 			/* Find the next line, ignoring all \r\n */
 			current = strchr(current, '\n');

@@ -1281,11 +1281,16 @@ bool WSA_DisplayFrame(void *wsa, uint16 frameNext, uint16 posX, uint16 posY, Scr
 #endif
 
 #ifdef WSA_ENABLE_LEGACY
-	if (header->flags.displayInBuffer) {
-		dst = (uint8 *)wsa + sizeof(WSAHeader);
-	} else {
-		dst = GFX_Screen_Get_ByIndex(screenID);
-		dst += posX + posY * SCREEN_WIDTH;
+#ifdef TOS
+	if (header->planar == NULL)
+#endif
+	{
+		if (header->flags.displayInBuffer) {
+			dst = (uint8 *)wsa + sizeof(WSAHeader);
+		} else {
+			dst = GFX_Screen_Get_ByIndex(screenID);
+			dst += posX + posY * SCREEN_WIDTH;
+		}
 	}
 #endif
 
@@ -1296,7 +1301,7 @@ bool WSA_DisplayFrame(void *wsa, uint16 frameNext, uint16 posX, uint16 posY, Scr
 #endif
 	    header->intro) {
 		WSAPlanarRecording *recording = header->planar;
-		if (GFX_Screen_Get_ByIndex(screenID) == GFX_Screen_Get_ByIndex(SCREEN_0)) {
+		if (screenID == SCREEN_0 || (screenID == SCREEN_ACTIVE && GFX_Screen_IsActive(SCREEN_0))) {
 			uint16 *screen = Video_Atari_LiveBegin(0, posY, SCREEN_WIDTH, header->height);
 			if (recording->screen != screen) {
 				WSA_RetainIntroFrame(header);
@@ -1397,7 +1402,7 @@ bool WSA_DisplayFrame(void *wsa, uint16 frameNext, uint16 posX, uint16 posY, Scr
 				Video_Atari_LiveEnd(0, posY, SCREEN_WIDTH, header->height);
 			return true;
 		}
-		if (GFX_Screen_Get_ByIndex(screenID) == GFX_Screen_Get_ByIndex(SCREEN_0) &&
+		if ((screenID == SCREEN_0 || (screenID == SCREEN_ACTIVE && GFX_Screen_IsActive(SCREEN_0))) &&
 		    !WSA_PresentPlanar(wsa, posX, posY, NULL, NULL, false)) {
 			Warning("Planar WSA %s: presentation failed\n", header->filename);
 			return false;

@@ -180,6 +180,35 @@ static void GUI_Widget_DrawRepairUpgrade(Widget *w, const Structure *s)
 }
 
 
+void GUI_Widget_TextButton_DrawCaption(const Widget *w, uint16 x, uint16 y)
+{
+	uint16 id = w->stringID;
+	uint8 colour = w->state.hover2 ? 231 : 232;
+	const char *text = GUI_String_Get_ByIndex(id);
+
+	if (id == STR_CANCEL || id == STR_PREVIOUS || id == STR_YES || id == STR_NO)
+		GUI_DrawText_Wrapper(text, x + w->width / 2, y + 2, colour, 0, 0x122);
+	else
+		GUI_DrawText_Wrapper(text, x + 3, y + 2, colour, 0, 0x22);
+}
+
+#ifdef TOS
+bool GUI_Widget_TextButton_RepaintHover(const Widget *w, uint16 x, uint16 y)
+{
+	if (!Video_Atari_CursorDirect() || !GFX_Screen_IsActive(SCREEN_0) ||
+	    w->drawModeNormal != DRAW_MODE_CUSTOM_PROC ||
+	    w->drawModeSelected != DRAW_MODE_CUSTOM_PROC ||
+	    w->drawModeDown != DRAW_MODE_CUSTOM_PROC ||
+	    w->drawParameterNormal.proc != GUI_Widget_TextButton_Draw ||
+	    w->drawParameterSelected.proc != GUI_Widget_TextButton_Draw ||
+	    w->drawParameterDown.proc != GUI_Widget_TextButton_Draw) return false;
+
+	/* The text and its glyph mask are unchanged; repaint just those pixels. */
+	GUI_Widget_TextButton_DrawCaption(w, x, y);
+	return true;
+}
+#endif
+
 /**
  * Draw a text button widget to the display, relative to its parent.
  *
@@ -191,11 +220,14 @@ void GUI_Widget_TextButton_Draw(Widget *w)
 	uint16 positionX, positionY;
 	uint16 width, height;
 	uint16 state;
-	uint8 colour;
+	bool planar = false;
 
 	if (w == NULL) return;
 
-	oldScreenID = GFX_Screen_SetActive(SCREEN_1);
+#ifdef TOS
+	planar = Video_Atari_CursorDirect();
+#endif
+	oldScreenID = GFX_Screen_SetActive(planar ? SCREEN_0 : SCREEN_1);
 
 	positionX = w->offsetX + (g_widgetProperties[w->parentID].xBase << 3);
 	positionY = w->offsetY +  g_widgetProperties[w->parentID].yBase;
@@ -208,17 +240,11 @@ void GUI_Widget_TextButton_Draw(Widget *w)
 	g_widgetProperties[19].height = height;
 
 	state  = (w->state.selected) ? 0 : 2;
-	colour = (w->state.hover2) ? 231 : 232;
 
 	GUI_Widget_DrawBorder(19, state, 1);
+	GUI_Widget_TextButton_DrawCaption(w, positionX, positionY);
 
-	if (w->stringID == STR_CANCEL || w->stringID == STR_PREVIOUS || w->stringID == STR_YES || w->stringID == STR_NO) {
-		GUI_DrawText_Wrapper(GUI_String_Get_ByIndex(w->stringID), positionX + (width / 2), positionY + 2, colour, 0, 0x122);
-	} else {
-		GUI_DrawText_Wrapper(GUI_String_Get_ByIndex(w->stringID), positionX + 3, positionY + 2, colour, 0, 0x22);
-	}
-
-	if (oldScreenID == SCREEN_0) {
+	if (!planar && oldScreenID == SCREEN_0) {
 		GUI_Mouse_Hide_InRegion(positionX, positionY, positionX + width, positionY + height);
 		GUI_Screen_Copy(positionX >> 3, positionY, positionX >> 3, positionY, width >> 3, height, SCREEN_1, SCREEN_0);
 		GUI_Mouse_Show_InRegion();
@@ -499,12 +525,16 @@ void GUI_Widget_TextButton2_Draw(Widget *w)
 	bool buttonDown;
 	bool flat = false;
 	bool readyButton = false;
+	bool planar = false;
 
 	if (w == NULL) return;
 
 	oldScreenID = SCREEN_ACTIVE;
 	if (GFX_Screen_IsActive(SCREEN_0)) {
-		oldScreenID = GFX_Screen_SetActive(SCREEN_1);
+#ifdef TOS
+		planar = Video_Atari_CursorDirect() && !GUI_Sidebar_Active();
+#endif
+		if (!planar) oldScreenID = GFX_Screen_SetActive(SCREEN_1);
 	}
 
 	stringID = w->stringID;
@@ -519,6 +549,9 @@ void GUI_Widget_TextButton2_Draw(Widget *w)
 	positionY = w->offsetY;
 	width     = w->width;
 	height    = w->height;
+
+	if (planar)
+		GUI_Mouse_Hide_InRegion(positionX - 1, positionY - 1, positionX + width + 1, positionY + height + 1);
 
 	colour = 0xF;
 	if (buttonSelected && !(buttonDown && flat)) {
@@ -546,6 +579,10 @@ void GUI_Widget_TextButton2_Draw(Widget *w)
 
 	w->shortcut = GUI_Widget_GetShortcut(*String_Get_ByIndex(stringID));
 
+	if (planar) {
+		GUI_Mouse_Show_InRegion();
+		return;
+	}
 #ifdef TOS
 	if (GUI_Sidebar_Active()) {
 		if (oldScreenID == SCREEN_0) GFX_Screen_SetActive(SCREEN_0);
@@ -1407,8 +1444,12 @@ void GUI_Widget_DrawBorder(uint16 widgetIndex, uint16 borderType, bool pressed)
 
 	uint16 colourSchemaIndex = (pressed) ? 2 : 0;
 	uint16 size;
+	bool cursor = GFX_Screen_IsActive(SCREEN_0);
+#ifdef TOS
+	cursor = cursor && g_sidebarChunkyCapture == NULL;
+#endif
 
-	if (GFX_Screen_IsActive(SCREEN_0)) {
+	if (cursor) {
 		GUI_Mouse_Hide_InRegion(left, top, left + width, top + height);
 	}
 
@@ -1421,7 +1462,7 @@ void GUI_Widget_DrawBorder(uint16 widgetIndex, uint16 borderType, bool pressed)
 		GUI_DrawBorder(left + size, top + size, width - (size * 2), height - (size * 2), colourSchemaIndex, false);
 	}
 
-	if (GFX_Screen_IsActive(SCREEN_0)) {
+	if (cursor) {
 		GUI_Mouse_Show_InRegion();
 	}
 }

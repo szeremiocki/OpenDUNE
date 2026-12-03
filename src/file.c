@@ -250,20 +250,16 @@ static FileInfo *FileInfo_Find_ByName(const char *filename, FileInfo **pakInfo)
 }
 
 #ifdef TOS
-bool File_ForEachGlobalWSA(bool (*visit)(const char *name, void *context), void *context)
+bool File_ForEachGlobalAsset(bool (*visit)(const char *name, void *context), void *context)
 {
 	FileInfoLinkedElem *loose;
 	PakFileInfoLinkedElem *packed;
 	for (loose = s_files_in_root; loose != NULL; loose = loose->next) {
-		const char *extension = strrchr(loose->info.filename, '.');
-		if (extension != NULL && !strcasecmp(extension, ".WSA") &&
-		    FileInfo_Find_ByName(loose->info.filename, NULL) == &loose->info &&
+		if (FileInfo_Find_ByName(loose->info.filename, NULL) == &loose->info &&
 		    !visit(loose->info.filename, context)) return false;
 	}
 	for (packed = s_files_in_pak; packed != NULL; packed = packed->next) {
-		const char *extension = strrchr(packed->info.filename, '.');
-		if (extension != NULL && !strcasecmp(extension, ".WSA") &&
-		    FileInfo_Find_ByName(packed->info.filename, NULL) == &packed->info &&
+		if (FileInfo_Find_ByName(packed->info.filename, NULL) == &packed->info &&
 		    !visit(packed->info.filename, context)) return false;
 	}
 	return true;

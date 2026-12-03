@@ -15,10 +15,296 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class ViewportPhaseReversalTest(unittest.TestCase):
+    def test_installed_cps_round_trip(self):
+        video = (ROOT / "src/video/video_atari.c").read_text()
+        rle = "\n".join(function(video, name) for name in (
+            "Video_Atari_PackPlanarRle", "Video_Atari_UnpackPlanarRle"))
+        harness = r"""
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include "types.h"
+#include "file.h"
+#include "video/atari_cps.h"
+#include "video/video.h"
+
+bool g_videoAtariMono;
+static FILE *input;
+static uint16 page[16000];
+uint8 File_Open_Ex(enum SearchDirectory dir, const char *name, uint8 mode) {
+    assert(dir == SEARCHDIR_GLOBAL_DATA_DIR && mode == FILE_MODE_READ);
+    input = fopen(name, "rb");
+    return input == NULL ? FILE_INVALID : 0;
+}
+void File_Close(uint8 index) { assert(index == 0); fclose(input); }
+uint32 File_Read(uint8 index, void *data, uint32 bytes) {
+    assert(index == 0);
+    return fread(data, 1, bytes, input);
+}
+uint32 File_GetSize(uint8 index) {
+    long pos = ftell(input), size;
+    assert(index == 0 && fseek(input, 0, SEEK_END) == 0);
+    size = ftell(input);
+    assert(fseek(input, pos, SEEK_SET) == 0);
+    return size;
+}
+FILE *fopendatadir(enum SearchDirectory dir, const char *name, const char *mode) {
+    assert(dir == SEARCHDIR_PERSONAL_DATA_DIR);
+    return fopen(name, mode);
+}
+void File_Delete_Personal(const char *name) { remove(name); }
+static unsigned encodedPaletteFirst;
+static bool credits, monoPolarity = true;
+void Video_Atari_SetOfflinePlanarPalette(const uint8 *palette, bool mono, bool polarity) {
+    assert(polarity);
+    if (credits) assert(palette[765] == 63 && palette[766] == 63 && palette[767] == 63);
+    encodedPaletteFirst = palette[0];
+    g_videoAtariMono = mono;
+}
+void Video_Atari_GetPlanarCacheInfo(VideoAtariPlanarCacheInfo *info) {
+    info->format = g_videoAtariMono ? 0x10001 | (monoPolarity ? 0x100 : 0) : 0x10004;
+}
+uint32 Video_Atari_PlanarMappingHash(const uint8 colours[32]) {
+    uint32 hash = 5381;
+    if (credits) assert(colours[0] == 1 && colours[255 / 8] == 128);
+    for (unsigned i = 0; i < 32; i++) hash = hash * 33 ^ colours[i];
+    return hash;
+}
+void Video_Atari_PreparePlanar(const AtariDitherSource *source,
+    const AtariDitherLookup *lookup, uint16 *out) {
+    if (credits) {
+        assert(lookup == NULL && source->width == 16 && source->stride == 16 && !source->originX);
+        for (unsigned y = 0; y < source->height; y++) {
+            const uint8 *row = source->pixels + y * 16;
+            unsigned phase = (source->originY + y) & (g_videoAtariMono ? 1 : 3);
+            assert(row[0] == 255);
+            for (unsigned x = 1; x < 16; x++) assert(row[x] == 0);
+            for (unsigned i = 0; i < 4; i++) out[y * 4 + i] = 0x100 * (phase + 1) + i;
+        }
+        return;
+    }
+    assert(lookup == NULL && source->width == 320 && source->height == 4);
+    memset(out, 0, 640);
+    for (unsigned i = 0; i < 1280; i++) {
+        unsigned pen = source->pixels[i] & 15;
+        if (source->pixels[i] >= 0xa0) pen ^= source->pixels[i] >> 4;
+        for (unsigned p = 0; p < 4; p++)
+            if (pen & (1u << p)) out[i / 16 * 4 + p] |= 0x8000u >> (i % 16);
+    }
+}
+uint8 Video_Atari_GetPalettePen(uint8 colour) { return (colour & 15) ^ (colour >> 4); }
+void Video_Atari_PaintPlanar(uint16 *dst, uint16 stride, uint16 x, uint16 y,
+    uint16 width, uint16 height, const uint16 *mask, uint16 maskStride,
+    uint8 pen, int16 originX, int16 originY) {
+    assert(stride == 80 && !x && !y && width == 320 && height == 4 && maskStride == 20);
+    assert(!originX && originY % 4 == 0 && dst == page + 80 * originY);
+    for (unsigned i = 0; i < 80; i++)
+        for (unsigned p = 0; p < 4; p++)
+            dst[i * 4 + p] = (dst[i * 4 + p] & ~mask[i]) |
+                ((pen & (1u << p)) ? mask[i] : 0);
+}
+void Video_Atari_MonoColourWords(uint8 colour, uint16 y, uint16 words[4]) {
+    (void)colour; (void)y; (void)words; assert(false);
+}
+void Video_Atari_MonoMaskWords(uint16 mask, uint16 words[4]) {
+    (void)mask; (void)words; assert(false);
+}
+/* RLE */
+static void check_credits_picture(void) {
+    static const uint8 packed[] = {0x83, 1, 0, 2, 0xFF, 0, 0, 0, 0, 0x80};
+    uint8 palette[768] = {0}, original[10 + 26 + sizeof(packed)] = {0};
+    uint16 w, h, dst[24];
+    FILE *file;
+    char name[13];
+
+    credits = true;
+    AtariCPS_SetCreditsWhite(palette);
+    assert(!AtariCPS_CreditsPictureName("CREDIT12.SHP", false, name));
+    assert(!AtariCPS_CreditsPictureName("CREDIT0.SHP", true, name));
+    assert(AtariCPS_CreditsPictureName("CREDIT11.SHP", true, name) && !strcmp(name, "CREDIT11.CRM"));
+    assert(!AtariCPS_CreditsPictureSize("CREDIT1.SHP", &w, &h));
+    for (unsigned mono = 0; mono <= 1; mono++) {
+        unsigned off = mono ? 10 : 4;
+        uint8 *sprite = original + off;
+        unsigned height = mono ? 2 : 146;
+        /* Modern raw record in mono, old Format80 record in colour. */
+        memset(original, 0, sizeof(original));
+        original[0] = 1;
+        original[2] = mono ? 8 : 4;
+        sprite[0] = mono ? 3 : 1;
+        sprite[2] = height;
+        sprite[3] = 3;
+        sprite[6] = 26 + (mono ? 6 : sizeof(packed));
+        sprite[8] = (uint8)(3 * height);
+        sprite[9] = (3 * height) >> 8;
+        sprite[11] = 255;
+        if (mono) {
+            memcpy(sprite + 26, packed + 1, 3);
+            memcpy(sprite + 29, packed + 1, 3);
+        } else {
+            memcpy(sprite + 26, packed, sizeof(packed));
+            /* Long overlapping copy of the first row. */
+            sprite[31] = (uint8)(3 * height - 3);
+            sprite[32] = (3 * height - 3) >> 8;
+        }
+        file = fopen("CREDIT1.SHP", "wb");
+        assert(file && fwrite(original, 1, off + sprite[6], file) == off + sprite[6] && !fclose(file));
+        assert(AtariCPS_InstallCreditsPicture("CREDIT1.SHP", palette, mono, true));
+        assert(AtariCPS_CreditsPictureSize("CREDIT1.SHP", &w, &h) && w == 3 && h == height);
+        memset(dst, 0x55, sizeof(dst));
+        assert(AtariCPS_LoadCreditsPicture("CREDIT1.SHP", dst + 1, 12, 16, 2, mono ? 32 : 27));
+        for (unsigned j = 0; j < 2; j++) {
+            unsigned phase = mono ? j : (27 + j) & 3;
+            for (unsigned i = 0; i < 4; i++)
+                assert(dst[j * 12 + 1 + (mono ? (i / 2) * 6 + i % 2 : i)] == 0x100 * (phase + 1) + i);
+        }
+        assert(dst[0] == 0x5555 && dst[5] == 0x5555 && dst[23] == 0x5555);
+        if (mono) {
+            monoPolarity = false;
+            assert(!AtariCPS_CreditsPictureSize("CREDIT1.SHP", &w, &h));
+            monoPolarity = true;
+        }
+        assert(AtariCPS_CreditsPictureName("CREDIT1.SHP", mono, name));
+        file = fopen(name, "ab");
+        assert(file && fputc(0, file) == 0 && !fclose(file));
+        assert(!AtariCPS_CreditsPictureSize("CREDIT1.SHP", &w, &h));
+        /* An overlong transparent run must not bleed into the next row. */
+        sprite[mono ? 28 : 29] = 3;
+        file = fopen("CREDIT1.SHP", "wb");
+        assert(file && fwrite(original, 1, off + sprite[6], file) == off + sprite[6] && !fclose(file));
+        assert(!AtariCPS_InstallCreditsPicture("CREDIT1.SHP", palette, mono, true));
+    }
+    credits = false;
+}
+static void check_page(unsigned house) {
+    for (unsigned i = 0; i < 64000; i++) {
+        unsigned colour = i == 0 ? 7 : i == 1 ? 0x93 : 0x92;
+        unsigned expected = house && i ? Video_Atari_GetPalettePen(colour + house * 16) : colour & 15;
+        unsigned pen = 0;
+        for (unsigned p = 0; p < 4; p++)
+            if (page[i / 16 * 4 + p] & (0x8000u >> (i % 16))) pen |= 1u << p;
+        assert(pen == expected);
+    }
+}
+static unsigned region(unsigned x, unsigned y) {
+    return x < 14 ? 0 : x < 100 ? (y % 27) + 1 : x < 303 ? 27 : 31;
+}
+static void check_region_map(void) {
+    static const uint8 cps[] = {8,250,0,0,0,250,0,0,0,0};
+    FILE *file = fopen("RGNCLK.CPS", "wb");
+    assert(file && fwrite(cps, 1, sizeof(cps), file) == sizeof(cps));
+    for (unsigned y = 0; y < 200; y++) {
+        for (unsigned x = 0; x < 320; x++) {
+            unsigned id = x >= 8 && x < 312 && y >= 24 && y < 144 ? region(x - 8, y - 24) : 255;
+            assert(fputc(id, file) == (int)id);
+        }
+    }
+    assert(!fclose(file));
+    assert(!AtariCPS_LoadRegionClick());
+    assert(AtariCPS_InstallRegionClick("RGNCLK.CPS"));
+    uint16 *map = AtariCPS_LoadRegionClick();
+    assert(map);
+    for (unsigned y = 0; y < 120; y++)
+        for (unsigned x = 0; x < 304; x++)
+            assert(AtariCPS_RegionAt(map, x, y) == region(x, y));
+    assert(!AtariCPS_RegionAt(map, 304, 0) && !AtariCPS_RegionAt(map, 0, 120));
+    free(map);
+    file = fopen(ATARI_REGION_CLICK_FILE, "rb+");
+    assert(file && !fseek(file, 4 + 121 * 2, SEEK_SET));
+    assert(fputc(0, file) == 0 && fputc(0, file) == 0 && !fclose(file));
+    assert(!AtariCPS_LoadRegionClick());
+    assert(AtariCPS_InstallRegionClick("RGNCLK.CPS"));
+    file = fopen(ATARI_REGION_CLICK_FILE, "rb");
+    assert(file && !fseek(file, 0, SEEK_END));
+    long length = ftell(file);
+    assert(!fclose(file) && length > 2 && !truncate(ATARI_REGION_CLICK_FILE, length - 2));
+    assert(!AtariCPS_LoadRegionClick());
+}
+static void check_banner_palette(void) {
+    /* A Format80 solid image with one embedded RGB entry. */
+    static const uint8 cps[] = {16,0,4,0,0,250,0,0,3,0, 63,0,0, 0xfe,0,250,7,0x80};
+    static const uint8 scenePalette[768] = {12};
+    FILE *file = fopen("MISC.GER", "wb");
+    assert(file && fwrite(cps, 1, sizeof(cps), file) == sizeof(cps) && !fclose(file));
+    for (unsigned mono = 0; mono < 2; mono++) {
+        uint8 palette[768];
+        memset(palette, 12, sizeof(palette));
+        assert(AtariCPS_Install("MISC.GER", scenePalette, mono, true, true, 0, 0, -1));
+        assert(encodedPaletteFirst == 63);
+        assert(AtariCPS_ReadPalette("MISC.GER", palette) && palette[0] == 63);
+        assert(AtariCPS_Install("MISC.GER", scenePalette, mono, true, false, 0, 0, -1));
+        assert(encodedPaletteFirst == 12 && AtariCPS_Load("MISC.GER", 0, page, NULL, NULL));
+        assert(AtariCPS_ReadPalette("MISC.GER", palette) && palette[0] == 63);
+        assert(!AtariCPS_LoadMasked("MISC.GER", page, NULL));
+    }
+}
+int main(void) {
+    check_region_map();
+    check_banner_palette();
+    static const uint8 palette[768];
+    /* A non-house pixel and two distinct house shades. */
+    static const uint8 original[] = {
+        16,0,4,0,0,250,0,0,0,0, 0x82,7,0x93,0xfe,254,249,0x92,0x80
+    };
+    uint8 header[12], remap[256], sample;
+    for (unsigned i = 0; i < sizeof(remap); i++) remap[i] = i;
+    FILE *file = fopen("SCREEN.CPS", "wb");
+    assert(file && fwrite(original, 1, sizeof(original), file) == sizeof(original));
+    assert(!fclose(file));
+    assert(AtariCPS_Install("SCREEN.CPS", palette, false, true, true, 0x90, 7, 1));
+    file = fopen("SCREEN.PCP", "rb");
+    assert(file && fread(header, 1, sizeof(header), file) == sizeof(header));
+    assert(!memcmp(header, "CPS2\x00\x01\x00\x04\x00\x01\x00\x00", sizeof(header)));
+    assert(!fclose(file));
+    for (unsigned house = 0; house < 3; house++) {
+        remap[0x92] = 0x92 + house * 16;
+        remap[0x93] = 0x93 + house * 16;
+        assert(AtariCPS_Load("SCREEN.CPS", house, page, remap, &sample) && sample == 0x93);
+        check_page(house);
+        assert(AtariCPS_LoadMasked("SCREEN.CPS", page, remap));
+        check_page(house);
+    }
+    assert(AtariCPS_Load("SCREEN.CPS", 0, page, NULL, NULL));
+    check_page(0);
+    file = fopen("SCREEN.PCP", "rb");
+    assert(file && !fseek(file, 0, SEEK_END));
+    long length = ftell(file);
+    assert(!fclose(file) && length > 0 && !truncate("SCREEN.PCP", length - 1));
+    assert(!AtariCPS_Load("SCREEN.CPS", 2, page, remap, &sample));
+    assert(!truncate("SCREEN.PCP", length - 6));
+    assert(!AtariCPS_Load("SCREEN.CPS", 2, page, remap, NULL));
+    assert(AtariCPS_Install("SCREEN.CPS", palette, true, true, true, 0, 0, -1));
+    assert(!AtariCPS_Load("SCREEN.CPS", 1, page, NULL, NULL));
+    assert(!AtariCPS_Load("SCREEN.CPS", 0, page, NULL, &sample));
+    assert(AtariCPS_Load("SCREEN.CPS", 0, page, NULL, NULL));
+    check_page(0);
+    file = fopen("SCREEN.PMP", "wb");
+    assert(file && !fclose(file) && !AtariCPS_Load("SCREEN.CPS", 0, page, NULL, NULL));
+    file = fopen("SCREEN.CPS", "wb");
+    assert(file && fwrite(original, 1, sizeof(original) - 1, file) == sizeof(original) - 1);
+    assert(!fclose(file) && !AtariCPS_Install("SCREEN.CPS", palette, true, true, true, 0, 0, -1));
+    check_credits_picture();
+}
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            c_file, binary = Path(directory) / "test.c", Path(directory) / "test"
+            c_file.write_text(harness.replace("/* RLE */", rle))
+            compiler = shlex.split(os.environ.get("CC", "cc"))
+            subprocess.run(compiler + ["-std=gnu17", "-Wall", "-Wextra", "-Werror",
+                                       "-DTOS", "-DATARI_WSA_INSTALLER", "-I", str(ROOT / "include"),
+                                       "-iquote", str(ROOT / "src"), str(c_file),
+                                       str(ROOT / "src/video/atari_cps.c"),
+                                       str(ROOT / "src/os/endian.c"), "-o", str(binary)], check=True)
+            subprocess.run([str(binary)], cwd=directory, check=True)
+
     def test_planar_page_rle(self):
         video = (ROOT / "src/video/video_atari.c").read_text()
         production = "\n".join((
+            function(video, "Video_Atari_PackPlanarRle"),
             function(video, "Video_Atari_PackPlanarRlePage"),
+            function(video, "Video_Atari_UnpackPlanarRle"),
             function(video, "Video_Atari_DecodePlanarRle"),
         ))
         harness = r"""
@@ -73,6 +359,8 @@ int main(void) {
 #include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 typedef uint8_t uint8;
 typedef uint16_t uint16;
@@ -80,13 +368,13 @@ typedef int Screen;
 enum { SCREEN_ACTIVE = -1, SCREEN_0, SCREEN_1, SCREEN_2,
        SCREEN_WIDTH = 320, SCREEN_HEIGHT = 200, HOUSE_INVALID = 255,
        STRUCTURE_SLAB_1x1 = 1, STRUCTURE_SLAB_2x2, STRUCTURE_WALL,
-       GUI_SPRITE_COLOUR_EMBEDDED = 254 };
+       GUI_SPRITE_COLOUR_EMBEDDED = 254, HOUSE_ORDOS = 2 };
 typedef struct { uint16 houseID, index, type; } PoolFindStruct;
 typedef struct { int unused; } Widget;
 typedef struct { struct { uint16 type; } o; } Structure;
 typedef struct { int unused; } Unit;
 static Screen active;
-static bool direct, cached, g_viewport_forceRedraw, g_textDisplayNeedsUpdate;
+static bool direct, g_viewport_forceRedraw, g_textDisplayNeedsUpdate;
 static uint8 front[152], back[152], sprite, *g_sprites[12], g_remap[256], g_palette1[768];
 static uint16 g_playerHouseID, g_playerCredits = 123;
 static Widget widgets[2], *g_widgetLinkedListHead = widgets;
@@ -95,16 +383,46 @@ static Screen GFX_Screen_SetActive(Screen screen) {
     Screen old = active; active = screen; return old;
 }
 #ifdef TOS
+static bool mono, missing, borrowed, ended;
+static uint16 scratch[16000];
+static void GUI_Widget_Viewport_CaptureMinimapRim(const uint16 *page) {
+    assert(borrowed && !missing && page == scratch && !copies);
+}
 static bool Video_Atari_CursorDirect(void) { return direct; }
+static bool Video_Atari_Mono(void) { return mono; }
 static void GUI_Sidebar_Invalidate(void) {}
 static bool GUI_PrepareCreditsCaption(void) { return true; }
 static void GUI_PresentCreditsCaption(void) { assert(active == SCREEN_0 && copies == 1); }
-static bool GUI_ScreenChromePresent(void) {
-    assert(hidden == 1 && active == SCREEN_0);
-    if (!cached) return false;
+static void Error(const char *format, ...) { (void)format; }
+static void PrepareEnd(void) {
+    assert(!borrowed && !loads && !copies && !ended);
+    ended = true;
+}
+static void Cconws(const char *text) { assert(ended); fputs(text, stdout); }
+static uint8 *Video_Atari_BorrowModalScratch(void) {
+    assert(hidden == 1 && active == SCREEN_0 && !borrowed);
+    borrowed = true;
+    return (uint8 *)scratch;
+}
+static void Video_Atari_ReleaseModalScratch(void) { assert(borrowed); borrowed = false; }
+static bool AtariCPS_Name(const char *source, bool monoMode, char name[13]) {
+    assert(!strcmp(source, "SCREEN.CPS"));
+    strcpy(name, monoMode ? "SCREEN.PMP" : "SCREEN.PCP");
+    return true;
+}
+static bool AtariCPS_Load(const char *name, uint16 house, uint16 *page, const uint8 *remap, uint8 *sample) {
+    assert(borrowed && !strcmp(name, "SCREEN.CPS") && !house && page == scratch);
+    assert(remap == (mono ? NULL : g_remap) && sample == NULL);
+    return !missing;
+}
+static bool Video_Atari_PresentPlanarRect(const uint16 *page, int stride,
+                                         int x, int y, int width, int height) {
+    assert(borrowed && !missing && page == scratch && stride == 160);
+    assert(!x && !y && width == 320 && height == 200);
     memset(front, 0, sizeof(front)); front[150] = 42; copies++;
     return true;
 }
+/* CHROME */
 static void GUI_Widget_Viewport_ShowMinimap(void) {}
 static void GUI_Sidebar_Preload(void) {}
 #endif
@@ -141,8 +459,8 @@ static Widget *GUI_Widget_Get_ByIndex(Widget *head, uint16 index) {
     assert(head == widgets && (index == 1 || index == 2)); return widgets + index - 1;
 }
 static void GUI_Widget_Draw(Widget *widget) {
-    assert((widget == widgets || widget == widgets + 1) && active == (cached ? SCREEN_0 : SCREEN_1));
-    if (cached) assert(copies == 1 && hidden == 1);
+    assert((widget == widgets || widget == widgets + 1) && active == (direct ? SCREEN_0 : SCREEN_1));
+    if (direct) assert(copies == 1 && hidden == 1);
     buttons++;
 }
 static Structure *Structure_Find(PoolFindStruct *find) {
@@ -169,7 +487,6 @@ static void GUI_SetPaletteAnimated(uint8 *palette, int ticks) {
 }
 static void GUI_Mouse_Show_Safe(void) {
     assert(hidden == 1);
-    if (direct && copies == 0) { hidden--; return; }
     assert(draws == 1);
     for (unsigned i = 0; i < 150; i++) assert(front[i] == i % 15 + 1);
     assert(front[150] == 42 && front[151] == (direct ? 44 : 43));
@@ -177,8 +494,19 @@ static void GUI_Mouse_Show_Safe(void) {
 }
 static void Input_History_Clear(void) {}
 /* PRODUCTION */
-int main(void) {
+int main(int argc, char **argv) {
     g_sprites[11] = &sprite;
+#ifdef TOS
+    g_remap[0x90] = 0x90;
+    if (argc > 1) {
+        direct = missing = true;
+        mono = !strcmp(argv[1], "mono");
+        GUI_DrawInterfaceAndRadar(SCREEN_0);
+        assert(false);
+    }
+#else
+    (void)argc; (void)argv;
+#endif
     for (unsigned machine = 0; machine < 2; machine++) {
 #ifdef TOS
         direct = machine != 0;
@@ -189,12 +517,11 @@ int main(void) {
         /* Both initial entry and return from a screen that replaced the battlefield.
          * No units exist to repair missing terrain after this function returns. */
         for (unsigned entry = 0; entry < 2; entry++) {
-            cached = direct && entry != 0;
             memset(front, 99, sizeof(front));
             draws = copies = hidden = loads = buttons = 0; active = SCREEN_2;
             GUI_DrawInterfaceAndRadar(SCREEN_0);
             assert(draws == 1 && copies == 1 && !hidden && active == SCREEN_2);
-            assert(loads == (unsigned)!cached && buttons == 2);
+            assert(loads == (unsigned)!direct && buttons == 2);
             assert(!g_viewport_forceRedraw && g_textDisplayNeedsUpdate);
         }
         if (!direct) {
@@ -209,6 +536,8 @@ int main(void) {
 }
 """
         harness = harness.replace("/* PRODUCTION */", function(gui, "GUI_DrawInterfaceAndRadar"))
+        harness = harness.replace("/* CHROME */", "\n".join(
+            function(gui, name) for name in ("GUI_Atari_ArtworkError", "GUI_ScreenChromePresent")))
         with tempfile.TemporaryDirectory(prefix="viewport-interface-redraw-") as directory:
             source = Path(directory) / "test.c"
             binary = Path(directory) / "test"
@@ -218,6 +547,12 @@ int main(void) {
                 subprocess.run([*compiler, "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror",
                                 *platform, str(source), "-o", str(binary)], check=True)
                 subprocess.run([str(binary)], check=True)
+                if platform:
+                    for mode, filename in (("colour", "SCREEN.PCP"), ("mono", "SCREEN.PMP")):
+                        failed = subprocess.run([str(binary), mode], capture_output=True, text=True)
+                        self.assertEqual(failed.returncode, 1)
+                        self.assertIn(f"Missing or unusable artwork: {filename}", failed.stdout)
+                        self.assertIn("Run INSTALL.TOS for this video mode.", failed.stdout)
 
     def test_row_preparation_matches_tile_scan(self):
         viewport = (ROOT / "src/gui/viewport.c").read_text()

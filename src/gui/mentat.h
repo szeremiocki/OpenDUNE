@@ -27,6 +27,21 @@ extern uint16 GUI_Mentat_SplitText(char *str, uint16 maxWidth);
 extern uint16 GUI_Mentat_Tick(void);
 
 #ifdef TOS
+/* Leaves present mode active and the mouse hidden; true if a fade-in is needed. */
+extern bool GUI_Mentat_BeginPlanarRoom(void);
+
+struct GUITextState;
+typedef struct MentatNarration {
+	uint8 *background;
+	uint16 mouseLeft, mouseTop, mouseRight, mouseBottom;
+	bool mouseRestricted;
+} MentatNarration;
+
+extern bool GUI_Mentat_BeginNarration(MentatNarration *strip, struct GUITextState *style,
+                                      const char *text, uint16 pages);
+extern void GUI_Mentat_PresentNarration(const MentatNarration *strip, const struct GUITextState *style,
+                                        const char *text);
+extern void GUI_Mentat_EndNarration(MentatNarration *strip);
 extern bool GUI_Mentat_PresentInstalledStill(const char *filename);
 extern bool GUI_Mentat_PlayInstalled(const char *filename, char *text);
 /* Prepare after installing the scene palette; free when leaving the scene. */
