@@ -32,6 +32,10 @@ The dedicated game plays installed planar WSA recordings only; its build omits
 the original WSA decoder and the recording encoder. `INSTALL.TOS` still
 contains both.
 
+The dedicated game has no chunky screen buffers. Screen IDs still route
+draws to the planar display; a legacy buffer lookup stops the game and logs
+the resolved screen ID and calling function in `error.log`.
+
 Run `INSTALL.TOS` from the directory containing the game and `DATA`.
 Choose `C` for colour (`.PWS`), `M` for mono (`.PWM`), or `B` for both.
 Enter selects only the current display mode. The installer prepares

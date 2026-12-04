@@ -95,10 +95,10 @@ static uint16 s_selectedHelpSubject;
 static uint16 s_numberHelpSubjects;
 
 #ifdef TOS
-static GUI_PlanarSprite s_planarFrames[MENTAT_PARTS][MENTAT_FRAMES];
-static uint16 s_framePaletteGeneration;
 static uint8 s_helpPageHouse;
 static bool s_helpPageRoomIntact;
+static GUI_PlanarSprite s_planarFrames[MENTAT_PARTS][MENTAT_FRAMES];
+static uint16 s_framePaletteGeneration;
 static struct MentatPlanarShoulder {
 	const uint8 *sprite;
 	uint16 *pixels;

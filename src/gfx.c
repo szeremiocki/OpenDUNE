@@ -18,15 +18,6 @@
 #include "os/common.h"
 #include "os/error.h"
 
-/* ENHANCEMENT -- Atari ST/STE "present mode": while a planar presentation
- * enclave is open (see Video_Atari_PresentEnter() in video/video_atari.c),
- * chunky SCREEN_0 is neither displayed nor maintained. Writes aimed at it
- * are converted straight into the planar screen instead. */
-#ifdef TOS
-#define GFX_IS_SCREEN0(screenID) \
-	(GFX_Screen_Get_ByIndex(screenID) == GFX_Screen_Get_ByIndex(SCREEN_0))
-#endif
-
 uint8 g_paletteActive[256 * 3];uint8 *g_palette1 = NULL;
 uint8 *g_palette2 = NULL;
 uint8 *g_paletteMapping1 = NULL;
@@ -678,14 +669,13 @@ void GFX_InvalidateTileLut(void)
  * SCREEN_1 = 64500 = 0xFBF4   Legacy back buffer
  * SCREEN_2 = 320x200 = 64000 = 0xFA00   Legacy scratch
  * SCREEN_3 = 64781 = 0xFD0D    * NEVER ACTIVE * only used by legacy WSA playback */
-static const uint16 s_screenBufferSize[] = {
-	0xFA00,
 #ifndef ATARI_ST_ONLY
-	0xFBF4, 0xFA00, 0xFD0D,
-#endif
+static const uint16 s_screenBufferSize[] = {
+	0xFA00, 0xFBF4, 0xFA00, 0xFD0D,
 };
 enum { GFX_SCREEN_BUFFER_COUNT = lengthof(s_screenBufferSize) };
 static void *s_screenBuffer[GFX_SCREEN_BUFFER_COUNT];
+#endif
 #ifdef GFX_STORE_DIRTY_AREA
 static bool s_screen0_is_dirty = false;
 static bool s_dirtySuppress = false;
@@ -720,10 +710,10 @@ void *GFX_Screen_GetActive(void)
 #endif
 
 #ifdef ATARI_ST_ONLY
-static void GFX_RequireScreenBuffer(Screen screenID)
+void *GFX_RejectChunkyScreen(Screen screenID, const char *caller)
 {
-	if (screenID == SCREEN_0) return;
-	Error("Unexpected chunky screen access: screen %d\n", (int)screenID);
+	Error("Unexpected chunky screen access: screen %d in %s (ST/STE build)\n",
+	    (int)GFX_Screen_Resolve(screenID), caller);
 	abort();
 }
 #endif
@@ -735,13 +725,13 @@ static void GFX_RequireScreenBuffer(Screen screenID)
  */
 uint16 GFX_Screen_GetSize_ByIndex(Screen screenID)
 {
-	if (screenID == SCREEN_ACTIVE)
-		screenID = s_screenActiveID;
 #ifdef ATARI_ST_ONLY
-	GFX_RequireScreenBuffer(screenID);
-#endif
+	GFX_RejectChunkyScreen(screenID, __func__);
+#else
+	screenID = GFX_Screen_Resolve(screenID);
 	assert(screenID >= 0 && screenID < GFX_SCREEN_BUFFER_COUNT);
 	return s_screenBufferSize[screenID];
+#endif
 }
 
 /**
@@ -749,16 +739,14 @@ uint16 GFX_Screen_GetSize_ByIndex(Screen screenID)
  * @param screenID The screenbuffer to get.
  * @return A pointer to the screenbuffer.
  */
+#ifndef ATARI_ST_ONLY
 void *GFX_Screen_Get_ByIndex(Screen screenID)
 {
-	if (screenID == SCREEN_ACTIVE)
-		screenID = s_screenActiveID;
-#ifdef ATARI_ST_ONLY
-	GFX_RequireScreenBuffer(screenID);
-#endif
+	screenID = GFX_Screen_Resolve(screenID);
 	assert(screenID >= 0 && screenID < GFX_SCREEN_BUFFER_COUNT);
 	return s_screenBuffer[screenID];
 }
+#endif
 
 /**
  * Change the current active screen to the new value.
@@ -1094,10 +1082,9 @@ void GFX_Init(void)
 
 		screenBuffers += GFX_Screen_GetSize_ByIndex(i);
 	}
-#endif
-
 	/* special case for SCREEN_0 which is the MCGA frame buffer */
 	s_screenBuffer[0] = Video_GetFrameBuffer(GFX_Screen_GetSize_ByIndex(0));
+#endif
 
 	s_screenActiveID = SCREEN_0;
 }
@@ -1107,15 +1094,15 @@ void GFX_Init(void)
  */
 void GFX_Uninit(void)
 {
+#ifndef ATARI_ST_ONLY
 	int i;
 
-#ifndef ATARI_ST_ONLY
 	free(s_screenBuffer[1]);
-#endif
 
 	for (i = 0; i < GFX_SCREEN_BUFFER_COUNT; i++) {
 		s_screenBuffer[i] = NULL;
 	}
+#endif
 }
 
 /**
@@ -1452,7 +1439,7 @@ void GFX_PutPixel(uint16 x, uint16 y, uint8 colour)
  */
 void GFX_Screen_Copy2(int16 xSrc, int16 ySrc, int16 xDst, int16 yDst, int16 width, int16 height, Screen screenSrc, Screen screenDst, bool skipNull)
 {
-	uint8 *src;
+	const uint8 *src;
 	uint8 *dst;
 
 	if (xSrc >= SCREEN_WIDTH) return;
@@ -1495,24 +1482,21 @@ void GFX_Screen_Copy2(int16 xSrc, int16 ySrc, int16 xDst, int16 yDst, int16 widt
 	if (width < 0 || width >= SCREEN_WIDTH) return;
 	if (height < 0 || height >= SCREEN_HEIGHT) return;
 
-	src = GFX_Screen_Get_ByIndex(screenSrc);
-	dst = GFX_Screen_Get_ByIndex(screenDst);
-
-	src += xSrc + ySrc * SCREEN_WIDTH;
-	dst += xDst + yDst * SCREEN_WIDTH;
-
 #ifdef TOS
 	/* Same skip-the-shadow-write experiment as GFX_Screen_Copy(): every
 	 * SCREEN_0-destination caller of this function turns out to source
 	 * from SCREEN_1 already (skipNull is never true for those calls), so
 	 * convert straight from the source buffer to planar and skip the
 	 * chunky write + dirty mark entirely. */
-	if (GFX_IS_SCREEN0(screenDst) && Video_Atari_CursorDirect() && !skipNull) {
+	if (GFX_Screen_Resolve(screenDst) == SCREEN_0 && Video_Atari_CursorDirect() && !skipNull) {
+		src = (const uint8 *)GFX_Screen_Get_ByIndex(screenSrc) + xSrc + ySrc * SCREEN_WIDTH;
 		Video_Atari_PresentChunky(src, SCREEN_WIDTH, xDst, yDst,
 		                          (uint16)width, (uint16)height);
 		return;
 	}
 #endif
+	src = (const uint8 *)GFX_Screen_Get_ByIndex(screenSrc) + xSrc + ySrc * SCREEN_WIDTH;
+	dst = (uint8 *)GFX_Screen_Get_ByIndex(screenDst) + xDst + yDst * SCREEN_WIDTH;
 
 	GFX_Screen_SetDirty(screenDst, xDst, yDst, xDst + width, yDst + height);
 
@@ -1599,7 +1583,7 @@ static void GFX_CopyRows(uint8 *dst, uint8 *src, uint16 width, int16 height)
 
 void GFX_Screen_Copy(int16 xSrc, int16 ySrc, int16 xDst, int16 yDst, int16 width, int16 height, Screen screenSrc, Screen screenDst)
 {
-	uint8 *src;
+	const uint8 *src;
 	uint8 *dst;
 
 	if (xSrc >= SCREEN_WIDTH) return;
@@ -1621,24 +1605,21 @@ void GFX_Screen_Copy(int16 xSrc, int16 ySrc, int16 xDst, int16 yDst, int16 width
 
 	if (width <= 0 || width > SCREEN_WIDTH) return;
 
-	src = GFX_Screen_Get_ByIndex(screenSrc);
-	dst = GFX_Screen_Get_ByIndex(screenDst);
-
-	src += xSrc + ySrc * SCREEN_WIDTH;
-	dst += xDst + yDst * SCREEN_WIDTH;
-
 #ifdef TOS
 	/* EXPERIMENT: skip the chunky SCREEN_0 shadow write entirely on
 	 * ST/STE direct-cursor builds -- convert straight from the source
 	 * buffer to planar instead. Anything that still reads SCREEN_0 back
 	 * later will see stale/garbage data; that is deliberately left
 	 * unaddressed for now to see what breaks. */
-	if (GFX_IS_SCREEN0(screenDst) && Video_Atari_CursorDirect()) {
+	if (GFX_Screen_Resolve(screenDst) == SCREEN_0 && Video_Atari_CursorDirect()) {
+		src = (const uint8 *)GFX_Screen_Get_ByIndex(screenSrc) + xSrc + ySrc * SCREEN_WIDTH;
 		Video_Atari_PresentChunky(src, SCREEN_WIDTH, xDst, yDst,
 		                          (uint16)width, (uint16)height);
 		return;
 	}
 #endif
+	src = (const uint8 *)GFX_Screen_Get_ByIndex(screenSrc) + xSrc + ySrc * SCREEN_WIDTH;
+	dst = (uint8 *)GFX_Screen_Get_ByIndex(screenDst) + xDst + yDst * SCREEN_WIDTH;
 
 	GFX_Screen_SetDirty(screenDst, xDst, yDst, xDst + width, yDst + height);
 	if (width == SCREEN_WIDTH) {
@@ -1653,7 +1634,7 @@ void GFX_Screen_Copy(int16 xSrc, int16 ySrc, int16 xDst, int16 yDst, int16 width
 	 * the same rectangle to the planar screen right away instead of
 	 * leaving it to the per-tick c2p pass. It clears the dirty blocks it
 	 * covered itself (it may widen the rectangle first). */
-	if (GFX_IS_SCREEN0(screenDst)) {
+	if (GFX_Screen_Resolve(screenDst) == SCREEN_0) {
 		Video_Atari_PresentChunky(dst, SCREEN_WIDTH, xDst, yDst,
 		                          (uint16)width, (uint16)height);
 	}
@@ -1731,7 +1712,7 @@ void GFX_ClearScreen(Screen screenID)
 	 * SCREEN_1 -- silently repainting the whole screen from SCREEN_1 and
 	 * erasing anything drawn straight-to-planar afterward (borders, text)
 	 * that SCREEN_1 never mirrored. */
-	if (GFX_IS_SCREEN0(screenID) && Video_Atari_CursorDirect()) {
+	if (GFX_Screen_Resolve(screenID) == SCREEN_0 && Video_Atari_CursorDirect()) {
 		Video_Atari_PresentFill(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, 0);
 		return;
 	}
@@ -1756,7 +1737,7 @@ void GFX_ClearBlock(Screen index)
 	 * SCREEN_1 -- silently repainting the whole screen from SCREEN_1 and
 	 * erasing anything drawn straight-to-planar afterward (borders, text)
 	 * that SCREEN_1 never mirrored. */
-	if (GFX_IS_SCREEN0(index) && Video_Atari_CursorDirect()) {
+	if (GFX_Screen_Resolve(index) == SCREEN_0 && Video_Atari_CursorDirect()) {
 		Video_Atari_PresentFill(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, 0);
 		return;
 	}

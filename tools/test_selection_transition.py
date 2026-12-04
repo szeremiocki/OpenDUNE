@@ -15,6 +15,47 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class SelectionTransitionTest(unittest.TestCase):
+    def test_dedicated_atari_rejects_all_chunky_screen_access(self):
+        source = (ROOT / "src/gfx.c").read_text()
+        production = "\n".join(function(source, name) for name in (
+            "GFX_RejectChunkyScreen", "GFX_Screen_GetSize_ByIndex"))
+        harness = r"""
+#include <stdio.h>
+#include <stdlib.h>
+#include "types.h"
+#include "gfx.h"
+Screen g_screenActiveID = SCREEN_1;
+#define Error(...) fprintf(stderr, __VA_ARGS__)
+/* PRODUCTION */
+static void LegacyDraw(Screen screen)
+{
+    (void)GFX_Screen_Get_ByIndex(screen);
+}
+int main(int argc, char **argv)
+{
+    if (argc > 1) {
+        int mode = atoi(argv[1]);
+        if (mode == 2) return GFX_Screen_GetSize_ByIndex(SCREEN_0);
+        LegacyDraw(mode == 0 ? SCREEN_0 : SCREEN_ACTIVE);
+    }
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="no-chunky-screen-") as directory:
+            c_file, binary = Path(directory) / "test.c", Path(directory) / "test"
+            c_file.write_text(harness.replace("/* PRODUCTION */", production))
+            compiler = shlex.split(os.environ.get("CC", "cc"))
+            subprocess.run([*compiler, "-std=c99", "-DNDEBUG", "-DATARI_ST_ONLY",
+                            "-I", str(ROOT / "include"), "-iquote", str(ROOT / "src"),
+                            str(c_file), "-o", str(binary)], check=True)
+            for mode, screen, caller in ((0, 0, "LegacyDraw"), (1, 1, "LegacyDraw"),
+                                         (2, 0, "GFX_Screen_GetSize_ByIndex")):
+                result = subprocess.run([str(binary), str(mode)], cwd=directory,
+                                        capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"Unexpected chunky screen access: screen {screen} in {caller}",
+                              result.stderr)
+
     def test_mentat_directory_survives_on_demand_topic_reads(self):
         source = (ROOT / "src/gui/mentat.c").read_text()
         production = "\n".join(function(source, name) for name in (

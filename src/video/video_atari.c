@@ -54,7 +54,9 @@ extern void Video_SwitchFPSDisplay(uint8 key);
 /* Chunky buffer. What a shame that the TT030 and Falcon030 have no
  * chunky 256 colors mode, that would spare us expensive chunky to planar
  * conversion. */
+#ifndef ATARI_ST_ONLY
 static uint8 * s_framebuffer = NULL;
+#endif
 
 /* offset to center the 320x200 image in 320x240 display */
 static uint32 s_center_image_offset = 0;
@@ -1592,11 +1594,13 @@ bool Video_Init(int screen_magnification, VideoScaleFilter filter)
 	s_blitterHalftonePattern = NULL;
 	Video_Atari_CursorInitStorage();
 
+#ifndef ATARI_ST_ONLY
 	s_framebuffer = calloc(1, SCREEN_WIDTH * (SCREEN_HEIGHT + 4));
 	if (s_framebuffer == NULL) {
 		Error("Failed to allocate %d bytes.\n", SCREEN_WIDTH * (SCREEN_HEIGHT + 4));
 		return false;
 	}
+#endif
 
 	if (s_machine_type == MCH_ST || s_machine_type == MCH_STE || s_machine_type == MCH_MEGA_STE) {
 		enum { ALIGNMENT = 256 };
@@ -1605,8 +1609,10 @@ bool Video_Init(int screen_magnification, VideoScaleFilter filter)
 		if (address == -32) address = Malloc(bytes);
 		if (address <= 0) {
 			Error("Cannot allocate the paired ST-RAM display pages.\n");
+#ifndef ATARI_ST_ONLY
 			free(s_framebuffer);
 			s_framebuffer = NULL;
+#endif
 			return false;
 		}
 		s_planarPageAllocation = (void *)address;
@@ -1749,8 +1755,10 @@ void Video_Uninit(void)
 		s_savedCpuSpeed = -1;
 	}
 	g_consoleActive = true;
+#ifndef ATARI_ST_ONLY
 	free(s_framebuffer);
 	s_framebuffer = NULL;
+#endif
 	s_viewportBlitter = false;
 }
 
@@ -6848,5 +6856,9 @@ void Video_SetOffset(uint16 offset)
 void * Video_GetFrameBuffer(uint16 size)
 {
 	(void)size;
+#ifdef ATARI_ST_ONLY
+	return GFX_RejectChunkyScreen(SCREEN_0, __func__);
+#else
 	return s_framebuffer;
+#endif
 }

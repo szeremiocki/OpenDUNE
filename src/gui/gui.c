@@ -277,7 +277,6 @@ void GUI_DrawFilledRectangle(int16 left, int16 top, int16 right, int16 bottom, u
 		return;
 	}
 #endif
-	screen = GFX_Screen_GetActive();
 	if (left >= SCREEN_WIDTH) return;
 	if (left < 0) left = 0;
 
@@ -306,6 +305,7 @@ void GUI_DrawFilledRectangle(int16 left, int16 top, int16 right, int16 bottom, u
 		return;
 	}
 #endif
+	screen = GFX_Screen_GetActive();
 
 	screen += left + top * SCREEN_WIDTH;
 	for (y = 0; y < height; y++) {
@@ -1893,7 +1893,7 @@ void GUI_DrawSprite(Screen screenID, const uint8 *sprite, uint16 spriteID, uint8
 		flags &= ~DRAWSPRITE_FLAG_VIEWPORT_KEY;
 	}
 	if (windowID == 2 && Video_Atari_CursorDirect()) {
-		assert(GFX_Screen_Get_ByIndex(screenID) == GFX_Screen_Get_ByIndex(SCREEN_0));
+		assert(GFX_Screen_Resolve(screenID) == SCREEN_0);
 		GUI_ViewportPlanarSprite(sprite, spriteID, colourHouse, posX, posY, flags, &ap, layers, key);
 		va_end(ap);
 		return;
@@ -3159,9 +3159,6 @@ static void GUI_DrawSpriteInternal(Screen screenID, const uint8 *sprite, int16 p
 		top = 0;
 		bottom = targetHeight;
 	} else {
-		buf = GFX_Screen_Get_ByIndex(screenID);
-		buf += g_widgetProperties[windowID].xBase << 3;
-
 		width = g_widgetProperties[windowID].width << 3;
 		top = g_widgetProperties[windowID].yBase;
 		bottom = top + g_widgetProperties[windowID].height;
@@ -3309,8 +3306,7 @@ static void GUI_DrawSpriteInternal(Screen screenID, const uint8 *sprite, int16 p
 
 	/* move pointer to 1st pixel of 1st row to draw */
 #ifdef TOS
-	/* Must check the actual write target (screenID, already resolved into
-	 * buf above), not merely "is SCREEN_0 the currently active screen":
+	/* Check the actual write target, not merely the active screen:
 	 * callers such as GUI_FactoryWindow_PrepareScrollList() explicitly
 	 * target SCREEN_1 without ever switching the active screen away from
 	 * SCREEN_0, so GFX_Screen_IsActive(SCREEN_0) would be true even though
@@ -3318,7 +3314,7 @@ static void GUI_DrawSpriteInternal(Screen screenID, const uint8 *sprite, int16 p
 	 * SCREEN_1 draw into a stray write straight onto the visible planar
 	 * screen (seen as leftover sidebar/build-window graphics bleeding
 	 * into other screens, e.g. the CONST. YARD build panel). */
-	toPlanar = target == NULL && GFX_Screen_Get_ByIndex(screenID) == GFX_Screen_Get_ByIndex(SCREEN_0) && Video_Atari_CursorDirect() &&
+	toPlanar = target == NULL && GFX_Screen_Resolve(screenID) == SCREEN_0 && Video_Atari_CursorDirect() &&
 	           (flags & (DRAWSPRITE_FLAG_BLUR | DRAWSPRITE_FLAG_NO_PLANAR_DIRECT)) == 0 &&
 	           pixelCountPerRow > 0 && spriteHeight > 0 &&
 	           (uint32)pixelCountPerRow * (uint32)spriteHeight <= sizeof(spriteScratchStorage.bytes);
@@ -3355,6 +3351,8 @@ static void GUI_DrawSpriteInternal(Screen screenID, const uint8 *sprite, int16 p
 	} else
 #endif
 	{
+		if (target == NULL)
+			buf = (uint8 *)GFX_Screen_Get_ByIndex(screenID) + (g_widgetProperties[windowID].xBase << 3);
 		buf += posY * rowStride + posX;
 		if ((flags & DRAWSPRITE_FLAG_BOTTOMUP) != 0) {
 			buf += (spriteHeight - 1) * rowStride;
@@ -4505,6 +4503,11 @@ void GUI_DrawBorder(uint16 left, uint16 top, uint16 width, uint16 height, uint16
 	if (GUI_Sidebar_Active()) {
 		GUI_Sidebar_Fill(left, top + height, left, top + height, colourSchema[3] & 0xFF);
 		GUI_Sidebar_Fill(left + width, top, left + width, top, colourSchema[3] & 0xFF);
+		return;
+	}
+	if (GFX_Screen_IsActive(SCREEN_0) && Video_Atari_CursorDirect()) {
+		Video_Atari_PresentFill(left, top + height, 1, 1, colourSchema[3] & 0xFF);
+		Video_Atari_PresentFill(left + width, top, 1, 1, colourSchema[3] & 0xFF);
 		return;
 	}
 #endif
@@ -6369,6 +6372,34 @@ static void GUI_StrategicMap_ShowPlanarRect(const uint16 *page, uint16 x, uint16
 		GUI_Atari_ArtworkError("Cannot display strategic map artwork.", NULL);
 }
 
+static void GUI_StrategicMap_CapturePlanarFrame(uint16 *page)
+{
+	enum { STRIDE = SCREEN_WIDTH / 4, TOP = 24, BOTTOM = 144 };
+	const uint16 *live = Video_Atari_LiveBegin(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT);
+	bool mono = Video_Atari_Mono();
+
+	/* DUNERGN has no bezel, but pieces and arrows can extend outside its pane. */
+	memcpy(page, live, TOP * STRIDE * sizeof(*page));
+	memcpy(page + BOTTOM * STRIDE, live + BOTTOM * STRIDE,
+	    (SCREEN_HEIGHT - BOTTOM) * STRIDE * sizeof(*page));
+	for (uint16 y = TOP; y < BOTTOM; y++) {
+		uint16 *dst = page + y * STRIDE;
+		const uint16 *src = live + y * STRIDE;
+
+		if (mono) {
+			dst[0] = src[0];
+			dst[39] = src[39];
+			dst[40] = src[40];
+			dst[79] = src[79];
+		} else {
+			for (uint16 p = 0; p < 4; p++) {
+				dst[p] = (src[p] & 0xFF00) | (dst[p] & 0x00FF);
+				dst[76 + p] = (src[76 + p] & 0x00FF) | (dst[76 + p] & 0xFF00);
+			}
+		}
+	}
+}
+
 /* A NULL page targets the visible page (with the mouse already hidden). */
 static void GUI_StrategicMap_DrawPlanarSprite(uint16 *page, uint8 *sprite, uint16 x, uint16 y, const uint8 *remap)
 {
@@ -7141,6 +7172,7 @@ uint16 GUI_StrategicMap_Show(uint16 campaignID, bool win)
 			Video_Atari_ReleaseModalScratch();
 			GUI_Atari_ArtworkError("Missing or unusable artwork: ", "DUNERGN.CPS");
 		}
+		GUI_StrategicMap_CapturePlanarFrame(page);
 		GUI_StrategicMap_PrepareRegions(previousCampaignID, page);
 		if (GUI_StrategicMap_FastForwardToggleWithESC())
 			GUI_StrategicMap_ShowPlanarRect(page, 8, 24, 304, 120);

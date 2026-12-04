@@ -1427,7 +1427,7 @@ bool WSA_DisplayFrame(void *wsa, uint16 frameNext, uint16 posX, uint16 posY, Scr
 	 * Doing this here rather than in WSA_DrawFrame() covers the in-place
 	 * decode variant too, and runs after the SetDirty above rather than
 	 * before it. */
-	if (GFX_Screen_Get_ByIndex(screenID) == GFX_Screen_Get_ByIndex(SCREEN_0)) {
+	if (GFX_Screen_Resolve(screenID) == SCREEN_0) {
 		const uint8 *screen0 = GFX_Screen_Get_ByIndex(SCREEN_0);
 
 		Video_Atari_PresentChunky(screen0 + posY * SCREEN_WIDTH + posX,

@@ -38,8 +38,17 @@ static inline Screen GFX_Screen_SetActive(Screen screenID)
 extern Screen GFX_Screen_SetActive(Screen screenID);
 #endif
 extern bool GFX_Screen_IsActive(Screen screenID);
-extern uint16 GFX_Screen_GetSize_ByIndex(Screen screenID);
+static inline Screen GFX_Screen_Resolve(Screen screenID)
+{
+	return screenID == SCREEN_ACTIVE ? g_screenActiveID : screenID;
+}
+#ifdef ATARI_ST_ONLY
+extern void *GFX_RejectChunkyScreen(Screen screenID, const char *caller) __attribute__((noreturn));
+#define GFX_Screen_Get_ByIndex(screenID) GFX_RejectChunkyScreen((screenID), __func__)
+#else
 extern void *GFX_Screen_Get_ByIndex(Screen screenID);
+#endif
+extern uint16 GFX_Screen_GetSize_ByIndex(Screen screenID);
 
 #define GFX_Screen_GetActive() GFX_Screen_Get_ByIndex(SCREEN_ACTIVE)
 

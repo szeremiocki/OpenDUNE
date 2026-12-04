@@ -536,7 +536,7 @@ int main(void) {
         source = (ROOT / "src/gui/gui.c").read_text()
         production = "\n".join(function(source, name) for name in (
             "GUI_CopyPlanarTrim", "GUI_StrategicMap_ClearPanel",
-            "GUI_StrategicMap_PresentBackground"))
+            "GUI_StrategicMap_PresentBackground", "GUI_StrategicMap_CapturePlanarFrame"))
         harness = r"""
 #include <assert.h>
 #include <stdbool.h>
@@ -551,7 +551,7 @@ enum { HOUSE_HARKONNEN, HOUSE_ATREIDES, HOUSE_ORDOS };
 static int g_playerHouseID;
 static struct { int language; } g_config;
 static uint8 s_strategicMapTextBgColor, g_remap[256], g_monoWidgetRemap[256], g_palette1[768];
-static uint16 hidden[16000];
+static uint16 hidden[16000], visible[16000];
 static bool borrowed, nativeMode, mono, missing, paletteSet;
 static unsigned shows;
 static uint8 *Video_Atari_BorrowModalScratch(void) {
@@ -567,6 +567,10 @@ static void Video_Atari_PresentPalette(const uint8 *palette) {
     paletteSet = true;
 }
 static bool Video_Atari_Mono(void) { return mono; }
+static const uint16 *Video_Atari_LiveBegin(uint16 x, uint16 y, uint16 w, uint16 h) {
+    assert(x == 0 && y == 0 && w == SCREEN_WIDTH && h == SCREEN_HEIGHT);
+    return visible;
+}
 static unsigned raw(unsigned x, unsigned y) {
     if (x == 13 && (y == 0 || y == 96 || y == 120)) return 0x92;
     return (3 * x + 7 * y + x / 11 + y / 16) & 15;
@@ -649,11 +653,29 @@ static void GUI_SetPaletteAnimated(uint8 *palette, int ticks) {
     assert(palette == g_palette1 && ticks == 15 && nativeMode && !borrowed);
 }
 /* MAP */
+static void check_region_backing(void) {
+    memset(hidden, 0x5a, sizeof(hidden));
+    for (unsigned i = 0; i < 16000; i++) visible[i] = (uint16)(0x8421u + i * 19u);
+    GUI_StrategicMap_CapturePlanarFrame(hidden);
+    for (unsigned y = 0; y < 200; y++) {
+        for (unsigned i = 0; i < 80; i++) {
+            unsigned x = mono ? (i % 40) * 8 : (i / 4) * 16;
+            unsigned bitWidth = mono ? 2 : 1;
+            for (unsigned bit = 0; bit < 16; bit++) {
+                unsigned px = x + bit / bitWidth;
+                bool pane = y >= 24 && y < 144 && px >= 8 && px < 312;
+                uint16 expected = pane ? 0x5a5a : visible[y * 80 + i];
+                assert(((hidden[y * 80 + i] ^ expected) & (0x8000u >> bit)) == 0);
+            }
+        }
+    }
+}
 int main(int argc, char **argv) {
     (void)argv;
     missing = argc > 1;
     for (unsigned mode = 0; mode < 2; mode++) {
         mono = mode != 0;
+        check_region_backing();
         for (g_playerHouseID = 0; g_playerHouseID < 3; g_playerHouseID++) {
             for (unsigned i = 0; i < 256; i++) g_remap[i] = g_monoWidgetRemap[i] = i;
             g_remap[0x92] = 0x92 + 16 * g_playerHouseID;
@@ -1222,6 +1244,17 @@ static void exercise_ownership_flash(void) {
     GUI_StrategicMap_FlashPlanar(page, 1, data, &piece, 17, 30, 30, 3, arrowRemap);
     assert(flashTicks == 80 && !mouseDepth && !g_timerTimeout);
     assert(memcmp(page, before, sizeof(page)) && !memcmp(visible, before, sizeof(before)));
+
+    /* Erasure crosses the bottom boundary and restores exactly the saved scene. */
+    memset(visible, 0x5a, sizeof(visible));
+    for (unsigned p = 0; p < 4; p++) native_put(visible, 80, 155, 144, p, false);
+    memcpy(page, visible, sizeof(page));
+    GUI_Mouse_Hide_Safe();
+    GUI_StrategicMap_DrawPlanarSprite(NULL, &testArrow, 155, 144, arrowRemap);
+    assert(memcmp(visible, page, sizeof(page)));
+    GUI_StrategicMap_ShowPlanarRect(page, 155, 136, 16, 16);
+    GUI_Mouse_Show_Safe();
+    assert(!memcmp(visible, page, sizeof(page)));
     memset(visible, 0, sizeof(visible));
 }
 static void exercise_credits_dissolve(void) {
@@ -2350,11 +2383,15 @@ int main(void) {
 WidgetProperties g_widgetProperties[22] = {{0, 0, 40, 200, 0, 0, 0}};
 static uint8 screen[64000];
 static uint8 reference[96 * 48];
-static unsigned presents, dirty;
+static unsigned presents, dirty, chunkyLookups;
 static uint8 *s_spriteBatchBuf;
 static uint16 s_spriteBatchStride;
 static int16 s_spriteBatchOriginX, s_spriteBatchOriginY, s_spriteBatchW, s_spriteBatchH;
-void *GFX_Screen_Get_ByIndex(Screen screenID) { assert(screenID == SCREEN_0); return screen; }
+void *GFX_Screen_Get_ByIndex(Screen screenID) {
+    assert(screenID == SCREEN_0);
+    chunkyLookups++;
+    return screen;
+}
 #undef GFX_Screen_SetDirty
 void GFX_Screen_SetDirty(Screen screenID, uint16 left, uint16 top, uint16 right, uint16 bottom) {
     assert(screenID == SCREEN_0 && left < right && top < bottom);
@@ -2492,11 +2529,11 @@ int main(int argc, char **argv) {
     }
     memset(screen, 0x55, sizeof(screen));
     GUI_DrawSpriteInternal(SCREEN_0, sprite, 72, 152, 0, 0, NULL, NULL, 0, 0);
-    assert(presents == 1 && dirty == 0);
+    assert(presents == 1 && dirty == 0 && chunkyLookups == 0);
     for (unsigned i = 0; i < sizeof(screen); i++) assert(screen[i] == 0x55);
     GUI_DrawSpriteInternal(SCREEN_0, sprite, 72, 152, 0,
                            DRAWSPRITE_FLAG_NO_PLANAR_DIRECT, NULL, NULL, 0, 0);
-    assert(presents == 1 && dirty == 1);
+    assert(presents == 1 && dirty == 1 && chunkyLookups == 1);
     assert(screen[152 * 320 + 128] == 0x55); /* Transparent WSA overlap stays untouched. */
     s_mentatSprites[MENTAT_OTHER][0] = sprite;
     s_mentatSprites[MENTAT_MOUTH][4] = mouth; /* Palette index 2 decodes to zero. */
