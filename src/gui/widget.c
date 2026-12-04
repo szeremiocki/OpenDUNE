@@ -31,6 +31,7 @@ Widget *g_widgetMentatTail = NULL;
 Widget *g_widgetMentatScrollUp = NULL;
 Widget *g_widgetMentatScrollDown = NULL;
 Widget *g_widgetMentatScrollbar = NULL;
+static bool s_sidebarWidgetsHidden;
 
 /** Layout and other properties of the widgets. */
 WidgetProperties g_widgetProperties[22] = {
@@ -237,6 +238,20 @@ void GUI_Widget_MakeVisible(Widget *w)
 	GUI_Widget_Draw(w);
 }
 
+void GUI_Widget_SetSidebarWidgetsShown(bool shown)
+{
+	s_sidebarWidgetsHidden = !shown;
+#ifdef TOS
+	GUI_Widget_InvalidateIdleBattle();
+#endif
+}
+
+static bool GUI_Widget_IsHiddenByLayout(const Widget *w)
+{
+	return s_sidebarWidgetsHidden && w->index >= 3 && w->index <= 11 &&
+	       GUI_Widget_Get_ByIndex(g_widgetLinkedListHead, w->index) == w;
+}
+
 /**
  * Draw a widget to the display.
  *
@@ -254,7 +269,7 @@ void GUI_Widget_Draw(Widget *w)
 	bool sidebar;
 #endif
 
-	if (w == NULL) return;
+	if (w == NULL || GUI_Widget_IsHiddenByLayout(w)) return;
 
 #ifdef TOS
 	sidebar = GUI_Sidebar_WidgetBegin(w);
@@ -468,10 +483,11 @@ uint16 GUI_Widget_HandleEvents(Widget *w)
 #endif
 	w = l_widget_last;
 	if (l_widget_selected != NULL) {
-		w = l_widget_selected;
-
-		if (w->flags.invisible) {
+		if (GUI_Widget_IsHiddenByLayout(l_widget_selected)) {
 			l_widget_selected = NULL;
+		} else {
+			w = l_widget_selected;
+			if (w->flags.invisible) l_widget_selected = NULL;
 		}
 	}
 
@@ -481,8 +497,15 @@ uint16 GUI_Widget_HandleEvents(Widget *w)
 		bool triggerWidgetHover;
 		bool widgetHover;
 		bool widgetClick;
+		bool layoutHidden;
 
 		if (w->flags.invisible) continue;
+		layoutHidden = GUI_Widget_IsHiddenByLayout(w);
+		if (layoutHidden) {
+			uint16 shortcut = key & 0x7F;
+			if ((key & 0x8800) != 0 || shortcut == 0 || shortcut == 0x41 || shortcut == 0x42 ||
+			    (shortcut != w->shortcut && shortcut != w->shortcut2)) continue;
+		}
 
 		/* Store the previous button state */
 		bool wasSelected = w->state.selected;
@@ -659,6 +682,7 @@ uint16 GUI_Widget_HandleEvents(Widget *w)
 			w->state.selected = false;
 		}
 
+		if (layoutHidden && l_widget_selected == w) l_widget_selected = NULL;
 		if (widgetClick) {
 			w->state.buttonState = buttonState >> 8;
 

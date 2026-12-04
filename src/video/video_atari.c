@@ -650,6 +650,7 @@ const uint8 s_palette4BitPC[16*4] =
 
 static uint8 s_palette4BitMap[256];
 static uint8 s_paletteMonoCoverage[256];
+static bool s_monoPaletteNeedsSync = true;
 
 static AtariDitherLookup s_palette4BitDither = {.flat = true}, s_tileDither = {.flat = true};
 static AtariMonoPackedLookup s_paletteMonoPacked, s_tileMonoPacked, s_unitMonoPacked;
@@ -1341,9 +1342,14 @@ bool Video_Atari_TryPaletteFadeUniform(uint8 *data, const uint8 *palette, int16 
 	uint8 targetHw[16*3];
 
 	if (Video_Atari_Mono()) {
+		/* Uniform fade targets cannot recolour existing ST-High pixels.
+		 * Leave the real drawing palette in place instead. */
+		if (Video_Atari_PaletteUniformValue(palette) >= 0) return true;
+		if (!s_monoPaletteNeedsSync && memcmp(data, palette, 256 * 3) == 0) return true;
+
 		memcpy(data, palette, 256 * 3);
-		/* Do not replace native battlefield pixels with a stale chunky repaint. */
 		Video_SetPalette(data, 0, 256);
+		s_monoPaletteNeedsSync = false;
 		return true;
 	}
 
@@ -1668,6 +1674,7 @@ bool Video_Init(int screen_magnification, VideoScaleFilter filter)
 	{
 		s_savedMode = Getrez();
 		g_videoAtariMono = s_savedMode == 2;
+		s_monoPaletteNeedsSync = true;
 		s_planarBackend = Video_Atari_Mono() ? &s_monoBackend : &s_colourBackend;
 		Video_Atari_InitTileCursorBackend();
 		s_savedLogBase = Logbase();
@@ -3723,23 +3730,67 @@ static void Video_Atari_MonoChunky(const uint8 *src, uint16 stride,
 /* Flat-colour planar fill. Unlike the c2p path this handles rectangles
  * that do not start/end on a 16 pixel group boundary, by masking the
  * partially covered groups. */
-static void Video_Atari_PlanarFill(uint16 x, uint16 y, uint16 w, uint16 h, uint8 pen)
+static void Video_Atari_FillMono(uint8 *base, uint16 x, uint16 y, uint16 w, uint16 h, uint8 pen)
 {
-	if (Video_Atari_Mono()) {
-		uint16 row, group, right = x + w;
-		Video_Atari_DisplayListFlush();
-		for (row = 0; row < h; row++) {
-			for (group = x / 16; group < (right + 15) / 16; group++) {
-				uint16 words[4], mask = 0xffff;
-				if (group * 16 < x) mask &= 0xffffu >> (x & 15);
-				if ((group + 1) * 16 > right) mask &= 0xffffu << (16 - (right & 15));
-				Video_Atari_MonoPenWords(pen, group * 16 - x, row, words);
-				Video_Atari_PlanarMergeGroup(Video_Atari_PlanarBase(), y + row, group, mask, words);
-			}
-		}
+	enum { STRIDE = ST_PLANAR_LINE_BYTES / sizeof(uint16) };
+	uint16 first = x >> 4, end = (x + w + 15) >> 4;
+	uint16 left = 0xffffu >> (x & 15), right = 0xffffu << (15 - ((x + w - 1) & 15));
+	uint16 fill[2][4], edges[2][4];
+	uint16 *dst = (uint16 *)base + (uint32)y * STRIDE + first * 2;
+	bool overlays = Video_Atari_PlanarOverlaysOverlap(base, x, y, w, h);
+
+	Video_Atari_MonoPenWords(pen, x & 1, 0, fill[0]);
+	Video_Atari_MonoPenWords(pen, x & 1, 1, fill[1]);
+	if (end == first + 1) {
+		left &= right;
+		right = 0xffff;
+	}
+	if (!overlays && w == SCREEN_WIDTH && (fill[0][0] == 0 || fill[0][0] == 0xffff) &&
+	    fill[0][0] == fill[0][2] && fill[0][0] == fill[1][0] && fill[0][0] == fill[1][2]) {
+		memset(dst, fill[0][0] & 0xff, (uint32)h * ST_PLANAR_LINE_BYTES);
 		return;
 	}
+
+	Video_Atari_MonoMaskWords(left, edges[0]);
+	Video_Atari_MonoMaskWords(right, edges[1]);
+	for (uint16 row = 0; row < h; row++, dst += STRIDE) {
+		const uint16 *ink = fill[row & 1];
+		uint16 *out = dst;
+		uint16 whole = end - first - (left != 0xffff) - (right != 0xffff);
+		if (overlays && Video_Atari_PlanarOverlaysOverlap(base, x, y + row, w, 1)) {
+			for (uint16 g = first; g < end; g++)
+				Video_Atari_PlanarMergeGroup(base, y + row, g,
+				    g == first ? left : g == end - 1 ? right : 0xffff, ink);
+			continue;
+		}
+		if (left != 0xffff) {
+			for (uint16 i = 0; i < 4; i++) {
+				uint16 *word = out + (i >> 1) * (STRIDE / 2) + (i & 1);
+				*word = (*word & ~edges[0][i]) | (ink[i] & edges[0][i]);
+			}
+			out += 2;
+		}
+		for (; whole != 0; whole--, out += 2) {
+			out[0] = out[1] = ink[0];
+			out[STRIDE / 2] = out[STRIDE / 2 + 1] = ink[2];
+		}
+		if (right != 0xffff) {
+			for (uint16 i = 0; i < 4; i++) {
+				uint16 *word = out + (i >> 1) * (STRIDE / 2) + (i & 1);
+				*word = (*word & ~edges[1][i]) | (ink[i] & edges[1][i]);
+			}
+		}
+	}
+}
+
+static void Video_Atari_PlanarFill(uint16 x, uint16 y, uint16 w, uint16 h, uint8 pen)
+{
 	uint8 *base = Video_Atari_PlanarBase();
+	if (Video_Atari_Mono()) {
+		Video_Atari_DisplayListFlush();
+		Video_Atari_FillMono(base, x, y, w, h, pen);
+		return;
+	}
 	bool overlays = Video_Atari_PlanarOverlaysOverlap(base, x, y, w, h);
 	uint16 right = x + w;
 	uint16 first = (uint16)(x >> 4);
@@ -5984,6 +6035,8 @@ void Video_Atari_PresentPaletteRange(const uint8 *palette, int from, int length)
 	if (!s_presentMode) return;
 
 	u.cp = palette;
+	/* A presentation can install a mapping without changing g_paletteActive. */
+	if (Video_Atari_Mono()) s_monoPaletteNeedsSync = true;
 	Video_SetPalette(u.p, from, length);
 #ifndef ATARI_ST_ONLY
 	/* Installing the quantization *before* anything is drawn is the whole

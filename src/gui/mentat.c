@@ -97,6 +97,7 @@ static uint16 s_numberHelpSubjects;
 #ifdef TOS
 static uint8 s_helpPageHouse;
 static bool s_helpPageRoomIntact;
+static uint16 s_helpPageTop, s_helpPageSelection, s_helpPageSubjectCount;
 static GUI_PlanarSprite s_planarFrames[MENTAT_PARTS][MENTAT_FRAMES];
 static uint16 s_framePaletteGeneration;
 static struct MentatPlanarShoulder {
@@ -341,11 +342,10 @@ invalid:
 
 static uint8 GUI_Mentat_HelpSubjectColour(bool highlighted)
 {
-	if (!highlighted) return 15; /* Opaque white. */
 #ifdef TOS
-	if (Video_Atari_Mono()) return 12; /* Opaque black, not the dithered red highlight. */
+	if (Video_Atari_Mono()) return highlighted ? 15 : 12;
 #endif
-	return 8;
+	return highlighted ? 8 : 15;
 }
 
 #ifdef TOS
@@ -488,7 +488,7 @@ static bool GUI_Mentat_ResetHelpStrip(uint16 x, uint16 y, uint8 colour)
 }
 #endif
 
-static void GUI_Mentat_Draw(bool force)
+static void GUI_Mentat_UpdateHelpList(bool force, bool paint)
 {
 	static uint16 displayedHelpSubject = 0;
 	static char emptyLabel[] = "";
@@ -533,10 +533,12 @@ static void GUI_Mentat_Draw(bool force)
 #ifdef TOS
 	rowX = (g_curWidgetXBase << 3) + HELP_LIST_X;
 	rowY = g_curWidgetYBase + 16;
-	staged = native && !full && s_helpScrollStrip != NULL &&
+	staged = paint && native && !full && s_helpScrollStrip != NULL &&
 	    (copyWidth << 3) == HELP_TEXT_WIDTH && copyHeight == HELP_STRIP_HEIGHT && (rowX & 15) == 0 &&
 	    GUI_Mentat_ResetHelpStrip(rowX, rowY, g_curWidgetFGColourNormal);
-	if (!staged)
+	if (paint && !staged)
+#else
+	if (paint)
 #endif
 	{
 		GUI_DrawFilledRectangle(copyX << 3, copyY, ((copyX + copyWidth) << 3) - 1,
@@ -549,16 +551,16 @@ static void GUI_Mentat_Draw(bool force)
 			GUI_DrawSprite(SCREEN_1, g_sprites[397 + g_playerHouseID * 15], 397 + g_playerHouseID * 15, GUI_SPRITE_COLOUR_EMBEDDED, g_shoulderLeft, g_shoulderTop, 0, 0);
 	}
 
-	if (full)
+	if (paint && full)
 		GUI_DrawText_Wrapper(String_Get_ByIndex(STR_SELECT_SUBJECT), (g_curWidgetXBase << 3) + 16, g_curWidgetYBase + 2, 12, 0, 0x12);
 	GUI_DrawText_Wrapper(NULL, 0, 0, 0, 0, 0x11);
 
 #ifdef TOS
-	if (native && !s_helpMasksAttempted) GUI_Mentat_BuildHelpRowMasks();
+	if (paint && native && !s_helpMasksAttempted) GUI_Mentat_BuildHelpRowMasks();
 	if (staged) {
 		rows = s_helpScrollStrip;
 		rowStride = HELP_STRIP_STRIDE;
-	} else if (native && s_helpRowMasks != NULL) {
+	} else if (paint && native && s_helpRowMasks != NULL) {
 		rows = Video_Atari_LiveBegin(rowX, rowY, HELP_MASK_GROUPS * 16, HELP_VISIBLE_ROWS * HELP_ROW_HEIGHT);
 	}
 #endif
@@ -596,7 +598,7 @@ static void GUI_Mentat_Draw(bool force)
 				    rowStride, rowY + dy, line->fgColourNormal);
 		} else
 #endif
-			GUI_Widget_MakeNormal(line, false);
+			if (paint) GUI_Widget_MakeNormal(line, false);
 
 		line = GUI_Widget_GetNext(line);
 		if (s_topHelpList + i + 1 < s_numberHelpSubjects) helpSubjects = String_NextString(helpSubjects);
@@ -612,8 +614,10 @@ static void GUI_Mentat_Draw(bool force)
 #endif
 	GUI_Widget_Scrollbar_Init(GUI_Widget_Get_ByIndex(w, 15), s_numberHelpSubjects, 11, s_topHelpList);
 
-	GUI_Widget_Draw(GUI_Widget_Get_ByIndex(w, 16));
-	GUI_Widget_Draw(GUI_Widget_Get_ByIndex(w, 17));
+	if (paint) {
+		GUI_Widget_Draw(GUI_Widget_Get_ByIndex(w, 16));
+		GUI_Widget_Draw(GUI_Widget_Get_ByIndex(w, 17));
+	}
 
 	if (!native) {
 		GUI_Mouse_Hide_Safe();
@@ -621,6 +625,11 @@ static void GUI_Mentat_Draw(bool force)
 	}
 	GUI_Mouse_Show_Safe();
 	GFX_Screen_SetActive(oldScreenID);
+}
+
+static void GUI_Mentat_Draw(bool force)
+{
+	GUI_Mentat_UpdateHelpList(force, true);
 }
 
 static bool GUI_Mentat_ComposeBackground(const char *wsaFilename, uint8 houseID);
@@ -764,6 +773,7 @@ static void GUI_Mentat_ShowHelpList(bool proceed, bool privatePage, bool reused)
 #ifdef TOS
 	char frameName[13];
 	bool framesReady = false;
+	bool keepPicker = false;
 #else
 	VARIABLE_NOT_USED(privatePage);
 	VARIABLE_NOT_USED(reused);
@@ -773,6 +783,11 @@ static void GUI_Mentat_ShowHelpList(bool proceed, bool privatePage, bool reused)
 
 #ifdef TOS
 	if (Video_Atari_CursorDirect()) {
+		keepPicker = reused && s_numberHelpSubjects == s_helpPageSubjectCount;
+		if (keepPicker) {
+			GUI_Mentat_SelectHelpSubject(s_helpPageTop);
+			s_selectedHelpSubject = s_helpPageSelection;
+		}
 		s_helpListWidgets = malloc(MENTAT_HELP_WIDGET_COUNT * sizeof(*s_helpListWidgets));
 		if (s_helpListWidgets == NULL) {
 			Warning("Mentat Help: cannot allocate list widgets\n");
@@ -830,7 +845,11 @@ static void GUI_Mentat_ShowHelpList(bool proceed, bool privatePage, bool reused)
 		GUI_Mouse_Show_Safe();
 	}
 
-	GUI_Mentat_Draw(true);
+#ifdef TOS
+	if (keepPicker) GUI_Mentat_UpdateHelpList(true, false);
+	else
+#endif
+		GUI_Mentat_Draw(true);
 
 	GFX_Screen_SetActive(SCREEN_0);
 
@@ -846,13 +865,16 @@ static void GUI_Mentat_ShowHelpList(bool proceed, bool privatePage, bool reused)
 	if (privatePage) {
 		s_helpPageRoomIntact = true;
 		GUI_Widget_MarkWindowPainted(g_widgetMentatTail);
-		Video_Atari_ShowModalPage(true);
+		Video_Atari_ShowModalPage(false);
 	}
 #endif
 	GUI_Mentat_HelpListLoop();
 #ifdef TOS
 	if (privatePage && s_helpPageRoomIntact) {
 		s_helpPageHouse = g_playerHouseID;
+		s_helpPageTop = s_topHelpList;
+		s_helpPageSelection = s_selectedHelpSubject;
+		s_helpPageSubjectCount = s_numberHelpSubjects;
 		Video_Atari_RetainModalPage(ATARI_MODAL_MENTAT);
 	}
 	GUI_Mentat_FreePlanarFrames();

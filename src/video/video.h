@@ -148,10 +148,10 @@ extern void Video_Atari_DebugDamageEnd(void);
  * the actual RGB output of the 16 Setcolor() registers needs to ramp, in
  * 1-step (ST: 3 bit/channel) increments between that uniform intensity and
  * the pens' real catalog colours.
- * Returns true if it handled the whole fade (data[] is left equal to the
- * final palette[] and the caller does not need to do anything else), false
- * if neither endpoint is uniform and the caller must fall back to the
- * normal per-tick 256-entry software path. */
+ * On ST-High, uniform targets are ignored and other palette changes take
+ * effect immediately for subsequent drawing; there is no fade.
+ * Returns true when handled, with data[] reflecting the resulting logical
+ * palette. Otherwise the caller uses the normal per-tick software path. */
 extern bool Video_Atari_TryPaletteFadeUniform(uint8 *data, const uint8 *palette, int16 ticksOfAnimation);
 /* Set ST-Low catalog brightness (0 = black, 8 = full) without changing pen mappings. */
 extern void Video_Atari_SetPaletteBrightness(uint16 eighths, bool keepWhite);

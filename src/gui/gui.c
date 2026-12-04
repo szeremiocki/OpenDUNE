@@ -5389,8 +5389,12 @@ void GUI_ChangeSelectionType(uint16 selectionType)
 	if (g_selectionType != selectionType) {
 		uint16 oldSelectionType = g_selectionType;
 		bool redrawAllWidgets = true;
+		bool skipIntroWidgetDraw = false;
 
 #ifdef TOS
+		/* Don't flash the headers before the logos, but keep their visibility:
+		 * the first battlefield redraw uses it before updating widget flags. */
+		skipIntroWidgetDraw = target == SCREEN_0 && selectionType == SELECTIONTYPE_INTRO;
 		/* Unit/target share the base widgets; the panel redraw handles their differences. */
 		GUI_Widget_InvalidateIdleBattle();
 		redrawAllWidgets = !s_factoryReturnPreserved && !(Video_Atari_CursorDirect()
@@ -5469,14 +5473,15 @@ void GUI_ChangeSelectionType(uint16 selectionType)
 				}
 
 #ifdef TOS
-				if (!redrawAllWidgets && (redrawWidget || wasInvisible != w->flags.invisible)) GUI_Widget_Draw(w);
+				if (!skipIntroWidgetDraw && !redrawAllWidgets &&
+				    (redrawWidget || wasInvisible != w->flags.invisible)) GUI_Widget_Draw(w);
 #else
 				if (redrawWidget || wasInvisible != w->flags.invisible) GUI_Widget_Draw(w);
 #endif
 				w = GUI_Widget_GetNext(w);
 			}
 
-			if (redrawAllWidgets) GUI_Widget_DrawAll(g_widgetLinkedListHead);
+			if (redrawAllWidgets && !skipIntroWidgetDraw) GUI_Widget_DrawAll(g_widgetLinkedListHead);
 			g_textDisplayNeedsUpdate = true;
 		}
 

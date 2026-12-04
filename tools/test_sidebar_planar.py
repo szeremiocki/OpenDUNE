@@ -67,6 +67,7 @@ class SidebarPlanarTest(unittest.TestCase):
                        "GUI_UpdateProductionStringID", "GUI_Palette_CreateRemap",
                        "GUI_DrawCreditsCaption", "GUI_Palette_RemapScreen")),
                 (widget, ("GUI_Widget_GetNext", "GUI_Widget_Get_ByIndex",
+                          "GUI_Widget_IsHiddenByLayout",
                           "GUI_Widget_MakeInvisible", "GUI_Widget_MakeVisible",
                           "GUI_Widget_Draw", "GUI_Widget_MakeSelected",
                           "GUI_Widget_MakeNormal")),
@@ -275,6 +276,7 @@ uint16 g_productionStringID;
 bool g_debugGame, g_debugScenario, g_structureHighHealth;
 Unit *g_unitSelected, *g_unitHouseMissile;
 Widget *g_widgetLinkedListHead;
+static bool s_sidebarWidgetsHidden;
 WidgetProperties g_widgetProperties[22];
 uint16 g_curWidgetIndex, g_curWidgetXBase, g_curWidgetYBase, g_curWidgetWidth, g_curWidgetHeight;
 uint8 g_curWidgetFGColourBlink, g_curWidgetFGColourNormal;
@@ -1514,8 +1516,8 @@ int main(int argc, char **argv) {
 """
         # Count actual widget draws, not MakeVisible/MakeSelected calls.
         functions = functions.replace(
-            "\n\tif (w == NULL) return;\n\n#ifdef TOS\n\tsidebar",
-            "\n\tif (w == NULL) return;\n\twidgetDraws[w->index]++;\n\n#ifdef TOS\n\tsidebar",
+            "\n\tsidebar = GUI_Sidebar_WidgetBegin(w);",
+            "\n\twidgetDraws[w->index]++;\n\tsidebar = GUI_Sidebar_WidgetBegin(w);",
         )
         # The sidebar skips glyphs past the screen edge instead of wrapping the string.
         wrap = "\t\tif (x + width > SCREEN_WIDTH) {\n\t\t\tx = left;\n\t\t\ty += g_fontCurrent->height;\n\t\t}\n"

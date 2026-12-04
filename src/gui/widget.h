@@ -214,6 +214,8 @@ extern Widget g_table_windowWidgets[9];
 extern Widget *GUI_Widget_GetNext(Widget *w);
 extern Widget *GUI_Widget_Get_ByIndex(Widget *w, uint16 index);
 extern uint16  GUI_Widget_HandleEvents(Widget *w);
+/* Suppress sidebar widget drawing and hit-testing without disabling its commands. */
+extern void    GUI_Widget_SetSidebarWidgetsShown(bool shown);
 #ifdef TOS
 extern void GUI_Widget_MarkWindowPainted(const Widget *w);
 #endif

@@ -748,6 +748,7 @@ int main(void)
 
     def test_instant_palette_install_outside_animation_enclaves(self):
         production = "\n".join(function(VIDEO, name) for name in (
+            "Video_Atari_PaletteUniformValue",
             "Video_Atari_PresentPaletteRange", "Video_Atari_PresentPalette",
             "Video_Atari_TryPaletteFadeUniform"))
         harness = r"""
@@ -755,8 +756,11 @@ int main(void)
 #include <string.h>
 #include "types.h"
 #define Video_Atari_Mono() true
-static bool s_presentMode, s_screen_needrepaint, s_hwPaletteInit;
-static uint8 s_hwPalette[48], s_palette4BitPC[64], installed[768];
+#define PALETTE_SUBTITLE_FIRST 215
+#define PALETTE_SUBTITLE_LAST 220
+static bool s_presentMode, s_screen_needrepaint;
+static bool s_monoPaletteNeedsSync = true;
+static uint8 s_palette4BitPC[64], installed[768];
 static unsigned installs;
 static void Video_SetPalette(void *palette, int from, int count)
 {
@@ -764,30 +768,33 @@ static void Video_SetPalette(void *palette, int from, int count)
     memcpy(installed, palette, sizeof(installed));
     installs++;
 }
-static int Video_Atari_PaletteUniformValue(const uint8 *p)
-{ (void)p; assert(false); return -1; }
 static void Video_Atari_HwPaletteRamp(const uint8 *p, int16 ticks)
 { (void)p; (void)ticks; assert(false); }
-static int Video_Atari_HwColorWord(uint8 r, uint8 g, uint8 b)
-{ (void)r; (void)g; (void)b; assert(false); return 0; }
-static int Setcolor(int pen, int value)
-{ (void)pen; (void)value; assert(false); return 0; }
+static void Video_Atari_InitHwPaletteTracking(void) { assert(false); }
 /* PRODUCTION */
 int main(void)
 {
-    uint8 active[768], target[768];
-    for (unsigned present = 0; present < 2; present++)
-        for (unsigned uniform = 0; uniform < 2; uniform++) {
-            s_presentMode = present;
-            installs = 0;
-            memset(active, 0, sizeof(active));
-            for (unsigned i = 0; i < sizeof(target); i++)
-                target[i] = uniform ? 0 : (i * 37 + 13) & 63;
-            assert(Video_Atari_TryPaletteFadeUniform(active, target, 30));
-            assert(installs == 1 && !s_screen_needrepaint);
-            assert(!memcmp(active, target, sizeof(active)));
-            assert(!memcmp(installed, target, sizeof(installed)));
-        }
+    uint8 active[768] = {0}, target[768], other[768];
+    for (unsigned i = 0; i < sizeof(target); i++)
+        target[i] = (i * 37 + 13) & 63;
+    assert(Video_Atari_TryPaletteFadeUniform(active, target, 30));
+    assert(installs == 1 && !memcmp(active, target, sizeof(active)));
+    for (unsigned value = 0; value <= 63; value += 63) {
+        memset(other, value, sizeof(other));
+        assert(Video_Atari_TryPaletteFadeUniform(active, other, 30));
+        assert(Video_Atari_TryPaletteFadeUniform(active, target, 30));
+        assert(installs == 1 && !memcmp(active, target, sizeof(active)));
+        assert(!memcmp(installed, target, sizeof(installed)));
+    }
+
+    s_presentMode = true;
+    other[100] = 3;
+    Video_Atari_PresentPalette(other);
+    s_presentMode = false;
+    assert(installs == 2 && !memcmp(installed, other, sizeof(installed)));
+    assert(Video_Atari_TryPaletteFadeUniform(active, target, 30));
+    assert(installs == 3 && !s_screen_needrepaint);
+    assert(!memcmp(installed, target, sizeof(installed)));
     return 0;
 }
 """

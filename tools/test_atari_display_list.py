@@ -23,17 +23,24 @@ class DisplayListTest(unittest.TestCase):
 #include <string.h>
 #include "types.h"
 #define ST_PLANAR_LINE_BYTES 160
+#define SCREEN_WIDTH 320
 static uint16 canvas[4][80], expected[4][80];
-static bool overlays;
+static bool overlays, mono, s_monoWhiteIsOne;
+static const uint16 s_paletteMonoST[16] = {0, 0x1248, 0x5a5a, 0xffff};
 static bool s_curVisible, s_curDrawn;
 static unsigned merged, flushed, restored, erased;
 static void Video_Atari_CursorEraseFull(void) { erased++; s_curDrawn = false; }
-static bool Video_Atari_Mono(void) { return false; }
-static void Video_Atari_MonoPenWords(uint8 pen, int16 x, int16 y, uint16 words[4])
-{ (void)pen; (void)x; (void)y; (void)words; assert(false); }
+static bool Video_Atari_Mono(void) { return mono; }
+static void Video_Atari_MonoMaskWords(uint16 mask, uint16 words[4])
+{
+    words[0] = words[1] = 0;
+    for (unsigned i = 0; i < 16; i++)
+        if (mask & (0x8000u >> i)) words[i / 8] |= 0xc000u >> (2 * (i % 8));
+    words[2] = words[0]; words[3] = words[1];
+}
 static uint8 *Video_Atari_PlanarBase(void) { return (uint8 *)canvas; }
 static bool Video_Atari_PlanarOverlaysOverlap(uint8 *base, uint16 x, uint16 y, uint16 w, uint16 h)
-{ (void)base; (void)x; (void)y; (void)w; (void)h; return overlays || s_curDrawn; }
+{ (void)base; (void)x; (void)w; return (overlays && y <= 1 && y + h > 1) || s_curDrawn; }
 static void Video_Atari_DisplayListFlush(void) { flushed++; }
 static void Video_Atari_RestoreTileCursor(void) { restored++; }
 /* HELPERS */
@@ -42,17 +49,26 @@ static void Video_Atari_PlanarMergeGroup(uint8 *base, uint16 y, uint16 group,
 {
     assert(base == (uint8 *)canvas && (overlays || s_curDrawn) && flushed == 1);
     merged++;
-    Video_Atari_PlanarMergePlain(&canvas[y][group * 4], mask, pixels);
+    if (mono) {
+        uint16 opacity[4];
+        Video_Atari_MonoMaskWords(mask, opacity);
+        for (unsigned i = 0; i < 4; i++) {
+            uint16 *out = &canvas[y][group * 2 + i / 2 * 40 + i % 2];
+            *out = (*out & ~opacity[i]) | (pixels[i] & opacity[i]);
+        }
+    } else Video_Atari_PlanarMergePlain(&canvas[y][group * 4], mask, pixels);
 }
 /* FILL */
 int main(void)
 {
     const uint16 widths[] = {1, 2, 15, 16, 17, 47, 48, 49, 256, 288, 320};
-    for (unsigned mode = 0; mode < 2; mode++)
+    for (unsigned mode = 0; mode < 6; mode++)
         for (unsigned x = 0; x < 32; x++)
             for (unsigned i = 0; i < sizeof(widths)/sizeof(widths[0]); i++) {
                 unsigned w = widths[i];
                 if (x + w > 320) continue;
+                mono = mode >= 2;
+                s_monoWhiteIsOne = mode >= 4;
                 for (unsigned pen = 0; pen < 16; pen++) {
                     for (unsigned row = 0; row < 4; row++)
                         for (unsigned word = 0; word < 80; word++)
@@ -62,17 +78,27 @@ int main(void)
                         for (unsigned col = x; col < x + w; col++) {
                             uint16 bit = 0x8000u >> (col & 15);
                             for (unsigned p = 0; p < 4; p++) {
+                                if (mono) {
+                                    unsigned physicalX = 2 * col + (p & 1);
+                                    unsigned phase = (row - 1) * 2 + p / 2;
+                                    unsigned patternBit = 15 - (phase * 4 + ((2 * (col - x) + (p & 1)) & 3));
+                                    uint16 *word = &expected[row][(p / 2) * 40 + physicalX / 16];
+                                    uint16 dot = 0x8000u >> (physicalX % 16);
+                                    if (((s_paletteMonoST[pen] >> patternBit) & 1) ^ !s_monoWhiteIsOne) *word |= dot;
+                                    else *word &= ~dot;
+                                    continue;
+                                }
                                 uint16 *word = &expected[row][(col / 16) * 4 + p];
                                 if (pen & (1u << p)) *word |= bit;
                                 else *word &= (uint16)~bit;
                             }
                         }
                     merged = flushed = restored = 0;
-                    overlays = mode != 0;
+                    overlays = mode & 1;
                     Video_Atari_PlanarFill(x, 1, w, 2, pen);
                     assert(!memcmp(canvas, expected, sizeof(canvas)));
-                    assert(merged == (overlays ? 2 * ((x + w + 15) / 16 - x / 16) : 0));
-                    assert(flushed == 1 && restored == 1);
+                    assert(merged == (overlays ? (mono ? 1 : 2) * ((x + w + 15) / 16 - x / 16) : 0));
+                    assert(flushed == 1 && restored == !mono);
                 }
             }
     overlays = false;
@@ -88,11 +114,12 @@ int main(void)
 }
 """
         helpers = "\n".join(function(source, name) for name in (
-            "Video_Atari_PlanarMergePlain", "Video_Atari_PlanarCopyGroup",
+            "Video_Atari_PlanarMergePlain", "Video_Atari_PlanarCopyGroup", "Video_Atari_MonoPenWords",
             "Video_Atari_PenGroupWords", "Video_Atari_CursorEraseHidden",
         ))
         run_harness(harness.replace("/* HELPERS */", helpers).replace(
-            "/* FILL */", function(source, "Video_Atari_PlanarFill")))
+            "/* FILL */", "\n".join(function(source, name) for name in (
+                "Video_Atari_FillMono", "Video_Atari_PlanarFill"))))
 
     def test_cpu_cursor_handoff_with_an_active_display_list(self):
         viewport = (ROOT / "src/gui/viewport.c").read_text()

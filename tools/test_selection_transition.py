@@ -157,24 +157,29 @@ enum { SCREEN_0, SCREEN_1, STR_SELECT_SUBJECT, SCREEN_WIDTH = 320,
        HELP_MASK_GROUPS = 11, HELP_VISIBLE_ROWS = 11, HELP_ROW_HEIGHT = 8,
        HELP_STRIP_STRIDE = 44, HELP_STRIP_HEIGHT = 96, HELP_TEXT_WIDTH = 168 };
 static Widget widgets[18], *g_widgetMentatTail = widgets;
-static uint8 subject[] = "______0Category";
+static uint8 subject[] = "______0Category", topic[] = "______1Topic";
 static uint8 *s_helpSubjects = subject;
 static uint16 s_topHelpList, s_selectedHelpSubject, s_numberHelpSubjects = 20;
 static uint16 g_curWidgetXBase = 16, g_curWidgetYBase = 48;
 static uint16 g_curWidgetWidth = 23, g_curWidgetHeight = 112;
 static int g_curWidgetFGColourNormal = 233;
 static Screen active;
-static bool direct, narrow;
+static bool direct, narrow, mono;
 static unsigned rows, titles, copies, fills, arrows, builds, batches, presents;
 static bool s_helpMasksAttempted, useMasks = true, useStrip = true, ready;
 static uint16 maskMarker, page[88 * (SCREEN_WIDTH / 4)], *s_helpRowMasks;
 static uint16 strip[HELP_STRIP_STRIDE * HELP_STRIP_HEIGHT], *s_helpScrollStrip;
 #define Video_Atari_CursorDirect() direct
+#define Video_Atari_Mono() mono
 #define GUI_DrawSprite(...) ((void)0)
 #define GUI_Mouse_Hide_Safe() ((void)0)
 #define GUI_Mouse_Show_Safe() ((void)0)
 #define String_Get_ByIndex(id) "Select Subject"
-#define GUI_Mentat_HelpSubjectColour(selected) ((selected) ? 8 : 15)
+static int expected_ink(void) {
+    if (rows == 0) return 11;
+    if (rows == s_selectedHelpSubject) return mono ? 15 : 8;
+    return mono ? 12 : 15;
+}
 static Screen GFX_Screen_SetActive(Screen next) { Screen old = active; active = next; return old; }
 static void Widget_SetCurrentWidget(int index) { assert(index == 8); }
 static void GUI_DrawFilledRectangle(int x, int y, int right, int bottom, int colour) {
@@ -203,7 +208,7 @@ static uint16 *Video_Atari_LiveBegin(int x, int y, int w, int h) {
     return page;
 }
 static void GUI_Mentat_PaintHelpRow(unsigned index, uint16 *dst, unsigned stride, unsigned y, int c) {
-    assert(index == s_topHelpList + rows && y == 64 + 8 * rows && c == 11);
+    assert(index == s_topHelpList + rows && y == 64 + 8 * rows && c == expected_ink());
     assert(stride == (ready ? HELP_STRIP_STRIDE : SCREEN_WIDTH / 4));
     assert(dst == (ready ? strip : page) + 8 * rows * stride);
     rows++;
@@ -223,9 +228,11 @@ static void GUI_DrawText_Wrapper(const char *text, int x, int y, int fg, int bg,
 }
 static Widget *GUI_Widget_Get_ByIndex(Widget *w, int index) { return w + index; }
 static Widget *GUI_Widget_GetNext(Widget *w) { return w + 1; }
-static uint8 *String_NextString(uint8 *text) { return text; }
+static uint8 *String_NextString(uint8 *text) { assert(text == subject || text == topic); return topic; }
 static void GUI_Widget_MakeNormal(Widget *w, bool click) {
-    assert(w == widgets + 3 + rows && !click && w->offsetX == 16);
+    assert(w == widgets + 3 + rows && !click && w->offsetX == (rows == 0 ? 16 : 24));
+    assert(w->fgColourNormal == expected_ink() && w->fgColourSelected == w->fgColourNormal &&
+           w->fgColourDown == w->fgColourNormal);
     rows++;
 }
 static void GUI_Widget_Draw(Widget *w) { assert(w == widgets + 16 + arrows); arrows++; }
@@ -249,23 +256,42 @@ static void check(bool native, bool force, uint16 top, bool update, bool partial
     assert(rows == 11u * update && arrows == 2u * update && titles == (update && !partial));
 }
 int main(void) {
+    s_selectedHelpSubject = 1;
     check(true, true, 0, true, false);
     check(true, false, 1, true, true);
     check(true, false, 1, false, false);
     check(true, true, 1, true, false);
     assert(builds == 1);
-    useStrip = false;
+    mono = true;
+    check(true, true, 1, true, false);
     check(true, false, 2, true, true);
+    useStrip = false;
+    check(true, false, 3, true, true);
     useMasks = false; s_helpMasksAttempted = false;
     check(true, true, 1, true, false);
     check(true, false, 2, true, true);
+    mono = false;
     check(false, false, 3, true, false);
+    direct = mono = true;
+    narrow = false;
+    s_helpMasksAttempted = false;
+    s_topHelpList = 4;
+    rows = titles = fills = arrows = batches = presents = 0;
+    unsigned previousBuilds = builds;
+    GUI_Mentat_UpdateHelpList(true, false);
+    assert(rows == 0 && titles == 0 && fills == 0 && arrows == 0 && batches == 0 && presents == 0);
+    assert(builds == previousBuilds && !s_helpMasksAttempted);
+    assert(widgets[4].fgColourNormal == 15 && widgets[5].fgColourNormal == 12);
+    GUI_Mentat_Draw(false);
+    assert(rows == 0 && fills == 0 && builds == previousBuilds);
     return 0;
 }
 """
         with tempfile.TemporaryDirectory(prefix="mentat-picker-") as directory:
             c_file, binary = Path(directory) / "test.c", Path(directory) / "test"
-            c_file.write_text(harness.replace("/* PRODUCTION */", function(source, "GUI_Mentat_Draw")))
+            c_file.write_text(harness.replace("/* PRODUCTION */", "\n".join(
+                function(source, name) for name in ("GUI_Mentat_HelpSubjectColour",
+                    "GUI_Mentat_UpdateHelpList", "GUI_Mentat_Draw"))))
             compiler = shlex.split(os.environ.get("CC", "cc"))
             subprocess.run([*compiler, "-std=c99", "-Wall", "-Wextra", "-Werror",
                             "-DTOS", str(c_file), "-o", str(binary)], check=True)
@@ -354,8 +380,8 @@ int main(void) {
 """
         help_list = function(source, "GUI_Mentat_ShowHelpList")
         self.assertLess(help_list.index("GUI_Mentat_LoadPlanarRoom(source)"), help_list.index("GUI_Mentat_Draw(true)"))
-        self.assertLess(help_list.index("GUI_Mentat_Draw(true)"), help_list.index("Video_Atari_ShowModalPage(true)"))
-        self.assertLess(help_list.index("Video_Atari_ShowModalPage(true)"), help_list.index("GUI_Mentat_HelpListLoop()"))
+        self.assertLess(help_list.index("GUI_Mentat_Draw(true)"), help_list.index("Video_Atari_ShowModalPage(false)"))
+        self.assertLess(help_list.index("Video_Atari_ShowModalPage(false)"), help_list.index("GUI_Mentat_HelpListLoop()"))
         with tempfile.TemporaryDirectory(prefix="mentat-modal-") as directory:
             c_file, binary = Path(directory) / "test.c", Path(directory) / "test"
             c_file.write_text(harness.replace("/* PRODUCTION */",
@@ -489,6 +515,7 @@ static uint16 Input_IsInputAvailable(void) { return inputKey != 0; }
 static uint16 Input_Wait(void) { uint16 key = inputKey; inputKey = 0; return key; }
 static uint16 Input_Test(uint16 key) { (void)key; return 0; }
 static bool Video_Atari_CursorDirect(void) { return direct; }
+static bool GUI_Widget_IsHiddenByLayout(const Widget *w) { (void)w; return false; }
 bool GUI_Widget_TextButton_OpensTarget(const Widget *w) { (void)w; return false; }
 bool GUI_Widget_TextButton_RepaintHover(const Widget *w, uint16 x, uint16 y)
 { (void)w; (void)x; (void)y; return false; }
@@ -697,6 +724,7 @@ int main(void) {
 #include "src/gui/gui.h"
 WidgetProperties g_widgetProperties[22];
 static bool s_widgetReset, reference_reset, direct, s_idleBattleWidgets;
+static bool s_sidebarWidgetsHidden;
 static const Widget *s_prepaintedWindow;
 static uint16 g_selectionType;
 Widget *g_widgetLinkedListHead;
@@ -724,7 +752,10 @@ static void record(Widget *w, uint16 kind) {
     events[eventCount++][3] = w->state.buttonState;
 }
 Widget *GUI_Widget_GetNext(Widget *w) { return w->next; }
+void GUI_Widget_InvalidateIdleBattle(void) { s_idleBattleWidgets = false; }
+/* LAYOUT */
 void GUI_Widget_Draw(Widget *w) {
+    if (GUI_Widget_IsHiddenByLayout(w)) return;
     record(w, 1);
     if (mode & 1) w->state.selected = !w->state.selected;
     if ((mode & 2) && w->next != NULL) {
@@ -850,9 +881,42 @@ int main(void) {
     s_widgetReset = true;
     GUI_Widget_HandleEvents(current);
     assert(eventCount == 8); /* A later reset still repaints the list. */
+
+    Widget panel[] = {
+        {.index = 6, .shortcut = 0x72, .clickProc = click, .flags = {.buttonFilterLeft = 4}},
+        {.index = 8, .shortcut = 0x28, .shortcut2 = 0x27, .clickProc = click,
+         .flags = {.buttonFilterLeft = 4}},
+        {.index = 43, .width = 320, .height = 200, .clickProc = click,
+         .flags = {.buttonFilterLeft = 1}},
+    };
+    panel[0].next = &panel[1];
+    panel[1].next = &panel[2];
+    panel[0].width = panel[0].height = 32;
+    g_widgetLinkedListHead = panel;
+    g_mouseX = g_mouseY = g_mouseClickX = g_mouseClickY = 0;
+    mode = 8;
+    GUI_Widget_SetSidebarWidgetsShown(false);
+    inputKey = 0x72; eventCount = 0;
+    assert(GUI_Widget_HandleEvents(panel) == 0x8006);
+    assert(events[eventCount - 1][0] == 2 && events[eventCount - 1][1] == 6);
+    inputKey = 0x27; eventCount = 0;
+    assert(GUI_Widget_HandleEvents(panel) == 0x8008);
+    assert(eventCount == 1 && events[0][0] == 2 && events[0][1] == 8);
+    panel[1].flags.invisible = true;
+    inputKey = 0x27;
+    assert(GUI_Widget_HandleEvents(panel) == 0x27);
+    inputKey = 0x41; eventCount = 0;
+    assert(GUI_Widget_HandleEvents(panel) == 0x802b);
+    assert(events[eventCount - 1][0] == 2 && events[eventCount - 1][1] == 43);
+    Widget dialog = panel[0];
+    assert(!GUI_Widget_IsHiddenByLayout(&dialog));
+    GUI_Widget_SetSidebarWidgetsShown(true);
+    assert(!GUI_Widget_IsHiddenByLayout(&panel[0]) && panel[1].flags.invisible);
     return 0;
 }
 """
+        harness = harness.replace("/* LAYOUT */", "\n".join(function(video, name) for name in (
+            "GUI_Widget_Get_ByIndex", "GUI_Widget_SetSidebarWidgetsShown", "GUI_Widget_IsHiddenByLayout")))
         harness = harness.replace("/* HANDLERS */", reference + "\n" + handler)
         with tempfile.TemporaryDirectory(prefix="widget-events-") as directory:
             cfile, binary = Path(directory) / "test.c", Path(directory) / "test"
@@ -936,6 +1000,7 @@ static Screen active;
 static uint8_t pixels[46];
 static unsigned draws[46], fullPasses, panels, timerCalls, borders;
 static unsigned interfaces, textClears, unitUpdates, mapSelections, spriteChanges;
+static bool interfaceHeadersVisible;
 static unsigned placementHides;
 static bool tileCursorOwns, cursorSuppressed;
 static unsigned classicCursorDraws;
@@ -974,6 +1039,7 @@ static void Unit_UpdateMap(unsigned kind, Unit *u) {
 }
 static void GUI_DrawInterfaceAndRadar(Screen screen) {
     assert(screen == SCREEN_0);
+    interfaceHeadersVisible = !widgets[0].flags.invisible && !widgets[1].flags.invisible;
     interfaces++;
 }
 static uint16 Widget_SetCurrentWidget(uint16 index) {
@@ -1089,6 +1155,7 @@ static void init(unsigned old, unsigned variant, bool useDirect) {
     memset(draws, 0, sizeof(draws));
     fullPasses = panels = timerCalls = borders = interfaces = textClears = 0;
     unitUpdates = mapSelections = spriteChanges = placementHides = 0;
+    interfaceHeadersVisible = false;
     tileCursorOwns = cursorSuppressed = false;
     classicCursorDraws = 0;
 }
@@ -1102,6 +1169,16 @@ int main(void) {
     assert(memcmp(g_table_selectionType[SELECTIONTYPE_UNIT].visibleWidgets,
                   g_table_selectionType[SELECTIONTYPE_TARGET].visibleWidgets,
                   sizeof(g_table_selectionType[0].visibleWidgets)) == 0);
+#ifdef TOS
+    /* The intro returns to Mentat selection, then loading rebuilds the interface
+     * before the new selection's visibility flags are applied. */
+    init(SELECTIONTYPE_MENTAT, 0, true);
+    GUI_ChangeSelectionType(SELECTIONTYPE_INTRO);
+    assert(fullPasses == 0 && draws[1] == 0 && draws[2] == 0);
+    GUI_ChangeSelectionType(SELECTIONTYPE_MENTAT);
+    GUI_ChangeSelectionType(SELECTIONTYPE_STRUCTURE);
+    assert(interfaces == 1 && interfaceHeadersVisible);
+#endif
     for (unsigned old = 0; old < SELECTIONTYPE_MAX; old++) {
         for (unsigned next = 0; next < SELECTIONTYPE_MAX; next++) {
             for (unsigned variant = 0; variant < 4; variant++) {
@@ -1113,6 +1190,14 @@ int main(void) {
                 init(old, variant, true);
                 GUI_ChangeSelectionType(next);
                 Snapshot actual = snapshot();
+#ifdef TOS
+                if (old != next && next == SELECTIONTYPE_INTRO) {
+                    assert(memcmp(actual.invisible, expected.invisible, sizeof(actual.invisible)) == 0);
+                    assert(fullPasses == 0 && draws[1] == 0 && draws[2] == 0);
+                    assert(g_selectionType == SELECTIONTYPE_INTRO && active == SCREEN_2);
+                    continue;
+                }
+#endif
                 assert(memcmp(&actual, &expected, sizeof(actual)) == 0);
                 bool fast = false;
 #ifdef TOS
