@@ -1049,8 +1049,8 @@ sprites select their submission routine at cache fill; CPU playback uses
 strided masked blits on pre-shifted pixels, not per-sprite generated code.
 Direct writes that cannot be queued drain the list first.
 
-Queued opaque 16x16 terrain tiles in the ST-Low CPU viewport use one
-fully unrolled copy routine with the existing planar tile pixels.
+Queued opaque 16x16 terrain tiles in the CPU viewport use fully unrolled
+copy routines for both ST-Low and ST-High with the existing planar tile pixels.
 BLiTTER mode retains its single hardware launch per opaque tile.
 
 Composite keys omit screen X phase; layer offsets and flips still compose

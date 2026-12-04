@@ -143,11 +143,13 @@ tile_offset	set	tile_offset+160
 	rts
 
 cpu_tile_mono:
-	moveq	#31,d0
-.row:
+	; 32 physical scanlines, one longword per 80-byte screen line.
 	move.l	(a0)+,(a2)
-	lea	80(a2),a2
-	dbra	d0,.row
+tile_offset	set	80
+	rept	31
+	move.l	(a0)+,tile_offset(a2)
+tile_offset	set	tile_offset+80
+	endr
 	rts
 
 ; C ABI: cached pixels, 16 mask words, destination. One 24-byte command.
