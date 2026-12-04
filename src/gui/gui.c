@@ -3108,6 +3108,8 @@ static void GUI_ViewportPlanarSprite(const uint8 *sprite, uint16 spriteID, uint8
 		int16 boundsLeft = 0, boundsTop = 0, boundsRight = 0, boundsBottom = 0;
 		uint16 stride, height, groups;
 		bool visible = false, cropped = false, outlinePending = outline;
+		const bool copyComponent = count == 0 && blitter;
+		const bool mono = Video_Atari_Mono();
 		masks[0] = mask;
 		left[0] = top[0] = 0;
 		for (i = 0; i < count; i++) {
@@ -3167,7 +3169,7 @@ static void GUI_ViewportPlanarSprite(const uint8 *sprite, uint16 spriteID, uint8
 		}
 		if (victim->key.main != 0) Video_Atari_DisplayListFlush();
 		entry = victim;
-		if (count != 0 || !blitter || cropped) {
+		if (mono && (!copyComponent || cropped)) {
 			memset(entry->pixels, 0, stride * height / 2);
 			memset(entry->masks, 0, groups * height * sizeof(*entry->masks));
 		}
@@ -3193,11 +3195,15 @@ static void GUI_ViewportPlanarSprite(const uint8 *sprite, uint16 spriteID, uint8
 			ViewportPlanarComponent *component = GUI_ViewportPlanarComponent(m, layerID,
 			    i == 0 ? colourHouse : layers->layer[i - 1].colourHouse,
 			    layerFlags, layerPalette, outlinePending);
-			if (count == 0 && blitter && !cropped) {
+			if (copyComponent && !cropped) {
 				assert(stride == component->width && height == component->height);
 				memcpy(entry->pixels, component->pixels, stride * height / 2);
 				memcpy(entry->masks, component->masks, groups * height * sizeof(*entry->masks));
 				Video_Atari_CompileSpriteBlitCode(&entry->blitCode, component->blitPasses);
+			} else if (i == 0 && !mono) {
+				Video_Atari_CopyPlanarSpriteBase(entry->pixels, entry->masks, stride, height,
+				    component->pixels, component->masks, component->width, component->height,
+				    left[i] - minX, top[i] - minY);
 			} else if (cropped) {
 				Video_Atari_ComposePlanarSpriteClipped(entry->pixels, entry->masks, stride, height,
 				    component->pixels, component->masks, component->width, component->height,

@@ -661,6 +661,9 @@ arrays compared with the previous five-word composite identity.
 Hits publish the complete unit in one overlay-safe blit; the selection marker
 is not drawn separately. Entries accommodate aligned composites up to 48x48;
 oversized canvases are cropped to existing opaque bounds only on cache misses.
+ST-Low fills initialize the composite directly from the base layer, including
+transparent margins, then merge any overlays. CPU and BLiTTER share this
+initializer; uncropped single-layer BLiTTER fills retain their direct copy.
 Loaded sprites retain their original canvases and ordinary drawing anchors.
 Smoke animation damage is handled only by Unit_UpdateSmokeDamage(), using the
 standard frames' opaque union and the unit's position/wobble. Tile-centred smoke

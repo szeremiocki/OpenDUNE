@@ -5402,6 +5402,145 @@ void Video_Atari_PresentSprite(const uint8 *src, uint16 stride,
 	}
 }
 
+static inline void Video_Atari_StoreShiftedBasePlane(uint16 *dst, const uint16 *src,
+                                                    uint16 mask, uint16 next, uint16 shift,
+                                                    bool wide)
+{
+	uint32 a = ((uint32)(src[0] & mask) << 16) >> shift;
+	dst[0] = a >> 16;
+	if (wide) {
+		uint32 b = ((uint32)(src[4] & next) << 16) >> shift;
+		dst[4] = (uint16)a | (uint16)(b >> 16);
+		dst[8] = (uint16)b;
+	} else {
+		dst[4] = (uint16)a;
+	}
+}
+
+static void Video_Atari_StoreBaseRows(uint16 *dst, uint16 *opacity,
+                                     const uint16 *src, const uint16 *masks,
+                                     uint16 groups, uint16 height,
+                                     uint16 left, uint16 right, uint16 shift)
+{
+	static const uint16 zero[4] = {0, 0, 0, 0};
+	const bool wide = groups == 2;
+	const uint16 out = groups + (shift != 0);
+	do {
+		uint16 margin;
+		for (margin = 0; margin < left; margin++, dst += 4) {
+			Video_Atari_PlanarCopyGroup(dst, zero);
+			*opacity++ = 0;
+		}
+		if (shift != 0) {
+			uint16 a = masks[0], b = wide ? masks[1] : 0;
+			/* Shift each source word once and reuse its spill in the next group. */
+			Video_Atari_StoreShiftedBasePlane(dst, src, a, b, shift, wide);
+			Video_Atari_StoreShiftedBasePlane(dst + 1, src + 1, a, b, shift, wide);
+			Video_Atari_StoreShiftedBasePlane(dst + 2, src + 2, a, b, shift, wide);
+			Video_Atari_StoreShiftedBasePlane(dst + 3, src + 3, a, b, shift, wide);
+			opacity[0] = a >> shift;
+			opacity[1] = (uint16)((((uint32)a << 16) | b) >> shift);
+			if (wide) opacity[2] = (uint16)(((uint32)b << 16) >> shift);
+		} else {
+			uint16 group;
+			for (group = 0; group < groups; group++) {
+				uint16 m = masks[group];
+				const uint16 *s = src + group * 4;
+				uint16 *d = dst + group * 4;
+				opacity[group] = m;
+				d[0] = s[0] & m;
+				d[1] = s[1] & m;
+				d[2] = s[2] & m;
+				d[3] = s[3] & m;
+			}
+		}
+		dst += out * 4;
+		opacity += out;
+		for (margin = 0; margin < right; margin++, dst += 4) {
+			Video_Atari_PlanarCopyGroup(dst, zero);
+			*opacity++ = 0;
+		}
+		src += groups * 4;
+		masks += groups;
+	} while (--height != 0);
+}
+
+void Video_Atari_CopyPlanarSpriteBase(uint16 *dstPixels, uint16 *dstMasks,
+                                     uint16 dstWidth, uint16 dstHeight,
+                                     const uint16 *pixels, const uint16 *masks,
+                                     uint16 width, uint16 height, int16 x, int16 y)
+{
+	static const uint16 zero[4] = {0, 0, 0, 0};
+	const int16 groups = width >> 4, dstGroups = dstWidth >> 4;
+	const uint16 shift = (uint16)x & 15;
+	const int16 first = (x - (int16)shift) / 16;
+	const int16 left = max(0, first), right = min(dstGroups, first + groups + (shift != 0));
+	const int16 top = max(0, y), bottom = min(dstHeight, y + height);
+	int16 row;
+
+	assert(width != 0 && (width & 15) == 0 && dstWidth != 0 && (dstWidth & 15) == 0);
+	if (groups <= 2 && first >= 0 && first + groups + (shift != 0) <= dstGroups &&
+	    y >= 0 && height != 0 && y + height <= dstHeight) {
+		uint16 before = y * dstGroups;
+		uint16 after = (dstHeight - y - height) * dstGroups;
+		if (before != 0) {
+			memset(dstPixels, 0, before * 8);
+			memset(dstMasks, 0, before * 2);
+		}
+		Video_Atari_StoreBaseRows(dstPixels + before * 4, dstMasks + before, pixels, masks,
+		    groups, height, first, dstGroups - first - groups - (shift != 0), shift);
+		if (after != 0) {
+			uint16 end = dstHeight * dstGroups - after;
+			memset(dstPixels + end * 4, 0, after * 8);
+			memset(dstMasks + end, 0, after * 2);
+		}
+		return;
+	}
+	if (top < bottom && left < right) {
+		const uint16 skip = (top - y) * groups;
+		pixels += skip * 4;
+		masks += skip;
+	}
+	for (row = 0; row < dstHeight; row++) {
+		int16 col = 0;
+		if (row >= top && row < bottom && left < right) {
+			for (; col < left; col++, dstPixels += 4) {
+				*dstMasks++ = 0;
+				Video_Atari_PlanarCopyGroup(dstPixels, zero);
+			}
+			for (; col < right; col++, dstPixels += 4) {
+				const int16 group = col - first;
+				const uint16 next = group < groups ? masks[group] : 0;
+				if (shift == 0) {
+					const uint16 *src = pixels + group * 4;
+					*dstMasks++ = next;
+					dstPixels[0] = src[0] & next;
+					dstPixels[1] = src[1] & next;
+					dstPixels[2] = src[2] & next;
+					dstPixels[3] = src[3] & next;
+				} else {
+					/* Gather both pieces before storing; neither may erase the other. */
+					const uint16 prev = group != 0 ? masks[group - 1] : 0;
+					const uint16 mask = (uint16)((((uint32)prev << 16) | next) >> shift);
+					const uint16 *a = prev != 0 ? pixels + (group - 1) * 4 : zero;
+					const uint16 *b = next != 0 ? pixels + group * 4 : zero;
+					*dstMasks++ = mask;
+					dstPixels[0] = (uint16)((((uint32)a[0] << 16) | b[0]) >> shift) & mask;
+					dstPixels[1] = (uint16)((((uint32)a[1] << 16) | b[1]) >> shift) & mask;
+					dstPixels[2] = (uint16)((((uint32)a[2] << 16) | b[2]) >> shift) & mask;
+					dstPixels[3] = (uint16)((((uint32)a[3] << 16) | b[3]) >> shift) & mask;
+				}
+			}
+			pixels += groups * 4;
+			masks += groups;
+		}
+		for (; col < dstGroups; col++, dstPixels += 4) {
+			*dstMasks++ = 0;
+			Video_Atari_PlanarCopyGroup(dstPixels, zero);
+		}
+	}
+}
+
 void Video_Atari_ComposePlanarSprite(uint16 *dstPixels, uint16 *dstMasks,
                                    uint16 dstWidth, uint16 dstHeight,
                                    const uint16 *pixels, const uint16 *masks,

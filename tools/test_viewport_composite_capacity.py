@@ -11,6 +11,54 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class ViewportCompositeCapacityTest(unittest.TestCase):
+    def test_base_copy_overwrites_dirty_cache_rectangle(self):
+        video = (ROOT / "src/video/video_atari.c").read_text()
+        production = "\n".join(function(video, name) for name in (
+            "Video_Atari_PlanarCopyGroup", "Video_Atari_StoreShiftedBasePlane",
+            "Video_Atari_StoreBaseRows", "Video_Atari_CopyPlanarSpriteBase"))
+        harness = r"""
+#include <assert.h>
+#include <string.h>
+#include "types.h"
+#define min(a,b) ((a) < (b) ? (a) : (b))
+#define max(a,b) ((a) > (b) ? (a) : (b))
+/* PRODUCTION */
+int main(void) {
+    uint16 src[4*2*5], masks[2*5], dst[2+4*3*7], opacity[2+3*7];
+    uint16 expected[2+4*3*7], expectedMasks[2+3*7];
+    for (unsigned i=0;i<2*5;i++) {
+        masks[i]=i%3==0 ? 0 : (0x82a1+i*971);
+        for (unsigned p=0;p<4;p++) src[i*4+p]=(i*137+p*977)^0xffff;
+    }
+    for (int w=16;w<=32;w+=16)
+    for (int pitch=16;pitch<=48;pitch+=16)
+    for (int y=-6;y<=8;y++)
+    for (int x=-34;x<=50;x++) {
+        memset(expected,0xa5,sizeof(expected));
+        memset(expectedMasks,0xa5,sizeof(expectedMasks));
+        memcpy(dst,expected,sizeof(dst));
+        memcpy(opacity,expectedMasks,sizeof(opacity));
+        memset(expected+1,0,4*(pitch/16)*7*sizeof(uint16));
+        memset(expectedMasks+1,0,(pitch/16)*7*sizeof(uint16));
+        for (int dy=0;dy<7;dy++) for (int dx=0;dx<pitch;dx++) {
+            int sx=dx-x, sy=dy-y;
+            if (sx<0 || sx>=w || sy<0 || sy>=5) continue;
+            unsigned si=sy*(w/16)+sx/16, di=dy*(pitch/16)+dx/16;
+            uint16 sb=0x8000u>>(sx&15), db=0x8000u>>(dx&15);
+            if (!(masks[si]&sb)) continue;
+            expectedMasks[1+di]|=db;
+            for (unsigned p=0;p<4;p++)
+                if (src[4*si+p]&sb) expected[1+4*di+p]|=db;
+        }
+        Video_Atari_CopyPlanarSpriteBase(dst+1,opacity+1,pitch,7,src,masks,w,5,x,y);
+        assert(!memcmp(dst,expected,sizeof(dst)));
+        assert(!memcmp(opacity,expectedMasks,sizeof(opacity)));
+    }
+    return 0;
+}
+"""
+        run_harness(harness.replace("/* PRODUCTION */", production))
+
     def test_standard_asset_unit_layouts_fit(self):
         from tools.analyze_harvester_planes import decode_sprite, load_sprites, read_pak
 

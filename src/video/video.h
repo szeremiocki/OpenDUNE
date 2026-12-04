@@ -348,6 +348,11 @@ extern void Video_Atari_EndViewportProtection(void);
 extern void Video_Atari_PresentSprite(const uint8 *src, uint16 stride,
                                      uint16 x, uint16 y, uint16 width, uint16 height,
                                      const uint16 *masks);
+/* Initialize an entire ST-Low composite from its base, including transparent margins. */
+extern void Video_Atari_CopyPlanarSpriteBase(uint16 *dstPixels, uint16 *dstMasks,
+                                             uint16 dstWidth, uint16 dstHeight,
+                                             const uint16 *pixels, const uint16 *masks,
+                                             uint16 width, uint16 height, int16 x, int16 y);
 /* Merge a cached component into private planar pixels/masks at any X phase.
  * Both row widths are group-aligned; transparent right padding is clipped. */
 extern void Video_Atari_ComposePlanarSprite(uint16 *dstPixels, uint16 *dstMasks,
