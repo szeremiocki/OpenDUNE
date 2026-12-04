@@ -1668,6 +1668,11 @@ logos_exit:
  */
 void GameLoop_GameIntroAnimation(void)
 {
+#ifdef TOS
+	const bool native = Video_Atari_CursorDirect();
+
+	if (native) Timer_Change(Timer_Tick, 1000000 / 60);
+#endif
 	GUI_ChangeSelectionType(SELECTIONTYPE_INTRO);
 
 	Gameloop_Logos();
@@ -1702,4 +1707,7 @@ void GameLoop_GameIntroAnimation(void)
 	}
 
 	GUI_ChangeSelectionType(SELECTIONTYPE_MENTAT);
+#ifdef TOS
+	if (native) Timer_Change(Timer_Tick, 1000000 / 50);
+#endif
 }

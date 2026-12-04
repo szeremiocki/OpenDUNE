@@ -230,6 +230,7 @@ int main(void) {
 #define Debug(...) ((void)0)
 volatile uint32 g_timerGUI, g_timerTimeout;
 static uint32 wallMs, processedTicks, loadMs, dissolveMs, drawMs, stallMs, paletteMs;
+static uint32 tickUsec, nextTickUsec;
 static uint32 shown[128];
 static unsigned shownCount, sourceFrames, loads, fades, speechPumps, frameAttempt, skipAfter;
 static uint16 s_subtitleIndex;
@@ -258,12 +259,21 @@ static void Warning(const char *format, ...) {
 }
 static void Error(const char *format, ...) { (void)format; assert(false); }
 static void PrepareEnd(void) { assert(false); }
+static void Timer_Tick(void) {
+    g_timerGUI++;
+    if (g_timerTimeout != 0) g_timerTimeout--;
+}
+static void Timer_Change(void (*callback)(void), uint32 usec) {
+    assert(callback == Timer_Tick);
+    tickUsec = usec;
+}
 static void sleepIdle(void) {
     wallMs += 5;
-    uint32 current = wallMs / 20, elapsed = current - processedTicks;
-    g_timerGUI += elapsed;
-    g_timerTimeout -= g_timerTimeout < elapsed ? g_timerTimeout : elapsed;
-    processedTicks = current;
+    while (nextTickUsec <= wallMs * 1000) {
+        Timer_Tick();
+        nextTickUsec += tickUsec;
+        processedTicks++;
+    }
 }
 static bool Video_Atari_CursorDirect(void) { return direct; }
 static void Video_Atari_PresentPalette(uint8 *p) { assert(p == g_palette1); }
@@ -271,7 +281,10 @@ static bool Video_Atari_Mono(void) { return mono; }
 static bool Video_Atari_PresentEnter(void) { return direct; }
 static void Video_Atari_PresentLeave(void) {}
 static void GUI_ChangeSelectionType(int selection) { (void)selection; }
-static void Gameloop_Logos(void) { g_paletteActive[0] = 0; }
+static void Gameloop_Logos(void) {
+    assert(tickUsec == 1000000 / 60);
+    g_paletteActive[0] = 0;
+}
 static void Music_Play(int song) { assert(song == 0x1B); }
 static void Driver_Music_FadeOut(void) {}
 static void GameLoop_PrepareAnimation(const HouseAnimation_Subtitle *s, uint16 id,
@@ -363,6 +376,7 @@ static void GUI_Screen_FadeIn2(int x, int y, int width, int height,
 /* INTRO */
 static void reset(void) {
     g_timerGUI = g_timerTimeout = wallMs = processedTicks = 0;
+    tickUsec = nextTickUsec = 1000000 / 50;
     shownCount = loads = fades = speechPumps = frameAttempt = 0;
     loadMs = dissolveMs = stallMs = paletteMs = 0;
     paletteRestores = presentsTicks = 0;
@@ -434,11 +448,19 @@ int main(void) {
     g_palette1[0] = 42;
     GameLoop_GameIntroAnimation();
     assert(paletteRestores == 1 && presentsTicks == 10 && shownCount == sourceFrames && fades == 0);
+    assert(tickUsec == 1000000 / 50);
     mono = true;
     reset();
     g_paletteActive[0] = 0;
     GameLoop_GameIntroAnimation();
     assert(paletteRestores == 0 && presentsTicks == 10 && g_paletteActive[0] == 0 && shownCount == sourceFrames);
+    assert(tickUsec == 1000000 / 50);
+    reset(); skip = true;
+    GameLoop_GameIntroAnimation();
+    assert(shownCount == 0 && presentsTicks == 0 && tickUsec == 1000000 / 50);
+    reset(); skipAfter = 3;
+    GameLoop_GameIntroAnimation();
+    assert(shownCount == 3 && tickUsec == 1000000 / 50);
     return 0;
 }
 """

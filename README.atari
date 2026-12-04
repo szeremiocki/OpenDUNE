@@ -179,8 +179,8 @@ ST/STE currently uses an experimental Amiga-style timing policy: the shared
 game/UI/input tick runs at 50 Hz instead of 60 Hz, and unit scripts receive
 51 logical opcodes per batch on screen (or with scriptNoSlowdown), and 2
 offscreen, instead of 52 and 3. Script batches remain five game ticks apart;
-structure/team budgets and explicit script delays are unchanged. All other
-tick-based waits and gameplay deadlines consequently take 20% longer in real
+structure/team budgets and explicit script delays are unchanged. At 50 Hz,
+tick-based waits and gameplay deadlines take 20% longer in real
 time. This is a behavior experiment, not a VM optimization or VBlank interrupt
 implementation. Video publication retains the configured framerate, and audio
 timer registrations are unchanged. TT/Falcon and non-Atari retain their
@@ -1301,8 +1301,9 @@ nonzero nominal frame delay instead of unpaced draining.
 
 Temporary intro timing diagnostics are removed; normal playback does not log
 per-scene statistics or sample per-frame timing. Genuine failure warnings
-remain. The existing timer rates are unchanged: Video_Tick's configured cadence
-is not the animation clock, and the ST/STE Timer_Tick remains 50 Hz.
+remain. The ST/STE software timer runs at 60 Hz during the startup and replay
+intro sequences, then returns to 50 Hz even if the intro is skipped.
+Video_Tick's configured cadence is not the animation clock and is unchanged.
 
 For the ST/STE intro visibility experiment, subtitle entries 215..220 retain
 their original INTRO.PAL red ramp. They are neither initially blackened nor
