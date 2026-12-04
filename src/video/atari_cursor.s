@@ -2,6 +2,11 @@
 	xdef	_Video_Atari_CursorRestore
 	xdef	_Video_Atari_CursorCompose
 	xdef	_Video_Atari_CursorComposePointer
+	xdef	_Video_Atari_CursorComposeLow1
+	xdef	_Video_Atari_CursorComposeLow2
+	xdef	_Video_Atari_CursorComposeHigh1
+	xdef	_Video_Atari_CursorComposeHigh2
+	xdef	_Video_Atari_RunCompiledMasked
 	xdef	_Video_Atari_CursorRefreshGroups
 	xdef	_Video_Atari_CursorRefreshPointer
 	xdef	_Video_Atari_CursorRowsEqual
@@ -106,6 +111,114 @@ CURSOR_COMPOSE macro
 
 	CURSOR_COMPOSE	_Video_Atari_CursorCompose,0
 	CURSOR_COMPOSE	_Video_Atari_CursorComposePointer,1
+
+; C ABI: code, destination. Compiled masked draw takes a2.
+_Video_Atari_RunCompiledMasked:
+	move.l	a2,-(sp)
+	move.l	8(sp),a0
+	move.l	12(sp),a2
+	jsr	(a0)
+	move.l	(sp)+,a2
+	rts
+
+; A full row is repeated 16 times. Enter the suffix for the requested
+; height; the same code serves all icons and phases of this group width.
+; a0 screen, a1 save, a2 drawn pixels, a3 drawn masks, a4 pixels, a5 masks.
+CURSOR_COMPOSE_FIXED macro
+\1:
+	movem.l	d2-d4/a2-a6,-(sp)
+	move.l	36(sp),a6
+	move.l	(a6),a0
+	move.l	4(a6),a1
+	move.l	8(a6),a2
+	move.l	12(a6),a3
+	move.l	16(a6),a4
+	move.l	20(a6),a5
+	move.w	26(a6),d2
+	move.l	36(a6),d3
+	move.l	40(a6),d4
+	mulu.w	#(\1_rowend-\1_rows)/16,d2
+	lea	\1_rowend(pc),a6
+	suba.l	d2,a6
+	ifne	\3
+	pea	(a6)
+	lea	cursor_mono_opacity(pc),a6
+	rts
+	else
+	jmp	(a6)
+	endc
+\1_rows:
+	rept	16
+	rept	\2
+	ifne	\3
+	move.w	(a5),(a3)+
+	moveq	#0,d0
+	move.b	(a5)+,d0
+	add.w	d0,d0
+	move.w	(a6,d0.w),d0
+	swap	d0
+	moveq	#0,d1
+	move.b	(a5)+,d1
+	add.w	d1,d1
+	move.w	(a6,d1.w),d0
+	not.l	d0
+	move.l	(a0),d1
+	move.l	d1,(a1)+
+	and.l	d0,d1
+	move.l	(a4)+,d2
+	move.l	d2,(a2)+
+	or.l	d2,d1
+	move.l	d1,(a0)
+	move.l	80(a0),d1
+	move.l	d1,(a1)+
+	and.l	d0,d1
+	move.l	(a4)+,d2
+	move.l	d2,(a2)+
+	or.l	d2,d1
+	move.l	d1,80(a0)
+	addq.l	#4,a0
+	else
+	move.w	(a5)+,d0
+	move.w	d0,(a3)+
+	not.w	d0
+	move.w	d0,d1
+	swap	d0
+	move.w	d1,d0
+	rept	2
+	move.l	(a0),d1
+	move.l	d1,(a1)+
+	and.l	d0,d1
+	move.l	(a4)+,d2
+	move.l	d2,(a2)+
+	or.l	d2,d1
+	move.l	d1,(a0)+
+	endr
+	endc
+	endr
+	lea	160-\2*(8-4*\3)(a0),a0
+	adda.l	d3,a1
+	adda.l	d3,a2
+	adda.l	d4,a3
+	endr
+\1_rowend:
+	movem.l	(sp)+,d2-d4/a2-a6
+	rts
+	endm
+
+	CURSOR_COMPOSE_FIXED	_Video_Atari_CursorComposeLow1,1,0
+	CURSOR_COMPOSE_FIXED	_Video_Atari_CursorComposeLow2,2,0
+	CURSOR_COMPOSE_FIXED	_Video_Atari_CursorComposeHigh1,1,1
+	CURSOR_COMPOSE_FIXED	_Video_Atari_CursorComposeHigh2,2,1
+
+cursor_mono_opacity:
+cursor_mask_byte	set	0
+	rept	256
+cursor_mask_bits	set	(cursor_mask_byte|(cursor_mask_byte<<4))&$0f0f
+cursor_mask_bits	set	(cursor_mask_bits|(cursor_mask_bits<<2))&$3333
+cursor_mask_bits	set	(cursor_mask_bits|(cursor_mask_bits<<1))&$5555
+	dc.w	cursor_mask_bits|(cursor_mask_bits<<1)
+cursor_mask_byte	set	cursor_mask_byte+1
+	endr
 
 ; prototype:
 ; void Video_Atari_CursorRefreshGroups(CursorRefreshArgs *p);

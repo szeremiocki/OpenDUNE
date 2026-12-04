@@ -17,6 +17,7 @@ COMMON = r"""
 #include "src/gui/gui.h"
 #include "src/explosion.h"
 #include "src/sprites.h"
+#include "src/video/video.h"
 #include "src/table/tilediff.c"
 #define min(a,b) ((a) < (b) ? (a) : (b))
 #define max(a,b) ((a) > (b) ? (a) : (b))
@@ -38,6 +39,7 @@ Unit *g_unitSelected;
 static uint8 images[355][10], *sprites[355];
 uint8 **g_sprites = sprites;
 #ifdef TOS
+bool g_videoViewportBlitter;
 GUI_SpriteBounds g_viewportSpriteBounds[355][4];
 static void fullBounds(unsigned id) {
     for (unsigned flags = 0; flags < 4; flags++)
@@ -85,6 +87,56 @@ def map_production():
 
 
 class SpriteBoundsTest(unittest.TestCase):
+    def test_cpu_projectile_damage_covers_snapped_pixel_at_tile_edge(self):
+        source = (ROOT / "src/map.c").read_text()
+        harness = r"""
+#include <assert.h>
+#include <stddef.h>
+#include "types.h"
+#include "src/map.h"
+#include "src/tile.h"
+#include "src/gui/gui.h"
+#include "src/sprites.h"
+#include "src/video/video.h"
+#define min(a,b) ((a) < (b) ? (a) : (b))
+#define max(a,b) ((a) > (b) ? (a) : (b))
+#define lengthof(a) (sizeof(a) / sizeof((a)[0]))
+GUI_SpriteBounds g_viewportSpriteBounds[355][4];
+bool g_videoViewportBlitter, g_debugScenario = true;
+Tile g_map[4096];
+uint16 g_veiledTileID, *g_iconMap;
+uint32 g_viewportCandidateColumns[64], g_viewportCandidateDamage[13];
+uint16 g_viewportCandidateTop;
+static uint8 *sprites[355], dummy;
+uint8 **g_sprites = sprites;
+static unsigned damaged;
+bool Video_Atari_CursorDirect(void) { return true; }
+uint8 Sprite_GetWidth(uint8 *sprite) { (void)sprite; return 4; }
+uint8 Sprite_GetHeight(uint8 *sprite) { (void)sprite; return 4; }
+void Map_Update(uint16 packed, uint16 type, bool ignore) {
+    assert((packed >> 6) == 1 && type == 4 && !ignore);
+    damaged |= 1u << (packed & 63);
+}
+/* PRODUCTION */
+int main(void) {
+    sprites[175] = sprites[258] = &dummy;
+    g_viewportSpriteBounds[175][0] = g_viewportSpriteBounds[258][0] = (GUI_SpriteBounds){1,0,3,4};
+    tile32 position = {17 << 4, 18 << 4};
+    Map_UpdateSprite(175,position,0,0,0,MAP_SPRITE_DAMAGE_SMALL_EFFECT);
+    assert(damaged == 3); /* odd canvas at 15; opaque X 16 snaps to 15 */
+    damaged = 0;
+    Map_UpdateSprite(258,position,0,0,0,MAP_SPRITE_DAMAGE_SMALL_EFFECT);
+    assert(damaged == 2); /* rocket's cropped left is already even */
+    damaged = 0; g_videoViewportBlitter = true;
+    Map_UpdateSprite(175,position,0,0,0,MAP_SPRITE_DAMAGE_SMALL_EFFECT);
+    assert(damaged == 3); /* hybrid bullets retain the same snap */
+    damaged = 0;
+    Map_UpdateSprite(258,position,0,0,0,MAP_SPRITE_DAMAGE_SMALL_EFFECT);
+    assert(damaged == 2);
+}
+"""
+        run_harness(harness.replace("/* PRODUCTION */", function(source, "Map_UpdateSprite")))
+
     def test_shared_unit_layout_and_exact_repair_tiles(self):
         viewport = (ROOT / "src/gui/viewport.c").read_text()
         unit = (ROOT / "src/unit.c").read_text()

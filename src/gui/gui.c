@@ -2050,14 +2050,31 @@ static bool s_viewportSpriteReady, s_viewportPlanar;
 enum { VIEWPORT_PLANAR_SPRITES = 64, VIEWPORT_PLANAR_COMPONENTS = 64 };
 enum { VIEWPORT_PLANAR_WIDTH = 48, VIEWPORT_PLANAR_HEIGHT = 48,
        VIEWPORT_PLANAR_MASK_WORDS = VIEWPORT_PLANAR_WIDTH / 16 * VIEWPORT_PLANAR_HEIGHT };
-enum { VIEWPORT_RESIDENT_PROJECTILES = 22, VIEWPORT_RESIDENT_SPRITES = 29 };
+enum {
+	VIEWPORT_RESIDENT_PROJECTILES = 22,
+	VIEWPORT_RESIDENT_SPRITES = 29,
+	VIEWPORT_RESIDENT_WITH_UNIT_SMOKE = 32,
+	VIEWPORT_RESIDENT_BULLETS = 2,
+	VIEWPORT_CPU_PROJECTILE_PHASES = 8
+};
 typedef struct ViewportPlanarImage {
 	uint16 width, height;
 	GUI_SpriteBounds bounds;
 	const uint16 *pixels, *masks;
 	const Video_Atari_SpriteBlitGeometry *blitGeometry;
-	const Video_Atari_SpriteBlitCode *blitCode;
+	union {
+		const Video_Atari_SpriteBlitCode *blitCode;
+		const uint16 *cpuBulletCode;
+	};
+	void (*submit)(const struct ViewportPlanarImage *, int16, int16, int16, int16, int16, int16);
 } ViewportPlanarImage;
+
+static void GUI_ViewportSubmitBlitterSprite(const ViewportPlanarImage *, int16, int16,
+    int16, int16, int16, int16);
+static void GUI_ViewportSubmitCpuSprite(const ViewportPlanarImage *, int16, int16,
+    int16, int16, int16, int16);
+static void GUI_ViewportSubmitCpuBullet(const ViewportPlanarImage *, int16, int16,
+    int16, int16, int16, int16);
 
 typedef struct ViewportPlanarComponent {
 	uint32 key;
@@ -2095,8 +2112,10 @@ static uint16 s_viewportPlanarLastHitPosition = VIEWPORT_PLANAR_SPRITES;
 static uint16 *s_viewportPlanarMasks;
 static ViewportPlanarComponent *s_viewportPlanarComponents;
 static uint16 s_viewportPlanarClock, s_viewportComponentClock;
-static ViewportPlanarImage *s_viewportResidentSprites[VIEWPORT_RESIDENT_SPRITES][4];
+static ViewportPlanarImage *s_viewportResidentSprites[VIEWPORT_RESIDENT_WITH_UNIT_SMOKE][4];
 static void *s_viewportResidentStorage;
+static void *s_viewportCpuResidentStorage;
+static uint16 *s_viewportCpuBulletStorage;
 static bool s_viewportResidentsReady;
 
 void GUI_FreeViewportSpriteCache(void)
@@ -2110,6 +2129,10 @@ void GUI_FreeViewportSpriteCache(void)
 	for (i = 0; i < UNIT_INDEX_MAX; i++) Unit_ClearViewportKey(Unit_Get_ByIndex(i));
 	free(s_viewportResidentStorage);
 	s_viewportResidentStorage = NULL;
+	free(s_viewportCpuResidentStorage);
+	s_viewportCpuResidentStorage = NULL;
+	free(s_viewportCpuBulletStorage);
+	s_viewportCpuBulletStorage = NULL;
 	memset(s_viewportResidentSprites, 0, sizeof(s_viewportResidentSprites));
 	s_viewportResidentsReady = false;
 	free(s_viewportPlanarSprites);
@@ -2135,13 +2158,18 @@ bool GUI_ViewportSpriteCacheReady(void)
 }
 
 static void GUI_InitViewportResidentSprites(void);
+static void GUI_InitViewportCpuResidents(bool bulletsOnly);
 
 void GUI_SetViewportPlanar(bool active)
 {
 	/* Sprites load before IBM.PAL reaches the encoder; preload once when
 	 * entering the native viewport, never on a sprite draw. */
-	if (active && Video_Atari_ViewportBlitter() && !s_viewportResidentsReady)
-		GUI_InitViewportResidentSprites();
+	if (active && !s_viewportResidentsReady) {
+		bool blitter = Video_Atari_ViewportBlitter();
+		if (blitter) GUI_InitViewportResidentSprites();
+		GUI_InitViewportCpuResidents(blitter);
+		s_viewportResidentsReady = true;
+	}
 	GFX_Screen_SetViewportPlanar(active);
 	s_viewportPlanar = active;
 }
@@ -2281,12 +2309,13 @@ static void GUI_ViewportDecodeLayer(uint8 *chunky, uint16 width, uint16 height,
 
 static uint16 GUI_ViewportResidentSpriteID(uint16 slot)
 {
-	assert(slot < VIEWPORT_RESIDENT_SPRITES);
+	assert(slot < VIEWPORT_RESIDENT_WITH_UNIT_SMOKE);
 	if (slot < VIEWPORT_RESIDENT_PROJECTILES)
 		return slot < 2 ? 174 + slot : 258 + slot - 2;
 	if (slot < 24) return 153 + slot - 22;
 	if (slot < 27) return 156 + slot - 24;
-	return 183 + slot - 27;
+	if (slot < VIEWPORT_RESIDENT_SPRITES) return 183 + slot - 27;
+	return 180 + slot - VIEWPORT_RESIDENT_SPRITES;
 }
 
 static void GUI_ViewportEncodePlanar(const uint8 *chunky, uint16 *pixels,
@@ -2308,7 +2337,7 @@ static void GUI_InitViewportResidentSprites(void)
 	uint8 *next;
 
 	assert(s_viewportSpriteReady);
-	for (slot = 0; slot < lengthof(s_viewportResidentSprites); slot++) {
+	for (slot = VIEWPORT_RESIDENT_BULLETS; slot < VIEWPORT_RESIDENT_SPRITES; slot++) {
 		uint16 id = GUI_ViewportResidentSpriteID(slot);
 		const ViewportSpriteMask *mask = GUI_ViewportSpriteMaskSlot(id);
 		uint8 flips = slot < VIEWPORT_RESIDENT_PROJECTILES ? GUI_Widget_Viewport_ProjectileFlipMask(id) : 1;
@@ -2334,17 +2363,14 @@ static void GUI_InitViewportResidentSprites(void)
 			}
 		}
 	}
-	if (bytes == 0) {
-		s_viewportResidentsReady = true;
-		return;
-	}
+	if (bytes == 0) return;
 	s_viewportResidentStorage = malloc(bytes);
 	if (s_viewportResidentStorage == NULL) {
 		Error("Out of memory for resident planar sprites (%lu bytes)\n", (unsigned long)bytes);
 		exit(1);
 	}
 	next = s_viewportResidentStorage;
-	for (slot = 0; slot < lengthof(s_viewportResidentSprites); slot++) {
+	for (slot = VIEWPORT_RESIDENT_BULLETS; slot < VIEWPORT_RESIDENT_SPRITES; slot++) {
 		uint16 id = GUI_ViewportResidentSpriteID(slot);
 		const ViewportSpriteMask *mask = GUI_ViewportSpriteMaskSlot(id);
 		uint8 flips = slot < VIEWPORT_RESIDENT_PROJECTILES ? GUI_Widget_Viewport_ProjectileFlipMask(id) : 1;
@@ -2408,27 +2434,182 @@ static void GUI_InitViewportResidentSprites(void)
 			image->masks = masks;
 			image->blitGeometry = plans[mirror];
 			image->blitCode = code;
+			image->submit = GUI_ViewportSubmitBlitterSprite;
 			s_viewportResidentSprites[slot][flags] = image;
 		}
 	}
 	assert(next == (uint8 *)s_viewportResidentStorage + bytes);
-	s_viewportResidentsReady = true;
 }
 
-static const ViewportPlanarImage *GUI_ViewportResidentSprite(uint16 spriteID, int flags)
+static const GUI_SpriteBounds *GUI_ViewportCpuRocketBounds(uint16 id, int flags)
 {
+	const GUI_SpriteBounds *bounds;
+	if (!GUI_ViewportIsResidentRocket(id)) return NULL;
+	bounds = GUI_ViewportSpriteBounds(id, flags);
+	return bounds->left < bounds->right && bounds->top < bounds->bottom ? bounds : NULL;
+}
+
+static void GUI_CompileViewportCpuBullets(void)
+{
+	uint16 slot, phase, words = 0, *code;
+	bool mono = Video_Atari_Mono();
+
+	for (slot = 0; slot < VIEWPORT_RESIDENT_BULLETS; slot++) {
+		const ViewportPlanarImage *images = s_viewportResidentSprites[slot][0];
+		if (images == NULL) continue;
+		for (phase = 0; phase < VIEWPORT_CPU_PROJECTILE_PHASES; phase++) {
+			const ViewportPlanarImage *image = &images[phase];
+			words += Video_Atari_CompileCpuBullet(NULL, image->pixels, image->masks,
+			    image->width, image->height, mono);
+		}
+	}
+	if (words == 0) return;
+	code = s_viewportCpuBulletStorage = malloc((size_t)words * sizeof(*code));
+	if (code == NULL) {
+		Error("Out of memory for compiled CPU bullets (%u words)\n", words);
+		exit(1);
+	}
+	for (slot = 0; slot < VIEWPORT_RESIDENT_BULLETS; slot++) {
+		ViewportPlanarImage *images = s_viewportResidentSprites[slot][0];
+		if (images == NULL) continue;
+		for (phase = 0; phase < VIEWPORT_CPU_PROJECTILE_PHASES; phase++) {
+			ViewportPlanarImage *image = &images[phase];
+			image->cpuBulletCode = code;
+			image->submit = GUI_ViewportSubmitCpuBullet;
+			code += Video_Atari_CompileCpuBullet(code, image->pixels, image->masks,
+			    image->width, image->height, mono);
+		}
+	}
+	assert(code == s_viewportCpuBulletStorage + words);
+	Debug("Compiled CPU bullets: %u words\n", words);
+}
+
+static void GUI_InitViewportCpuResidents(bool bulletsOnly)
+{
+	enum { phases = VIEWPORT_CPU_PROJECTILE_PHASES * 2 };
+	uint32 bytes = 0;
+	uint16 slots = bulletsOnly ? VIEWPORT_RESIDENT_BULLETS : VIEWPORT_RESIDENT_WITH_UNIT_SMOKE;
+	uint16 slot, flags, phase, count = 0;
+	ViewportPlanarImage *image;
+	uint16 *next;
+
+	assert(s_viewportSpriteReady);
+	for (slot = 0; slot < slots; slot++) {
+		if (slot >= VIEWPORT_RESIDENT_PROJECTILES && slot < VIEWPORT_RESIDENT_SPRITES) continue;
+		uint16 id = GUI_ViewportResidentSpriteID(slot);
+		const ViewportSpriteMask *mask = GUI_ViewportSpriteMaskSlot(id);
+		uint8 flips = slot < VIEWPORT_RESIDENT_PROJECTILES ? GUI_Widget_Viewport_ProjectileFlipMask(id) : 1;
+		uint16 phaseStep = slot < VIEWPORT_RESIDENT_PROJECTILES ? 2 : 1;
+		if (mask->sprite == NULL) continue;
+		for (flags = 0; flags < 4; flags++) {
+			const GUI_SpriteBounds *crop = GUI_ViewportCpuRocketBounds(id, flags);
+			uint16 width = crop != NULL ? crop->right - crop->left + 1 : mask->width;
+			uint16 height = crop != NULL ? crop->bottom - crop->top + 1 : mask->height;
+			if (!(flips & (1u << flags))) continue;
+			count += phases / phaseStep;
+			for (phase = 0; phase < phases; phase += phaseStep)
+				bytes += (uint32)((width + phase + 15) >> 4) * height * 10;
+		}
+	}
+	bytes += (uint32)count * sizeof(*image);
+	if (bytes != 0) {
+		s_viewportCpuResidentStorage = malloc(bytes);
+		if (s_viewportCpuResidentStorage == NULL) {
+			Error("Out of memory for resident CPU effects (%lu bytes)\n", (unsigned long)bytes);
+			exit(1);
+		}
+		image = s_viewportCpuResidentStorage;
+		next = (uint16 *)(image + count);
+		for (slot = 0; slot < slots; slot++) {
+			if (slot >= VIEWPORT_RESIDENT_PROJECTILES && slot < VIEWPORT_RESIDENT_SPRITES) continue;
+			uint16 id = GUI_ViewportResidentSpriteID(slot);
+			const ViewportSpriteMask *mask = GUI_ViewportSpriteMaskSlot(id);
+			uint16 stride = (mask->width + 15) & ~15, groups = stride >> 4;
+			uint8 flips = slot < VIEWPORT_RESIDENT_PROJECTILES ? GUI_Widget_Viewport_ProjectileFlipMask(id) : 1;
+			uint16 phaseStep = slot < VIEWPORT_RESIDENT_PROJECTILES ? 2 : 1;
+			union { uint32 aligned; uint8 bytes[32 * 32]; } scratch;
+			uint16 pixels[32 * 32 / 4], compact[2 * 32];
+			if (mask->sprite == NULL) continue;
+			for (flags = 0; flags < 4; flags++) {
+				const GUI_SpriteBounds *bounds = GUI_ViewportSpriteBounds(id, flags);
+				const GUI_SpriteBounds *crop = GUI_ViewportCpuRocketBounds(id, flags);
+				uint16 span = crop != NULL ? crop->right - crop->left + 1 : mask->width;
+				uint16 height = crop != NULL ? crop->bottom - crop->top + 1 : mask->height;
+				const uint16 *rows = mask->rows + (flags & 1) * groups * mask->height;
+				uint16 row;
+				if (!(flips & (1u << flags))) continue;
+				memset(scratch.bytes, 0, stride * mask->height);
+				GUI_ViewportDecodeLayer(scratch.bytes, stride, mask->height,
+				    mask->sprite, 0, 0, flags, NULL);
+				GUI_ViewportEncodePlanar(scratch.bytes, pixels, stride, mask->width, mask->height, flags, false);
+				for (row = 0; row < mask->height; row++) {
+					uint16 src = (flags & DRAWSPRITE_FLAG_BOTTOMUP) ? mask->height - 1 - row : row;
+					memcpy(compact + row * groups, rows + src * groups, groups * sizeof(*compact));
+				}
+				s_viewportResidentSprites[slot][flags] = image;
+				for (phase = 0; phase < phases; phase += phaseStep, image++) {
+					uint16 width = (span + phase + 15) & ~15;
+					uint16 words = (width >> 4) * height;
+					uint16 *dst = next, *opacity = dst + words * 4;
+					next += words * 5;
+					memset(dst, 0, words * 5 * sizeof(*dst));
+					*image = (ViewportPlanarImage){
+						.width = width, .height = height, .bounds = *bounds,
+						.pixels = dst, .masks = opacity, .submit = GUI_ViewportSubmitCpuSprite
+					};
+					if (crop != NULL) {
+						/* Crop after encoding to preserve the original dither origin. */
+						Video_Atari_ComposePlanarSpriteClipped(dst, opacity, width, height,
+						    pixels, compact, stride, mask->height, (int16)phase - crop->left, -(int16)crop->top);
+						image->bounds = (GUI_SpriteBounds){.left = phase, .top = 0,
+						    .right = phase + span - 1, .bottom = height - 1};
+					} else {
+						Video_Atari_ComposePlanarSprite(dst, opacity, width, height,
+						    pixels, compact, stride, mask->height, phase, 0);
+						image->bounds.left += phase;
+						image->bounds.right += phase;
+					}
+				}
+			}
+		}
+		assert((uint8 *)next == (uint8 *)s_viewportCpuResidentStorage + bytes);
+	}
+	Debug("Resident CPU effects: %u variants, %lu bytes\n", count, (unsigned long)bytes);
+	GUI_CompileViewportCpuBullets();
+}
+
+static const ViewportPlanarImage *GUI_ViewportResidentSprite(uint16 spriteID, int flags, uint16 phase)
+{
+	const ViewportPlanarImage *images;
 	uint16 slot;
-	if (spriteID >= 258 && spriteID <= 277)
-		return s_viewportResidentSprites[spriteID - 258 + 2][flags & 3];
-	if (spriteID == 174 || spriteID == 175)
-		return s_viewportResidentSprites[spriteID - 174][flags & 3];
-	switch (spriteID) {
+	if (GUI_ViewportIsResidentRocket(spriteID))
+		slot = spriteID - 258 + 2;
+	else if (GUI_ViewportIsResidentBullet(spriteID))
+		slot = spriteID - 174;
+	else switch (spriteID) {
+		case 180: case 181: case 182: slot = spriteID - 180 + VIEWPORT_RESIDENT_SPRITES; break;
 		case 153: case 154: slot = spriteID - 153 + 22; break;
 		case 156: case 157: case 158: slot = spriteID - 156 + 24; break;
 		case 183: case 184: slot = spriteID - 183 + 27; break;
 		default: return NULL;
 	}
-	return s_viewportResidentSprites[slot][flags & 3];
+	images = s_viewportResidentSprites[slot][flags & 3];
+	/* Packed CPU projectile phases: odd positions reuse the preceding even phase.
+	 * BLiTTER residents other than CPU bullets always pass phase zero. */
+	if (slot < VIEWPORT_RESIDENT_PROJECTILES) phase >>= 1;
+	return images != NULL ? images + phase : NULL;
+}
+
+static bool GUI_ViewportComposeResidentSmoke(ViewportPlanarSprite *entry, uint16 stride, uint16 height,
+    uint16 spriteID, int flags, int16 x, int16 y)
+{
+	uint16 phase = (uint16)x & 15;
+	const ViewportPlanarImage *smoke = GUI_ViewportResidentSprite(spriteID, flags, phase);
+
+	if (smoke == NULL) return false;
+	Video_Atari_ComposePlanarSpriteClipped(entry->pixels, entry->masks, stride, height,
+	    smoke->pixels, smoke->masks, smoke->width, smoke->height, x - phase, y);
+	return true;
 }
 
 static ViewportPlanarComponent *GUI_ViewportPlanarComponent(ViewportSpriteMask *mask,
@@ -2716,17 +2897,52 @@ static void GUI_ViewportSetPlanarImage(ViewportPlanarSprite *entry)
 	image->masks = entry->masks;
 	image->blitGeometry = entry->blitGeometry;
 	image->blitCode = &entry->blitCode;
+	image->submit = Video_Atari_ViewportBlitter() ?
+	    GUI_ViewportSubmitBlitterSprite : GUI_ViewportSubmitCpuSprite;
 }
 
-static void GUI_ViewportPlanarSpriteRepair(const ViewportPlanarImage *entry, const uint16 *pixels,
-                                         int16 left, int16 top, bool blitter, const uint16 damage[10])
+static void GUI_ViewportSubmitBlitterSprite(const ViewportPlanarImage *entry, int16 left, int16 top,
+    int16 x, int16 y, int16 right, int16 bottom)
+{
+	uint16 offset = (y - top) * (entry->width >> 2);
+
+	Video_Atari_PresentPlanarSpriteUnshifted(entry->pixels + offset, entry->masks + offset,
+	    entry->width, x - left, right - x, bottom - y, x, y,
+	    x - left == entry->bounds.left && right - left == entry->bounds.right ?
+	        &entry->blitGeometry[x & 15] : NULL, entry->blitCode);
+}
+
+static void GUI_ViewportSubmitCpuSprite(const ViewportPlanarImage *entry, int16 left, int16 top,
+    int16 x, int16 y, int16 right, int16 bottom)
+{
+	uint16 stride = entry->width >> 2;
+	uint16 first = x & ~15, end = (right + 15) & ~15;
+	uint16 offset = (y - top) * (stride >> 2) + ((first - left) >> 4);
+
+	Video_Atari_PresentCachedCpuSprite(
+	    entry->pixels + Video_Atari_PlanarOffset(stride, first - left, y - top),
+	    entry->masks + offset, end - first, bottom - y, first, y, entry->width);
+}
+
+static void GUI_ViewportSubmitCpuBullet(const ViewportPlanarImage *entry, int16 left, int16 top,
+    int16 x, int16 y, int16 right, int16 bottom)
+{
+	if (left >= 0 && top >= 40 && left + entry->width <= 240 && top + entry->height <= 200 &&
+	    x == left + entry->bounds.left && right == left + entry->bounds.right &&
+	    y == top + entry->bounds.top && bottom == top + entry->bounds.bottom &&
+	    Video_Atari_TryPresentCpuBullet(entry->cpuBulletCode, left, top, entry->width, entry->height))
+		return;
+	GUI_ViewportSubmitCpuSprite(entry, left, top, x, y, right, bottom);
+}
+
+static void GUI_ViewportPlanarSpriteRepair(const ViewportPlanarImage *entry,
+                                         int16 left, int16 top, const uint16 damage[10])
 {
 	int16 boundsLeft = left + entry->bounds.left;
 	int16 boundsTop = top + entry->bounds.top;
-	uint16 boundsWidth = entry->bounds.right - entry->bounds.left;
 	int16 start = max(0, boundsLeft), right = min(240, left + entry->bounds.right);
 	int16 firstLine = max(40, boundsTop), bottom = min(200, top + entry->bounds.bottom);
-	uint16 rows[10], first, end, firstRow, endRow, columns, groups, row;
+	uint16 rows[10], first, end, firstRow, endRow, columns, row;
 
 	if (start >= right || firstLine >= bottom) return;
 	first = start >> 4;
@@ -2734,14 +2950,12 @@ static void GUI_ViewportPlanarSpriteRepair(const ViewportPlanarImage *entry, con
 	firstRow = (firstLine - 40) >> 4;
 	endRow = (bottom - 40 + 15) >> 4;
 	columns = (0x7fff >> (15 - end)) & (0x7fff << first);
-	groups = entry->width >> 4;
 	for (row = firstRow; row < endRow; row++) rows[row] = damage[row] & columns;
 	for (row = firstRow; row < endRow; row++) {
 		uint16 pending = rows[row] >> first, col = first;
 		while (pending != 0) {
 			uint16 run, mask, next;
 			int16 y, endY, x, endX;
-			uint16 offset;
 
 			while ((pending & 1) == 0) { pending >>= 1; col++; }
 			run = col;
@@ -2757,20 +2971,9 @@ static void GUI_ViewportPlanarSpriteRepair(const ViewportPlanarImage *entry, con
 			endX = col << 4;
 			GUI_Widget_Viewport_RepairTiles(x, y, endX, endY);
 			GFX_Screen_SetDirtySource(DIRTY_SRC_SPRITE);
-			if (blitter) {
-				x = max(x, start);
-				endX = min(endX, right);
-				offset = (y - top) * groups * 4;
-				Video_Atari_PresentPlanarSpriteUnshifted(pixels + offset,
-				    entry->masks + offset, entry->width, x - left,
-				    endX - x, endY - y, x, y,
-				    x == boundsLeft && endX - x == boundsWidth ?
-				    &entry->blitGeometry[x & 15] : NULL, entry->blitCode);
-			} else {
-				offset = (y - top) * groups + ((x - left) >> 4);
-				Video_Atari_PresentPlanarSpriteStrided(pixels + Video_Atari_PlanarOffset(groups * 4, x - left, y - top),
-				    entry->masks + offset, endX - x, endY - y, x, y, entry->width);
-			}
+			x = max(x, start);
+			endX = min(endX, right);
+			entry->submit(entry, left, top, x, y, endX, endY);
 #ifdef VIEWPORT_DEBUG_DAMAGE
 			GUI_Widget_Viewport_DebugRect(x, y, endX, endY);
 #endif
@@ -2779,58 +2982,26 @@ static void GUI_ViewportPlanarSpriteRepair(const ViewportPlanarImage *entry, con
 }
 
 static void GUI_ViewportPresentPlanarSprite(const ViewportPlanarImage *entry,
-                                          int16 left, int16 top, bool blitter, uint16 highlight)
+                                          int16 left, int16 top, uint16 highlight)
 {
 	int16 boundsLeft = left + entry->bounds.left, boundsTop = top + entry->bounds.top;
 	int16 boundsRight = left + entry->bounds.right, boundsBottom = top + entry->bounds.bottom;
 	int16 firstRow = max(40, boundsTop), bottom = min(200, boundsBottom);
-	uint16 groups = entry->width >> 4, i;
-	const uint16 *pixels = entry->pixels;
 	const uint16 *repair;
+	int16 start = max(0, boundsLeft), right = min(240, boundsRight);
 
 	if (entry->bounds.left == entry->bounds.right ||
 	    !GUI_Widget_Viewport_ShouldDrawSprite(boundsLeft, boundsTop, boundsRight, boundsBottom)) return;
 	repair = GUI_Widget_Viewport_SpriteRepairMask();
-	if (!blitter && highlight != 0) {
-		static uint16 s_highlightPixels[VIEWPORT_PLANAR_MASK_WORDS * 4];
-		Video_Atari_HighlightPixels(s_highlightPixels, entry->pixels, entry->masks,
-		    groups * entry->height, highlight);
-		pixels = s_highlightPixels;
-	}
+	Video_Atari_SetSpriteHighlight(highlight);
 	if (repair != NULL) {
-		if (blitter) Video_Atari_SetSpriteHighlight(highlight);
-		GUI_ViewportPlanarSpriteRepair(entry, pixels, left, top, blitter, repair);
-		if (blitter) Video_Atari_SetSpriteHighlight(0);
-		return;
+		GUI_ViewportPlanarSpriteRepair(entry, left, top, repair);
+	} else if (start < right && firstRow < bottom) {
+		GUI_Widget_Viewport_RepairTiles(start & ~15, firstRow, (right + 15) & ~15, bottom);
+		GFX_Screen_SetDirtySource(DIRTY_SRC_SPRITE);
+		entry->submit(entry, left, top, start, firstRow, right, bottom);
 	}
-	if (blitter) {
-		int16 start = max(0, boundsLeft), right = min(240, boundsRight);
-		if (start < right && firstRow < bottom) {
-			uint16 offset = (firstRow - top) * groups * 4;
-			GUI_Widget_Viewport_RepairTiles(start & ~15, firstRow, (right + 15) & ~15, bottom);
-			GFX_Screen_SetDirtySource(DIRTY_SRC_SPRITE);
-			Video_Atari_SetSpriteHighlight(highlight);
-			Video_Atari_PresentPlanarSpriteUnshifted(entry->pixels + offset,
-			    entry->masks + offset, entry->width, start - left,
-			    right - start, bottom - firstRow, start, firstRow,
-			    start == boundsLeft && right == boundsRight ?
-			    &entry->blitGeometry[start & 15] : NULL, entry->blitCode);
-			Video_Atari_SetSpriteHighlight(0);
-		}
-		return;
-	}
-	for (i = max(0, boundsLeft) & ~15; i < min(240, boundsRight); i += 16) {
-		int16 column = i, row;
-		for (row = firstRow; row < bottom; ) {
-			int16 end = min(bottom, 40 + (((row - 40) >> 4) + 1) * 16);
-			uint16 offset = (row - top) * groups + ((column - left) >> 4);
-			GUI_Widget_Viewport_RepairTiles(column, row, column + 16, end);
-			GFX_Screen_SetDirtySource(DIRTY_SRC_SPRITE);
-			Video_Atari_PresentPlanarSpriteStrided(pixels + Video_Atari_PlanarOffset(groups * 4, column - left, row - top),
-			    entry->masks + offset, 16, end - row, column, row, entry->width);
-			row = end;
-		}
-	}
+	Video_Atari_SetSpriteHighlight(0);
 }
 
 static void GUI_ViewportPlanarSprite(const uint8 *sprite, uint16 spriteID, uint8 colourHouse,
@@ -2897,9 +3068,20 @@ static void GUI_ViewportPlanarSprite(const uint8 *sprite, uint16 spriteID, uint8
 		       layer->colourHouse == GUI_SPRITE_COLOUR_EMBEDDED);
 	}
 #endif
-	if (blitter && count == 0 && !outline) {
-		image = GUI_ViewportResidentSprite(spriteID, flags);
-		if (image != NULL) goto present;
+	if (count == 0 && !outline && colourHouse == GUI_SPRITE_COLOUR_EMBEDDED &&
+	    !(flags & DRAWSPRITE_FLAG_PAL)) {
+		bool shifted = !blitter || GUI_ViewportIsResidentBullet(spriteID);
+		const GUI_SpriteBounds *crop = blitter ? NULL : GUI_ViewportCpuRocketBounds(spriteID, flags);
+		uint16 opaqueLeft = crop != NULL ? crop->left : 0;
+		int16 left = x + opaqueLeft;
+		if (shifted) left -= GUI_ViewportCpuProjectileSnap(spriteID, x, opaqueLeft);
+		uint16 phase = shifted ? (uint16)left & 15 : 0;
+		image = GUI_ViewportResidentSprite(spriteID, flags, phase);
+		if (image != NULL) {
+			x = left - phase;
+			if (crop != NULL) y += crop->top;
+			goto present;
+		}
 	}
 	if (key == NULL) {
 		temporary.main = 0;
@@ -3001,6 +3183,11 @@ static void GUI_ViewportPlanarSprite(const uint8 *sprite, uint16 spriteID, uint8
 				Video_Atari_OutlineUnit(entry->pixels, entry->masks, stride, height);
 				outlinePending = false;
 			}
+			if (!blitter && i != 0 && layerID >= 180 && layerID <= 182 &&
+			    layers->layer[i - 1].colourHouse == GUI_SPRITE_COLOUR_EMBEDDED &&
+			    !(layerFlags & DRAWSPRITE_FLAG_PAL) &&
+			    GUI_ViewportComposeResidentSmoke(entry, stride, height, layerID, layerFlags,
+			        left[i] - minX, top[i] - minY)) continue;
 			ViewportPlanarComponent *component = GUI_ViewportPlanarComponent(m, layerID,
 			    i == 0 ? colourHouse : layers->layer[i - 1].colourHouse,
 			    layerFlags, layerPalette, outlinePending);
@@ -3050,7 +3237,7 @@ static void GUI_ViewportPlanarSprite(const uint8 *sprite, uint16 spriteID, uint8
 	x += entry->offsetX;
 	y += entry->offsetY;
 present:
-	GUI_ViewportPresentPlanarSprite(image, x, y, blitter, highlight);
+	GUI_ViewportPresentPlanarSprite(image, x, y, highlight);
 }
 #endif
 

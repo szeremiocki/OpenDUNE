@@ -3,10 +3,13 @@
 	xdef	_Video_Atari_QueueSpriteGeometry
 	xdef	_Video_Atari_QueueTileBlit
 	xdef	_Video_Atari_QueueTile
+	xdef	_Video_Atari_QueueCpuTile
 	xdef	_Video_Atari_QueueMaskedTile
 	xdef	_Video_Atari_MaskedTileCode
 	xdef	_Video_Atari_QueueMaskedRect
 	xdef	_Video_Atari_QueueMonoMaskedRect
+	xdef	_Video_Atari_QueueCpuSprite
+	xdef	_Video_Atari_QueueCpuBullet
 	xdef	_Video_Atari_MaskedRectCode
 	xdef	_Video_Atari_BlitTileCode
 	xdef	_Video_Atari_BlitPlaneCode
@@ -88,8 +91,10 @@ _Video_Atari_QueueSpriteGeometry:
 	move.l	(sp)+,a5
 	rts
 
-; Tile launch boundary: d2 pixels, a1 destination. Clobbers a0 only.
+; Tile launch boundary: d2 pixels, a1 destination. Clobbers d0.
 _Video_Atari_QueueTileBlit:
+	move.l	#_Video_Atari_BlitTileCode,d0
+queue_opaque_tile:
 	move.l	a5,-(sp)
 	move.l	_g_videoDisplayListNext,a5
 	move.w	#$207c,(a5)+
@@ -97,7 +102,7 @@ _Video_Atari_QueueTileBlit:
 	move.w	#$247c,(a5)+
 	move.l	a1,(a5)+
 	move.w	#$4eb9,(a5)+
-	move.l	#_Video_Atari_BlitTileCode,(a5)+
+	move.l	d0,(a5)+
 	move.l	a5,_g_videoDisplayListNext
 	move.l	(sp)+,a5
 	rts
@@ -109,6 +114,37 @@ _Video_Atari_QueueTile:
 	move.l	12(sp),a1
 	jsr	_Video_Atari_QueueTileBlit
 	move.l	(sp)+,d2
+	rts
+
+; C ABI: cached pixels, destination, mono flag.
+_Video_Atari_QueueCpuTile:
+	move.l	d2,-(sp)
+	move.l	8(sp),d2
+	move.l	12(sp),a1
+	move.l	#cpu_tile_colour,d0
+	tst.w	18(sp)
+	beq.s	.emit
+	move.l	#cpu_tile_mono,d0
+.emit:
+	bsr.s	queue_opaque_tile
+	move.l	(sp)+,d2
+	rts
+
+cpu_tile_colour:
+	moveq	#15,d0
+.row:
+	move.l	(a0)+,(a2)+
+	move.l	(a0)+,(a2)+
+	lea	152(a2),a2
+	dbra	d0,.row
+	rts
+
+cpu_tile_mono:
+	moveq	#31,d0
+.row:
+	move.l	(a0)+,(a2)
+	lea	80(a2),a2
+	dbra	d0,.row
 	rts
 
 ; C ABI: cached pixels, 16 mask words, destination. One 24-byte command.
@@ -154,6 +190,19 @@ _Video_Atari_QueueMaskedRect:
 	bra.s	queue_masked_rect
 _Video_Atari_QueueMonoMaskedRect:
 	move.l	#mono_masked_rect_code,d0
+	bra.s	queue_masked_rect
+; Same first five arguments, then source stride in groups and mono flag.
+_Video_Atari_QueueCpuSprite:
+	move.l	a5,-(sp)
+	move.l	_g_videoDisplayListNext,a5
+	move.w	#$3e3c,(a5)+	; move.w #stride,d7
+	move.w	30(sp),(a5)+
+	move.l	a5,_g_videoDisplayListNext
+	move.l	(sp)+,a5
+	move.l	#masked_rect_strided,d0
+	tst.w	30(sp)
+	beq.s	queue_masked_rect
+	move.l	#mono_masked_rect_strided,d0
 queue_masked_rect:
 	move.l	a5,-(sp)
 	move.l	_g_videoDisplayListNext,a5
@@ -173,9 +222,27 @@ queue_masked_rect:
 	move.l	(sp)+,a5
 	rts
 
+; C ABI: cached code, destination. The routine uses a2 as its only input.
+_Video_Atari_QueueCpuBullet:
+	move.l	a0,-(sp)
+	move.l	_g_videoDisplayListNext,a0
+	move.w	#$247c,(a0)+
+	move.l	12(sp),(a0)+
+	move.w	#$4eb9,(a0)+
+	move.l	8(sp),(a0)+
+	move.l	a0,_g_videoDisplayListNext
+	move.l	(sp)+,a0
+	rts
+
 ; a0 pixels, a1 masks, a2 destination, d3 groups, d4 rows.
-; Contiguous sources, 160-byte screen rows; d0-d6 scratch, no BLITTER state.
+; a6 and d7 hold source padding; 160-byte screen rows, no BLITTER state.
 _Video_Atari_MaskedRectCode:
+	move.w	d3,d7
+masked_rect_strided:
+	sub.w	d3,d7
+	add.w	d7,d7
+	movea.w	d7,a6
+	lsl.w	#2,d7
 	move.w	d3,d6
 	lsl.w	#3,d6
 	neg.w	d6
@@ -204,6 +271,8 @@ _Video_Atari_MaskedRectCode:
 	addq.l	#8,a2
 .next:
 	dbra	d5,.group
+	adda.w	d7,a0
+	adda.l	a6,a1
 	adda.w	d6,a2
 	dbra	d4,.row
 	rts
@@ -211,9 +280,15 @@ _Video_Atari_MaskedRectCode:
 ; Mono uses the same commands and compact masks, but a group spans two
 ; words on each physical row. a3/a4 track the lower source/screen row.
 mono_masked_rect_code:
+	move.w	d3,d7
+mono_masked_rect_strided:
+	move.w	d7,d6
+	sub.w	d3,d6
+	add.w	d6,d6
+	movea.w	d6,a6
+	lsl.w	#2,d7
 	move.w	d3,d6
 	lsl.w	#2,d6
-	move.w	d6,d7
 	neg.w	d6
 	add.w	#80,d6
 	lea	mono_opacity(pc),a5
@@ -256,7 +331,10 @@ mono_masked_rect_code:
 	addq.l	#4,a4
 .next:
 	dbra	d5,.group
-	move.l	a3,a0
+	move.w	a6,d1
+	adda.w	d1,a1
+	add.w	d1,d1
+	lea	(a3,d1.w),a0
 	lea	(a4,d6.w),a2
 	dbra	d4,.row
 	rts

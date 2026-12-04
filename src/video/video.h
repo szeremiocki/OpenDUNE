@@ -404,6 +404,8 @@ enum {
 	VIDEO_ATARI_DISPLAY_TILE_ROW_BYTES = 15 * 24,
 	VIDEO_ATARI_DISPLAY_TINT_BYTES = 180,
 	VIDEO_ATARI_DISPLAY_TEXT_BYTES = 32,
+	VIDEO_ATARI_DISPLAY_CPU_SPRITE_BYTES = 36,
+	VIDEO_ATARI_DISPLAY_CPU_BULLET_BYTES = 12,
 	VIDEO_ATARI_DISPLAY_CURSOR_BYTES = 6
 };
 extern void Video_Atari_DisplayListBegin(void);
@@ -413,13 +415,25 @@ extern void Video_Atari_DisplayListEnd(void);
 extern void Video_Atari_DisplayListFree(void);
 extern void Video_Atari_ExecuteDisplayList(const uint16 *stream);
 extern void Video_Atari_QueueTile(const uint16 *pixels, uint16 *dst);
+extern void Video_Atari_QueueCpuTile(const uint16 *pixels, uint16 *dst, uint16 mono);
 /* Cached pixels and masks must remain unchanged until the next drain. */
 extern void Video_Atari_QueueMaskedTile(const uint16 *pixels, const uint16 *masks, uint16 *dst);
 extern void Video_Atari_QueueMaskedRect(const uint16 *pixels, const uint16 *masks, uint16 *dst,
                                       uint16 groups, uint16 rows);
 extern void Video_Atari_QueueMonoMaskedRect(const uint16 *pixels, const uint16 *masks, uint16 *dst,
                                           uint16 groups, uint16 rows);
+extern void Video_Atari_QueueCpuSprite(const uint16 *pixels, const uint16 *masks, uint16 *dst,
+                                     uint16 groups, uint16 rows, uint16 stride, uint16 mono);
+extern void Video_Atari_QueueCpuBullet(const uint16 *code, uint16 *dst);
+/* Returns the emitted size in words; NULL output measures without emitting. */
+extern uint16 Video_Atari_CompileCpuBullet(uint16 *code, const uint16 *pixels, const uint16 *masks,
+                                         uint16 width, uint16 height, bool mono);
+extern bool Video_Atari_TryPresentCpuBullet(const uint16 *code, uint16 x, uint16 y,
+                                          uint16 width, uint16 height);
 extern void Video_Atari_QueueTileCursor(void);
+extern void Video_Atari_PresentCachedCpuSprite(const uint16 *pixels, const uint16 *masks,
+                                             uint16 width, uint16 height, uint16 x, uint16 y,
+                                             uint16 sourceWidth);
 typedef struct Video_Atari_SpriteBlitPlan {
 	/* Hardware order for paired longword writes in atari_sprite_blit.s. */
 	int16 sourceXinc, sourceYinc;

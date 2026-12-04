@@ -386,8 +386,8 @@ void GFX_DrawPlanarFogTile(uint16 x, uint16 y)
 }
 
 /* Viewport repair entry points: col is 0..14, row 0..9 within the viewport.
- * Opaque tiles take the blitter shortcut; everything else (cursor overlap,
- * transparent tiles, no blitter) falls back to the general draw. */
+ * Cached opaque tiles queue on either backend; cursor overlaps and
+ * transparent tiles use the general draw. */
 void GFX_DrawPlanarViewportFog(uint16 col, uint16 row)
 {
 	GFX_PreparePlanarFogTile();

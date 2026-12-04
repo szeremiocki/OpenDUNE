@@ -2428,6 +2428,11 @@ extern void Video_Atari_CursorRestore(uint16 *dst, const uint16 *save, long save
                                       long lines, long groups);
 extern void Video_Atari_CursorCompose(const CursorComposeArgs *args);
 extern void Video_Atari_CursorComposePointer(const CursorComposeArgs *args);
+extern void Video_Atari_CursorComposeLow1(const CursorComposeArgs *args);
+extern void Video_Atari_CursorComposeLow2(const CursorComposeArgs *args);
+extern void Video_Atari_CursorComposeHigh1(const CursorComposeArgs *args);
+extern void Video_Atari_CursorComposeHigh2(const CursorComposeArgs *args);
+extern void Video_Atari_RunCompiledMasked(const uint16 *code, uint8 *dst);
 extern void Video_Atari_CursorRefreshGroups(CursorRefreshArgs *args);
 extern void Video_Atari_CursorRefreshPointer(CursorRefreshArgs *args);
 extern long Video_Atari_CursorRowsEqual(const uint16 *a, long strideA, const uint16 *b,
@@ -2472,13 +2477,14 @@ void Video_Atari_CursorEraseHidden(void)
 static void Video_Atari_CursorDraw(uint8 *base)
 {
 	Video_Atari_DisplayListFlush();
-	uint16 *p;
+	bool mono = Video_Atari_Mono();
+	bool specialized = s_curH <= 16 && s_curGroups <= 2 && s_curDrawStride == s_curGroups;
 
 	if (s_curDrawn || !s_curVisible) return;
 	if (s_curH == 0 || s_curGroups == 0) return;
 	if (s_curDrawData == NULL || s_curDrawMask == NULL) return;
 
-	if (Video_Atari_Mono()) {
+	if (mono && !specialized) {
 		uint16 row, group;
 		for (row = 0; row < s_curH; row++) {
 			for (group = 0; group < s_curGroups; group++) {
@@ -2493,11 +2499,9 @@ static void Video_Atari_CursorDraw(uint8 *base)
 			}
 		}
 	} else {
-	p = (uint16 *)(base + s_curY * (SCREEN_WIDTH >> 1) + (s_curGroup << 3));
-	{
 		CursorComposeArgs args;
 
-		args.dst = p;
+		args.dst = (uint16 *)(base + s_curY * (SCREEN_WIDTH >> 1) + (s_curGroup << (mono ? 2 : 3)));
 		args.save = &s_curSave[0][0];
 		args.drawnData = &s_curDrawnData[0][0];
 		args.drawnMask = &s_curDrawnMask[0][0];
@@ -2505,14 +2509,19 @@ static void Video_Atari_CursorDraw(uint8 *base)
 		args.mask = s_curDrawMask;
 		args.lines = s_curH;
 		args.groups = s_curGroups;
-		args.dstSkip = 160 - (s_curGroups << 3);
+		args.dstSkip = 160 - (s_curGroups << (mono ? 2 : 3));
 		args.saveSkip = sizeof(s_curSave[0]) - (s_curGroups << 3);
 		args.drawnMaskSkip = sizeof(s_curDrawnMask[0]) - (s_curGroups << 1);
 		args.dataSkip = ((uint32)s_curDrawStride << 3) - (s_curGroups << 3);
 		args.maskSkip = ((uint32)s_curDrawStride << 1) - (s_curGroups << 1);
-		if (s_curPointer) Video_Atari_CursorComposePointer(&args);
+		if (specialized) {
+			static void (*const compose[2][2])(const CursorComposeArgs *) = {
+				{Video_Atari_CursorComposeLow1, Video_Atari_CursorComposeLow2},
+				{Video_Atari_CursorComposeHigh1, Video_Atari_CursorComposeHigh2},
+			};
+			compose[mono][s_curGroups - 1](&args);
+		} else if (s_curPointer) Video_Atari_CursorComposePointer(&args);
 		else Video_Atari_CursorCompose(&args);
-	}
 	}
 	s_curDrawnPointer = s_curPointer;
 	s_curDrawnBase = base;
@@ -2582,7 +2591,7 @@ static uint8 s_placePen;
 static bool s_placeVisible, s_placeDirty;
 static int16 s_placeDrawnX, s_placeDrawnY;
 static uint16 s_placeDrawnWidth, s_placeDrawnHeight;
-static uint16 s_placeViewportTiles[10];
+uint16 s_placeViewportTiles[10];	/* read by atari_viewport_tile.s */
 
 static inline bool Video_Atari_CursorRectOverlap(uint8 *base, uint16 first, uint16 end,
                                                 uint16 y, uint16 h)
@@ -2841,6 +2850,10 @@ static void Video_Atari_DisplayExecute(void)
 void Video_Atari_ExecuteDisplayList(const uint16 *stream)
 {
 	if (g_videoScrollPending) Video_Atari_FinishScroll();
+	if (!s_viewportBlitter) {
+		Video_Atari_RunDisplayList(stream);
+		return;
+	}
 	s_displayStream = stream;
 	s_blitterTileSetup = false;
 	Atari_SupervisorExec(Video_Atari_DisplayExecute);
@@ -2970,7 +2983,8 @@ void Video_Atari_PlacementTint(int16 x, int16 y, uint16 width, uint16 height, bo
 	if (Video_Atari_Mono()) {
 		uint16 row, col;
 		uint8 *base = Video_Atari_PlanarBase();
-		if (g_videoDisplayListActive && !Video_Atari_PlanarOverlaysOverlap(base, x, y, right - x, bottom - y)) {
+		if (s_viewportBlitter && g_videoDisplayListActive &&
+		    !Video_Atari_PlanarOverlaysOverlap(base, x, y, right - x, bottom - y)) {
 			static const uint16 monoSet[16] = {
 				0xcccc, 0xcccc, 0x3333, 0x3333, 0xcccc, 0xcccc, 0x3333, 0x3333,
 				0xcccc, 0xcccc, 0x3333, 0x3333, 0xcccc, 0xcccc, 0x3333, 0x3333
@@ -3029,6 +3043,7 @@ void Video_Atari_PlacementTint(int16 x, int16 y, uint16 width, uint16 height, bo
 		}
 		return;
 	}
+	Video_Atari_DisplayListFlush();
 	for (line = 0; line < lines; line++) {
 		uint16 *p = (uint16 *)(dst + (uint32)line * ST_PLANAR_LINE_BYTES);
 		uint16 pattern = (line & 1) ? 0x5555 : 0xaaaa;
@@ -3102,6 +3117,8 @@ Video_Atari_TileCursorBlit g_videoTileCursorBlit;
 bool g_videoTileCursorRestored;
 static uint16 s_tileCursorCol, s_tileCursorTop;
 static uint16 s_tileCursorPixels[64], s_tileCursorMasks[64], s_tileCursorPen;
+/* Two longword pairs per row, each with at most an AND and an OR. */
+static uint16 s_tileCursorCpuCode[16 * 2 * 2 * 4 + 1];
 static const uint16 *s_tileCursorPattern;
 static Video_Atari_SpriteBlitPlan s_tileCursorPlan;
 static Video_Atari_SpriteBlitCode s_tileCursorCode;
@@ -3114,6 +3131,7 @@ typedef struct AtariTileCursorBackend {
 static void Video_Atari_PrepareColourTileCursor(const uint16 *, uint16);
 static void Video_Atari_PrepareMonoTileCursor(const uint16 *, uint16);
 static void Video_Atari_BlitMonoTileCursor(void);
+static void Video_Atari_DrawTileCursorCPU(void);
 static const AtariTileCursorBackend s_colourTileCursorBackend = {
 	Video_Atari_PrepareColourTileCursor, Video_Atari_TileCursorTail
 };
@@ -3121,6 +3139,7 @@ static const AtariTileCursorBackend s_monoTileCursorBackend = {
 	Video_Atari_PrepareMonoTileCursor, Video_Atari_BlitMonoTileCursor
 };
 static const AtariTileCursorBackend *s_tileCursorBackend;
+static void (*s_drawPreparedTileCursor)(void);
 
 static void Video_Atari_BuildSpriteBlitPlan(Video_Atari_SpriteBlitPlan *,
 	uint16, uint16, uint16, uint16);
@@ -3128,6 +3147,7 @@ static void Video_Atari_BuildSpriteBlitPlan(Video_Atari_SpriteBlitPlan *,
 static void Video_Atari_InitTileCursorBackend(void)
 {
 	s_tileCursorBackend = Video_Atari_Mono() ? &s_monoTileCursorBackend : &s_colourTileCursorBackend;
+	s_drawPreparedTileCursor = s_viewportBlitter ? s_tileCursorBackend->blit : Video_Atari_DrawTileCursorCPU;
 	s_tileCursorPattern = NULL;
 }
 
@@ -3161,6 +3181,9 @@ static void Video_Atari_PrepareTileCursor(uint16 col, uint16 row, const uint16 *
 		/* Queued commands reference this frame-stable native storage. */
 		Video_Atari_DisplayListFlush();
 		s_tileCursorBackend->prepare(pattern, pen);
+		if (!s_viewportBlitter)
+			Video_Atari_CompileCpuBullet(s_tileCursorCpuCode, s_tileCursorPixels,
+			    pattern, 16, 16, Video_Atari_Mono());
 		s_tileCursorPattern = pattern;
 		s_tileCursorPen = pen;
 	}
@@ -3172,12 +3195,18 @@ static void Video_Atari_PrepareTileCursor(uint16 col, uint16 row, const uint16 *
 
 static void Video_Atari_DrawTileCursorCPU(void)
 {
-	uint16 line;
-	for (line = 0; line < 16; line++) {
-		uint16 words[4];
-		s_planarBackend->readGroup(s_tileCursorPixels, 4, line, 0, words);
-		Video_Atari_PlanarMergeGroup(Video_Atari_PlanarBase(),
-		    s_tileCursorTop + line, s_tileCursorCol, s_tileCursorPattern[line], words);
+	uint8 *base = Video_Atari_PlanarBase();
+
+	if (Video_Atari_PlanarOverlaysOverlap(base, s_tileCursorCol * 16, s_tileCursorTop, 16, 16)) {
+		uint16 line;
+		for (line = 0; line < 16; line++) {
+			uint16 words[4];
+			s_planarBackend->readGroup(s_tileCursorPixels, 4, line, 0, words);
+			Video_Atari_PlanarMergeGroup(base, s_tileCursorTop + line, s_tileCursorCol,
+			    s_tileCursorPattern[line], words);
+		}
+	} else {
+		Video_Atari_RunCompiledMasked(s_tileCursorCpuCode, g_videoTileCursorBlit.dst);
 	}
 	g_videoTileCursorRestored = true;
 }
@@ -3222,7 +3251,7 @@ void Video_Atari_BeginViewportProtection(bool cursor, uint16 col, uint16 row, Vi
 	assert(shape >= TILE_CURSOR_NORMAL && shape <= TILE_CURSOR_SCROLL_LEFT);
 	Video_Atari_PrepareTileCursor(col, row, s_tileCursorPatterns[shape],
 	    shape == TILE_CURSOR_TARGET ? g_tileCursorTargetPen : g_tileCursorPen);
-	g_videoTileCursorTail = s_viewportBlitter ? s_tileCursorBackend->blit : Video_Atari_DrawTileCursorCPU;
+	g_videoTileCursorTail = s_drawPreparedTileCursor;
 }
 
 void Video_Atari_EndViewportProtection(void)
@@ -3272,8 +3301,8 @@ void Video_Atari_TileCursorFrame(uint16 col, uint16 row, VideoAtariTileCursorSha
 	savedCol = s_tileCursorCol; savedTop = s_tileCursorTop; savedPen = s_tileCursorPen;
 	restored = g_videoTileCursorRestored;
 	Video_Atari_PrepareTileCursor(col, row, pattern, pen);
-	if (s_viewportBlitter) Atari_SupervisorExec(s_tileCursorBackend->blit);
-	else Video_Atari_DrawTileCursorCPU();
+	if (s_viewportBlitter) Atari_SupervisorExec(s_drawPreparedTileCursor);
+	else s_drawPreparedTileCursor();
 	if (savedPattern != NULL)
 		Video_Atari_PrepareTileCursor(savedCol, (savedTop - 40) / 16, savedPattern, savedPen);
 	g_videoTileCursorRestored = restored;
@@ -3284,7 +3313,8 @@ void Video_Atari_RestoreTileCursor(void)
 	if (g_videoTileCursorTail == NULL) return;
 	assert(!Video_Atari_DisplayListPending());
 	if (g_videoScrollPending) Video_Atari_FinishScroll();
-	Atari_SupervisorExec(g_videoTileCursorTail);
+	if (s_viewportBlitter) Atari_SupervisorExec(g_videoTileCursorTail);
+	else g_videoTileCursorTail();
 }
 
 /* While placing, the software cursor stays off the viewport (no restore bookkeeping). */
@@ -5189,7 +5219,7 @@ static void Video_Atari_BlitTile(const uint16 *pixels, uint8 *base, uint16 x, ui
 	Video_Atari_RestoreTileCursor();
 }
 
-/* Queue-only opaque repair; false means "use the general publication path". */
+/* Cached opaque repair. The caller has reserved a row of commands. */
 bool Video_Atari_QueueViewportTile(const uint16 *pixels, uint16 col, uint16 row)
 {
 	static const uint16 rowOffsets[10] = {
@@ -5200,10 +5230,15 @@ bool Video_Atari_QueueViewportTile(const uint16 *pixels, uint16 col, uint16 row)
 	};
 	uint8 *dst;
 
-	if (!s_viewportBlitter || ((s_curViewportTiles[row] >> col) & 1) != 0) return false;
+	if (!g_videoDisplayListActive ||
+	    (((s_curViewportTiles[row] | s_placeViewportTiles[row]) >> col) & 1) != 0) return false;
 	dst = Video_Atari_PlanarBase() + rowOffsets[row] + col * Video_Atari_GroupWords() * 2;
-	assert(g_videoDisplayListActive);
-	Video_Atari_QueueTile(pixels, (uint16 *)dst);
+	if (s_viewportBlitter) Video_Atari_QueueTile(pixels, (uint16 *)dst);
+	else {
+		uint16 x = col << 4, y = 40 + (row << 4);
+		Video_Atari_QueueCpuTile(pixels, (uint16 *)dst, Video_Atari_Mono());
+		GFX_Screen_ClearDirtyRect(x, y, x + 16, y + 16);
+	}
 	return true;
 }
 
@@ -5611,6 +5646,85 @@ void Video_Atari_PresentPlanarSprite(const uint16 *pixels, const uint16 *masks,
 	Video_Atari_PresentPlanarSpriteStrided(pixels, masks, width, height, x, y, width);
 }
 
+uint16 Video_Atari_CompileCpuBullet(uint16 *code, const uint16 *pixels, const uint16 *masks,
+                                 uint16 width, uint16 height, bool mono)
+{
+	uint16 groups = width >> 4, used = 0, row, group;
+
+	for (row = 0; row < height; row++) {
+		for (group = 0; group < groups; group++) {
+			uint16 mask = masks[row * groups + group], pair;
+			uint16 opacity[4] = {mask, mask, mask, mask};
+			uint16 src = row * groups * 4 + group * (mono ? 2 : 4);
+			uint16 dst = row * ST_PLANAR_LINE_BYTES + group * (mono ? 4 : 8);
+
+			if (mask == 0) continue;
+			if (mono) Video_Atari_MonoMaskWords(mask, opacity);
+			for (pair = 0; pair < 4; pair += 2) {
+				uint32 bits = ((uint32)(pixels[src] & opacity[pair]) << 16) |
+				    (pixels[src + 1] & opacity[pair + 1]);
+				/* Bits set by OR need not be cleared by AND first. */
+				uint32 keep = ~(((uint32)opacity[pair] << 16) | opacity[pair + 1]) | bits;
+				if (keep != ~(uint32)0) {
+					if (code != NULL) {
+						code[used] = HTOBE16(0x02aa); /* andi.l #imm,d16(a2) */
+						code[used + 1] = HTOBE16(keep >> 16);
+						code[used + 2] = HTOBE16(keep);
+						code[used + 3] = HTOBE16(dst);
+					}
+					used += 4;
+				}
+				if (bits != 0) {
+					if (code != NULL) {
+						code[used] = HTOBE16(0x00aa); /* ori.l #imm,d16(a2) */
+						code[used + 1] = HTOBE16(bits >> 16);
+						code[used + 2] = HTOBE16(bits);
+						code[used + 3] = HTOBE16(dst);
+					}
+					used += 4;
+				}
+				src += mono ? groups * 2 : 2;
+				dst += mono ? ST_PLANAR_LINE_BYTES / 2 : 4;
+			}
+		}
+	}
+	if (code != NULL) code[used] = HTOBE16(0x4e75);
+	return used + 1;
+}
+
+bool Video_Atari_TryPresentCpuBullet(const uint16 *code, uint16 x, uint16 y,
+                                   uint16 width, uint16 height)
+{
+	uint8 *base = Video_Atari_PlanarBase();
+
+	if (!g_videoDisplayListActive || s_spriteHighlightEffect != 0 ||
+	    Video_Atari_ViewportProtectionOverlap(x, y, width, height) ||
+	    Video_Atari_PlanarOverlaysOverlap(base, x, y, width, height)) return false;
+	Video_Atari_DisplayListCheck(VIDEO_ATARI_DISPLAY_CPU_BULLET_BYTES);
+	Video_Atari_QueueCpuBullet(code, (uint16 *)base + (uint32)y * 80 + (x >> 4) * Video_Atari_GroupWords());
+	GFX_Screen_ClearDirtyRect(x, y, x + width, y + height);
+	return true;
+}
+
+void Video_Atari_PresentCachedCpuSprite(const uint16 *pixels, const uint16 *masks,
+                                     uint16 width, uint16 height, uint16 x, uint16 y,
+                                     uint16 sourceWidth)
+{
+	uint8 *base = Video_Atari_PlanarBase();
+
+	if (g_videoDisplayListActive && s_spriteHighlightEffect == 0 &&
+	    !Video_Atari_ViewportProtectionOverlap(x, y, width, height) &&
+	    !Video_Atari_PlanarOverlaysOverlap(base, x, y, width, height)) {
+		uint16 *dst = (uint16 *)base + (uint32)y * 80 + (x >> 4) * Video_Atari_GroupWords();
+		Video_Atari_DisplayListCheck(VIDEO_ATARI_DISPLAY_CPU_SPRITE_BYTES);
+		Video_Atari_QueueCpuSprite(pixels, masks, dst, width >> 4, height, sourceWidth >> 4,
+		    Video_Atari_Mono());
+		GFX_Screen_ClearDirtyRect(x, y, x + width, y + height);
+		return;
+	}
+	Video_Atari_PresentPlanarSpriteStrided(pixels, masks, width, height, x, y, sourceWidth);
+}
+
 void Video_Atari_PresentPlanarText(const uint16 *pixels, const uint16 *masks,
                                   uint16 width, uint16 height, uint16 x, uint16 y)
 {
@@ -5669,9 +5783,15 @@ static void Video_Atari_ReadColourSprite(const uint16 *pixels, const uint16 *mas
 {
 	uint16 plane;
 	for (plane = 0; plane < 4; plane++) {
-		uint8 recipe = effect != 0 && expanded ? s_highlightRecipes[effect - 1][plane] : plane;
-		colours[plane] = recipe == HL_ZERO ? 0 : Video_Atari_ShiftSpriteWord(
-		    recipe < 4 ? pixels : masks, sourceWidth >> 4, sourceX, phase, recipe < 4 ? recipe : recipe - 4);
+		uint8 recipe = effect != 0 ? s_highlightRecipes[effect - 1][plane] : plane;
+		if (recipe < 4)
+			colours[plane] = Video_Atari_ShiftSpriteWord(pixels, sourceWidth >> 4, sourceX, phase, recipe);
+		else if (recipe == HL_ZERO)
+			colours[plane] = 0;
+		else if (!expanded)
+			colours[plane] = Video_Atari_ReadColourSpriteMask(masks, sourceWidth, sourceX, phase, false);
+		else
+			colours[plane] = Video_Atari_ShiftSpriteWord(masks, sourceWidth >> 4, sourceX, phase, recipe - 4);
 	}
 }
 

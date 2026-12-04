@@ -27,7 +27,6 @@ void Video_Atari_DisplayListFlush(void)
 void Video_Atari_DisplayListBegin(void)
 {
 	assert(!g_videoDisplayListActive);
-	if (!Video_Atari_ViewportBlitter()) return;
 	g_videoDisplayListNext = s_storage;
 	g_videoDisplayListLimit = s_storage + VIDEO_ATARI_DISPLAY_LIST_BYTES / 2 - 1;
 	g_videoDisplayListActive = true;

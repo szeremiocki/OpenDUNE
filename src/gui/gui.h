@@ -182,6 +182,23 @@ static inline const GUI_SpriteBounds *GUI_ViewportSpriteBounds(uint16 spriteID, 
 {
 	return &g_viewportSpriteBounds[spriteID][flags & (DRAWSPRITE_FLAG_RTL | DRAWSPRITE_FLAG_BOTTOMUP)];
 }
+
+static inline bool GUI_ViewportIsResidentRocket(uint16 spriteID)
+{
+	return spriteID >= 258 && spriteID <= 277;
+}
+
+static inline bool GUI_ViewportIsResidentBullet(uint16 spriteID)
+{
+	return spriteID == 174 || spriteID == 175;
+}
+
+static inline uint16 GUI_ViewportCpuProjectileSnap(uint16 spriteID, int16 left, uint16 opaqueLeft)
+{
+	if (GUI_ViewportIsResidentRocket(spriteID)) return (uint16)(left + opaqueLeft) & 1;
+	if (GUI_ViewportIsResidentBullet(spriteID)) return (uint16)left & 1;
+	return 0;
+}
 #endif
 
 #define GUI_ClearScreen(screenID) GFX_ClearScreen(screenID)

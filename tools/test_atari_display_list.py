@@ -134,7 +134,7 @@ int main(void)
 #include "src/os/endian.h"
 bool g_videoViewportBlitter, g_videoScrollPending;
 void (*g_videoTileCursorTail)(void);
-static unsigned cpuFrames, nativeFrames, terrainWrites;
+static unsigned cpuFrames, nativeFrames, terrainWrites, executions;
 static bool planarViewport = true, s_tileCursorShown = true, damage = true;
 static bool s_viewportSpriteFilterActive;
 static uint16 s_tileCursorCol = 3, s_tileCursorRow = 2;
@@ -145,8 +145,12 @@ void Video_Atari_FinishScroll(void) { assert(false); }
 static void native_cursor(void) { nativeFrames++; }
 void Video_Atari_ExecuteDisplayList(const uint16 *stream)
 {
-    assert(!g_videoDisplayListActive && *stream++ == HTOBE16(0x4e71));
-    terrainWrites++;
+    assert(!g_videoDisplayListActive);
+    executions++;
+    if (*stream == HTOBE16(0x4e71)) {
+        terrainWrites++;
+        stream++;
+    }
     if (*stream == HTOBE16(0x4eb9)) {
         uint32 address;
         memcpy(&address, stream + 1, sizeof(address));
@@ -175,14 +179,15 @@ static void handoff(void)
 }
 int main(void)
 {
+    for (unsigned blitter = 0; blitter < 2; blitter++)
     for (unsigned active = 0; active < 2; active++)
         for (unsigned native = 0; native < 2; native++)
             for (unsigned damaged = 0; damaged < 2; damaged++) {
-                cpuFrames = nativeFrames = terrainWrites = 0;
+                cpuFrames = nativeFrames = terrainWrites = executions = 0;
                 damage = damaged;
-                g_videoViewportBlitter = active;
+                g_videoViewportBlitter = blitter;
                 g_videoTileCursorTail = native ? native_cursor : NULL;
-                Video_Atari_DisplayListBegin();
+                if (active) Video_Atari_DisplayListBegin();
                 if (active) *g_videoDisplayListNext++ = HTOBE16(0x4e71);
                 handoff();
                 if (damaged && (!active || !native)) {
@@ -192,6 +197,7 @@ int main(void)
                 Video_Atari_DisplayListEnd();
                 assert(nativeFrames == (active && native && damaged));
                 assert(terrainWrites == active);
+                assert(executions == active);
             }
     Video_Atari_DisplayListFree();
     return 0;
@@ -243,8 +249,7 @@ static uint16 screen[16000], source = 0x5678;
 #define Video_Atari_PresentProtectedSprite(p,m,...) ((void)(p), (void)(m), assert(false))
 #define Video_Atari_PlanarOverlaysOverlap(...) false
 #define Video_Atari_PresentPlanarSpriteOverlays(...) assert(false)
-#define Video_Atari_PublishMonoSpriteRows(...) assert(false)
-#define Video_Atari_PublishSpriteRows(...) assert(false)
+#define Video_Atari_PublishSpriteRows(b,p,m,...) ((void)(b), (void)(p), (void)(m), assert(false))
 #define GFX_Screen_ClearDirtyRect(...) ((void)0)
 #define s_spriteHighlightEffect 0
 uint16 endian_bswap16(uint16 v) { return (v >> 8) | (v << 8); }
@@ -267,10 +272,8 @@ static void append(void) {
 }
 int main(void) {
     Video_Atari_DisplayListBegin();
-    assert(!g_videoDisplayListActive);
+    assert(g_videoDisplayListActive);
     Video_Atari_DisplayListCheck(2);
-    g_videoViewportBlitter = true;
-    Video_Atari_DisplayListBegin();
     uint16 *first = g_videoDisplayListNext;
     first[0] = 0xa55a;
     Video_Atari_DisplayListEnd();
@@ -467,6 +470,10 @@ int main(void) {
             "Video_Atari_SetHalftonePattern",
             "Video_Atari_QueueTintBlit", "Video_Atari_PlacementTintBlit",
             "Video_Atari_PlacementTint"))
+        mono_source = (ROOT / "src/video/atari_mono.c").read_text()
+        production += "\n" + "\n".join(function(mono_source, name) for name in (
+            "Mono_ExpandOpacity", "Video_Atari_MonoMaskWords"))
+        production += "\n" + function(video, "Video_Atari_CompileCpuBullet")
         production += "\n" + video[video.index("static const uint8 s_tileCursorOperations"):
                                   video.index("static const uint16 *s_viewportFogWritable")]
         macros = video[video.index("#define BLITTER_SRC_XINC"):video.index("#define BLITTER_SKEW")]
@@ -494,6 +501,7 @@ uint8 *g_videoPlanarBase;
 static bool s_blitterDestinationWord;
 extern void Video_Atari_ConfigureBlitterDestination(uint32 wordOnly, uint32 mono);
 uint16 s_curViewportTiles[10];
+uint16 s_placeViewportTiles[10];
 uint16 *s_planarTileHouse[6], *s_planarTiles;
 uint8 *s_planarTileReady;
 uint32 restoredCursor;
@@ -598,7 +606,7 @@ void TestCursorFrame(uint8 *dst, const uint16 *pattern, uint16 pen) {
                             "-fomit-frame-pointer", "-I" + str(ROOT), "-I" + str(ROOT / "include"),
                             "-c", str(cfile), "-o", str(cobj)], check=True)
             objects = [cobj]
-            for name in ("atari_display_list_runner", "atari_sprite_blit", "atari_viewport_tile"):
+            for name in ("atari_display_list_runner", "atari_sprite_blit", "atari_viewport_tile", "atari_cursor"):
                 obj = directory / (name + ".o")
                 subprocess.run([tools[4], "-m68000", "-Faout", "-quiet", "-o", str(obj),
                                 str(ROOT / "src/video" / (name + ".s"))], check=True)
@@ -962,7 +970,8 @@ void TestCursorFrame(uint8 *dst, const uint16 *pattern, uint16 pen) {
             self.assertEqual(read(symbols["_g_videoDisplayListNext"],4),0x70012)
             for field, value, size in (("_g_videoViewportBlitter",0,1),
                                       ("_g_atariSupervisorResident",0,1),
-                                      ("_s_curViewportTiles",1,2)):
+                                      ("_s_curViewportTiles",1,2),
+                                      ("_s_placeViewportTiles",1,2)):
                 original = read(symbols[field],size)
                 write(symbols[field],value,size)
                 call("_GFX_QueueViewportPixelsFast",(0x52000,0,0),{"D2":0x12345678})
@@ -1259,6 +1268,120 @@ void TestCursorFrame(uint8 *dst, const uint16 *pattern, uint16 pen) {
                                  b"\x13\x57" + bytes(expected) + b"\x24\x68")
                 self.assertEqual(bytes(cpu.mem_read(0xffff8a00, 64)), hardware)
                 self.assertEqual(read(symbols["_g_videoBlitterTileSetup"], 1), 1)
+
+            # Mix a cached terrain repair with a horizontally clipped sprite.
+            # Deliberately use different source/destination strides and run
+            # with no BLITTER, including the two physical rows of mono.
+            for mono in (0, 1):
+                group_bytes = 4 if mono else 8
+                groups, stride, rows = 2, 5, 6
+                destination = 0x44006
+                initial = bytes((i * 13 + 19) & 255 for i in range(160 * 16))
+                cpu_tile = bytes((i * 31 + 39) & 255 for i in range(128))
+                sprite = bytes((i * 53 + i // 7 + 7) & 255 for i in range(stride * rows * 8))
+                masks = [(0, 0xffff, 0x8001, 0x1af0, 0xa051)[i % 5]
+                         for i in range(stride * rows)]
+                cpu.mem_write(destination, initial)
+                cpu.mem_write(0x56002, cpu_tile)
+                cpu.mem_write(0x58002, sprite)
+                cpu.mem_write(0x62002, struct.pack(f">{len(masks)}H", *masks))
+                expected = bytearray(initial)
+                for y in range(32 if mono else 16):
+                    dst = y * (80 if mono else 160)
+                    expected[dst:dst+group_bytes] = cpu_tile[y*group_bytes:(y+1)*group_bytes]
+                for y in range(rows):
+                    for group in range(groups):
+                        mask = masks[y * stride + 1 + group]
+                        for half in range(2 if mono else 1):
+                            for byte in range(group_bytes):
+                                src = (y * 2 + half if mono else y) * stride * group_bytes
+                                src += (1 + group) * group_bytes + byte
+                                dst = y * 160 + half * 80 + group * group_bytes + byte
+                                if mono:
+                                    keep = sum(0x80 >> bit for bit in range(8)
+                                               if mask & (0x8000 >> ((byte * 8 + bit) // 2)))
+                                else:
+                                    keep = (mask >> (8 if byte % 2 == 0 else 0)) & 255
+                                expected[dst] = (expected[dst] & ~keep) | (sprite[src] & keep)
+                write(symbols["_g_videoViewportBlitter"], 0, 1)
+                hardware = bytes(cpu.mem_read(0xffff8a00, 64))
+                hardware_launches.clear()
+                write(symbols["_g_videoDisplayListNext"], 0x70000, 4)
+                call("_Video_Atari_QueueCpuTile", (0x56002, destination, mono), saved)
+                call("_Video_Atari_QueueCpuSprite",
+                     (0x58002 + group_bytes, 0x62004, destination, groups, rows, stride, mono), saved)
+                end = read(symbols["_g_videoDisplayListNext"], 4)
+                self.assertEqual(end, 0x70000 + 18 + 36)
+                self.assertEqual(bytes(cpu.mem_read(destination, len(initial))), initial)
+                write(end, 0x4e75, 2)
+                cpu.ctl_remove_cache(0x70000, end + 2)
+                call("_Video_Atari_RunDisplayList", (0x70000,), saved)
+                actual = bytes(cpu.mem_read(destination, len(expected)))
+                mismatches = [(i, a, b) for i, (a, b) in enumerate(zip(actual, expected)) if a != b]
+                self.assertEqual(mismatches[:16], [], f"mono={mono}")
+                self.assertEqual(bytes(cpu.mem_read(0xffff8a00, 64)), hardware)
+                self.assertEqual(hardware_launches, [])
+
+            # Compare generated bullet code with the existing CPU pixel kernel,
+            # including a split group, a transparent group and ST-High's lower line.
+            for mono in (0, 1):
+                groups, rows = 2, 4
+                initial = bytes((i * 13 + 19) & 255 for i in range(160 * rows))
+                sprite = bytes((i * 53 + i // 7 + 7) & 255 for i in range(groups * rows * 8))
+                masks = (0x0001, 0x8000, 0, 0x4000, 0x8003, 0x8000, 0x8000, 0)
+                cpu.mem_write(0x58002, sprite)
+                cpu.mem_write(0x62002, struct.pack(">8H", *masks))
+                args = (0x58002, 0x62002, 32, rows, mono)
+                call("_Video_Atari_CompileCpuBullet", (0, *args))
+                size = (cpu.reg_read(reg("D0")) & 0xffff) * 2
+                self.assertGreater(size, 2)
+                write(0x68000 + size, 0x1357, 2)
+                call("_Video_Atari_CompileCpuBullet", (0x68000, *args))
+                self.assertEqual(read(0x68000 + size, 2), 0x1357)
+                self.assertEqual(read(0x68000 + size - 2, 2), 0x4e75)
+                cpu.ctl_remove_cache(0x68000, 0x68000 + size)
+                cpu.mem_write(0x44006, initial)
+                cpu.mem_write(0x48002, initial)
+                write(symbols["_g_videoDisplayListNext"], 0x70000, 4)
+                call("_Video_Atari_QueueCpuSprite",
+                     (0x58002, 0x62002, 0x44006, groups, rows, groups, mono), saved)
+                call("_Video_Atari_QueueCpuBullet", (0x68000, 0x48002), saved)
+                end = read(symbols["_g_videoDisplayListNext"], 4)
+                self.assertEqual(end, 0x70000 + 36 + 12)
+                write(end, 0x4e75, 2)
+                cpu.ctl_remove_cache(0x70000, end + 2)
+                call("_Video_Atari_RunDisplayList", (0x70000,), saved)
+                expected = bytes(cpu.mem_read(0x44006, len(initial)))
+                self.assertNotEqual(expected, initial)
+                self.assertEqual(bytes(cpu.mem_read(0x48002, len(initial))), expected, f"mono={mono}")
+
+                # The CPU tile-frame tail uses the same relative code through
+                # a C-ABI bridge, with a sixteen-row single-group pattern.
+                rows = 16
+                initial = bytes((i * 13 + 19) & 255 for i in range(160 * rows))
+                sprite = bytes((i * 53 + 7) & 255 for i in range(rows * 8))
+                masks = (0xf00f, 0x8001, 0x8001, 0x8001, *([0] * 8),
+                         0x8001, 0x8001, 0x8001, 0xf00f)
+                cpu.mem_write(0x58002, sprite)
+                cpu.mem_write(0x62002, struct.pack(">16H", *masks))
+                call("_Video_Atari_CompileCpuBullet", (0x68000, 0x58002, 0x62002, 16, rows, mono))
+                cpu.ctl_remove_cache(0x68000, 0x68300)
+                cpu.mem_write(0x48002, initial)
+                call("_Video_Atari_RunCompiledMasked", (0x68000, 0x48002), saved)
+                expected = bytearray(initial)
+                for y, mask in enumerate(masks):
+                    for p in range(4):
+                        if mono:
+                            opacity = sum(3 << (14 - 2 * x) for x in range(8)
+                                          if mask & (0x8000 >> (8 * (p & 1) + x)))
+                            offset = y * 160 + (p // 2) * 80 + (p & 1) * 2
+                        else:
+                            opacity = mask
+                            offset = y * 160 + p * 2
+                        original, = struct.unpack_from(">H", initial, offset)
+                        bits, = struct.unpack_from(">H", sprite, y * 8 + p * 2)
+                        struct.pack_into(">H", expected, offset, (original & ~opacity) | (bits & opacity))
+                self.assertEqual(bytes(cpu.mem_read(0x48002, len(initial))), bytes(expected))
 
             # CPU-only playback needs no BLITTER hardware state or backend selection.
             for destination in (0x40002, 0x48072):

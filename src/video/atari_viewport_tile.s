@@ -7,6 +7,7 @@
 	xref	_g_videoAtariMono
 	xref	_g_atariSupervisorResident
 	xref	_s_curViewportTiles
+	xref	_s_placeViewportTiles
 	xref	_s_planarTileHouse
 	xref	_s_planarTileReady
 	xref	_s_planarTiles
@@ -42,6 +43,8 @@ _GFX_QueueViewportTileFast:
 	add.w	d1,d1
 	lea	_s_curViewportTiles,a0
 	move.w	(a0,d1.w),d0
+	lea	_s_placeViewportTiles,a0
+	or.w	(a0,d1.w),d0
 	btst	d2,d0
 	bne	tile_fail
 	lea	tile_rows(pc),a0
@@ -90,6 +93,8 @@ _GFX_QueueViewportPixelsFast:
 	add.w	d1,d1
 	lea	_s_curViewportTiles,a0
 	move.w	(a0,d1.w),d0
+	lea	_s_placeViewportTiles,a0
+	or.w	(a0,d1.w),d0
 	btst	d2,d0
 	bne	tile_fail
 	lea	tile_rows(pc),a0

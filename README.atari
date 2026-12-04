@@ -946,14 +946,28 @@ plans. The resident arena is 35,528 bytes with the standard assets, plus a
 in the existing composite cache. Images use the shared palette-mapping c2p
 encoder and are built once at first native viewport activation, after the
 game palette is installed, then freed with the sprite caches.
-Standalone residents bypass key construction, searches, ageing and eviction.
-They use the same tile-clipped repair, fog/cursor protection and highlight
-publisher as ordinary cached images. Both paths join at one publication call
-site, allowing the compiler to inline publication and repair without another
-register-save/restore boundary. Their stable descriptors can also serve
-a future display-list. CPU phase images, Death Hand missiles, Sonic Blast and
-layered composites retain their existing cache paths. Physical trimming and
-display-list execution are not part of this change.
+CPU mode prebuilds eight even horizontal phases for each bullet/rocket
+variant above. Odd X positions round down by one logical pixel; Y is
+unchanged. The three moving unit-smoke frames (180-182) retain all sixteen
+phases. Standalone projectiles bypass both LRUs. CPU rocket canvases are cropped after planar
+conversion to their opaque bounds plus one pixel in each dimension; the
+original draw anchor and dither origin are preserved. Attached smoke uses an
+aligned resident image when the unit composite is rebuilt, preserving layer
+order and clipping.
+BLiTTER rockets still share one image across all phases. Stationary
+impact frames remain resident only in BLiTTER mode. Death Hand missiles,
+Sonic Blast and the unit composites themselves retain their cache paths.
+Standalone residents share the same repair, fog/cursor protection and
+highlight publication as ordinary cached images.
+In either viewport backend the sixteen bullet variants use straight-line 68000
+draw routines compiled from their prealigned planar data. Whole,
+unprotected draws queue a destination and a call; clipped, highlighted
+or protected draws retain the ordinary pixel-and-mask path.
+The CPU tile frame uses the same emitter for the current shape and pen;
+overlap with a saved cursor or placement group retains the overlay-aware merge.
+The pixel-precise cursor uses shared unrolled save-and-draw kernels for small
+one- and two-group cursors in both viewport backends. It keeps all sixteen
+horizontal phases, with no executable copy per icon or phase.
 
 The separate ST/STE display-list experiment now redirects existing BLiTTER
 launch boundaries into one flat executable stream. Commands load immediate
@@ -1024,10 +1038,13 @@ An optional `viewport_blitter=1` setting in `[opendune]` selects the
 unshifted-sprite BLiTTER experiment on ST/STE machines with a detected
 BLiTTER. The default is 0, retaining CPU publication and phase-keyed
 composites. Without a BLiTTER, a warning is logged and the CPU path remains
-active. The experiment keeps the tile cache, component cache, composition
-order and repair-on-first-touch bookkeeping. Each published rectangle repairs
-its pending terrain tiles first. Repair-only sprites use clipped rectangles;
-independently dirty sprites retain their whole visible rectangle.
+active. Both modes use the same battlefield display list and
+repair-on-first-touch order. Each published rectangle repairs its pending
+terrain tiles first. Repair-only sprites use clipped rectangles;
+independently dirty sprites retain their whole visible rectangle. Cached
+sprites select their submission routine at cache fill; CPU playback uses
+strided masked blits on pre-shifted pixels, not per-sprite generated code.
+Direct writes that cannot be queued drain the list first.
 Composite keys omit screen X phase; layer offsets and flips still compose
 once into a canonical, unshifted image. Opacity is duplicated into four
 interleaved mask planes. The 64-entry composite cache is not resized:
@@ -1047,9 +1064,9 @@ with source offsets and clipped geometry; full-width fragments reuse the
 precomputed plan even when vertically clipped. The plans add 14 KiB across the
 64 composite slots
 (also reserved in CPU mode); they do not add phase-keyed pixel images.
-Eligible opaque terrain repairs use one BLiTTER copy from the existing
-tile cache, reusing setup until sprite publication changes it;
-mixed/fog-composed writes retain CPU publication.
+Eligible opaque terrain repairs queue one copy from the existing tile cache
+on either backend. BLiTTER copies reuse setup until sprite publication
+changes it; mixed/fog-composed writes retain CPU publication.
 Cursor-only overlaps stay on the BLiTTER route: after all eight passes,
 only opacity words intersecting the cursor backup are aligned and passed
 to the existing masked background-refresh/cursor-redraw helper.

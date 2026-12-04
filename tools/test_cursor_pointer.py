@@ -135,6 +135,50 @@ int main(void) {
             def put(data, offset, value):
                 struct.pack_into(">H", data, offset, value & 0xffff)
 
+            for mono in (False, True):
+                for groups in (1, 2):
+                    for lines in range(1, 17):
+                        background = bytes((i * 113 + 17) & 255 for i in range(lines * 160))
+                        expected = bytearray(background)
+                        want_save = bytearray([0xa5] * (lines * 48))
+                        want_data = bytearray([0x5a] * (lines * 48))
+                        want_masks = bytearray([0xcc] * (lines * 12))
+                        data, masks = bytearray(), bytearray()
+                        for y in range(lines):
+                            for g in range(groups):
+                                mask = (0, 0xffff, 0x9186, 0x4081)[(y + g) % 4]
+                                masks += struct.pack(">H", mask)
+                                put(want_masks, y * 12 + g * 2, mask)
+                                for p in range(4):
+                                    if mono:
+                                        start = 8 * (p & 1)
+                                        opacity = sum(3 << (14 - 2 * x) for x in range(8)
+                                                      if mask & (0x8000 >> (start + x)))
+                                        dst = y * 160 + (p // 2) * 80 + g * 4 + (p & 1) * 2
+                                    else:
+                                        opacity = mask
+                                        dst = y * 160 + g * 8 + p * 2
+                                    source = (0x9ca5 * (y + g + p + 1)) & opacity
+                                    data += struct.pack(">H", source)
+                                    backup = y * 48 + g * 8 + p * 2
+                                    original = word(background, dst)
+                                    put(want_save, backup, original)
+                                    put(want_data, backup, source)
+                                    put(expected, dst, (original & ~opacity) | source)
+                        for addr, value in ((0x30000, background), (0x40000, b"\xa5" * len(want_save)),
+                                            (0x50000, b"\x5a" * len(want_data)),
+                                            (0x60000, b"\xcc" * len(want_masks)),
+                                            (0x70000, masks), (0x80000, data)):
+                            cpu.mem_write(addr, bytes(value))
+                        call("_Video_Atari_CursorCompose" + ("High" if mono else "Low") + str(groups),
+                             [0x30000, 0x40000, 0x50000, 0x60000, 0x80000, 0x70000,
+                              lines, groups, 160 - groups * (4 if mono else 8),
+                              48 - groups * 8, 12 - groups * 2, 0, 0])
+                        for addr, want in ((0x30000, expected), (0x40000, want_save),
+                                           (0x50000, want_data), (0x60000, want_masks)):
+                            self.assertEqual(bytes(cpu.mem_read(addr, len(want))), bytes(want),
+                                             (mono, groups, lines, hex(addr)))
+
             for phase in range(16):
                 for lines in (1, 14):
                     for clipped in (False, True):
