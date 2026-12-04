@@ -131,12 +131,15 @@ _Video_Atari_QueueCpuTile:
 	rts
 
 cpu_tile_colour:
-	moveq	#15,d0
-.row:
-	move.l	(a0)+,(a2)+
-	move.l	(a0)+,(a2)+
-	lea	152(a2),a2
-	dbra	d0,.row
+	; 16 packed source rows, one 8-byte group per 160-byte screen line.
+	move.l	(a0)+,(a2)
+	move.l	(a0)+,4(a2)
+tile_offset	set	160
+	rept	15
+	move.l	(a0)+,tile_offset(a2)
+	move.l	(a0)+,tile_offset+4(a2)
+tile_offset	set	tile_offset+160
+	endr
 	rts
 
 cpu_tile_mono:

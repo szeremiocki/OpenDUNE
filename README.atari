@@ -1048,6 +1048,11 @@ independently dirty sprites retain their whole visible rectangle. Cached
 sprites select their submission routine at cache fill; CPU playback uses
 strided masked blits on pre-shifted pixels, not per-sprite generated code.
 Direct writes that cannot be queued drain the list first.
+
+Queued opaque 16x16 terrain tiles in the ST-Low CPU viewport use one
+fully unrolled copy routine with the existing planar tile pixels.
+BLiTTER mode retains its single hardware launch per opaque tile.
+
 Composite keys omit screen X phase; layer offsets and flips still compose
 once into a canonical, unshifted image. Opacity is duplicated into four
 interleaved mask planes. The 64-entry composite cache is not resized:
