@@ -25,8 +25,13 @@ class ViewportProjectileTest(unittest.TestCase):
                     gui.index("\nvoid GUI_FreeViewportSpriteCache")]
         directions = rocket_directions(viewport)
         cached = function(gui, "GUI_ViewportPlanarSprite")
-        admission = cached[:cached.index("\tif (key == NULL)")] + """
-    (void)entry; (void)position; (void)temporary; (void)palette; (void)key; (void)centreX; (void)centreY;
+        admission = cached[:cached.index("\tif (outline) key->main")].replace(
+            "\tif (blitter) {\n\t\tGUI_ViewportBuildCompositeKeyBlitter",
+            "\tif (key != &temporary) temporary = *key;\n\tkey = &temporary;\n"
+            "\tif (blitter) {\n\t\tGUI_ViewportBuildCompositeKeyBlitter", 1) + """
+    (void)entry; (void)position; (void)palette; (void)centreX; (void)centreY;
+    compositeX = x;
+    compositeKey = key->main;
     fallthroughs++;
     return;
 """ + cached[cached.index("\npresent:"):]
@@ -37,6 +42,8 @@ class ViewportProjectileTest(unittest.TestCase):
             "GUI_ViewportCpuRocketBounds", "GUI_CompileViewportCpuBullets",
             "GUI_InitViewportCpuResidents", "GUI_ViewportSubmitCpuBullet",
             "GUI_ViewportResidentSprite", "GUI_ViewportComposeResidentSmoke", "GUI_SetViewportPlanar",
+            "GUI_ViewportBuildCompositeKey", "GUI_ViewportBuildCompositeKeyCPU",
+            "GUI_ViewportBuildCompositeKeyBlitter",
         ))
         compile_code = function(video, "Video_Atari_CompileSpriteBlitCode").replace(
             "\n{", "\n{\n    compiles++;", 1)
@@ -86,7 +93,8 @@ static struct { void *pixels; } s_creditsCaptionPlanar;
 uint8 *g_paletteMapping2;
 static uint16 g_blinkEffect;
 static unsigned allocations, encodes, compiles, fallthroughs, published, bulletTries, cpuSubmits;
-static int16 capturedX, capturedY;
+static int16 capturedX, capturedY, compositeX, requestX = 15;
+static uint32 compositeKey;
 static size_t residentBytes;
 static bool paletteReady, failAllocation;
 static const ViewportPlanarImage *captured; /* forward replaced below */
@@ -185,7 +193,7 @@ static void GUI_ViewportPresentPlanarSprite(const ViewportPlanarImage *image,
 static void request(unsigned id, int flags, const GUI_SpriteLayers *layers, ViewportCompositeKey *key, ...) {
     va_list ap; va_start(ap, key);
     GUI_ViewportPlanarSprite(sprites[id], id, GUI_SPRITE_COLOUR_EMBEDDED,
-        15, 50, flags, &ap, layers, key);
+        requestX, 50, flags, &ap, layers, key);
     va_end(ap);
 }
 static void shapes(void) {
@@ -425,6 +433,22 @@ int main(int argc, char **argv) {
     allowCompiled = false;
     bullet->submit(bullet,16,50,l,t,r,b);
     assert(bulletTries == 2 && cpuSubmits == 2);
+    /* A layered non-resident draw rounds after centering, on both fresh
+     * and retained keys. BLiTTER leaves its draw origin alone. */
+    layers.layer[0].spriteID = 174;
+    ViewportCompositeKey layeredKey = {0};
+    requestX = 17;
+    request(258,DRAWSPRITE_FLAG_CENTER,&layers,&layeredKey);
+    assert(compositeX == 8 && ((compositeKey >> 15) & 15) == 8);
+    uint32 samePhase = compositeKey;
+    layeredKey.main = samePhase | (1u << 15);
+    requestX = 16;
+    request(258,DRAWSPRITE_FLAG_CENTER,&layers,&layeredKey);
+    assert(compositeX == 8 && compositeKey == samePhase);
+    requestX = 17;
+    g_videoViewportBlitter = true;
+    request(258,DRAWSPRITE_FLAG_CENTER,&layers,&layeredKey);
+    assert(compositeX == 9 && ((compositeKey >> 15) & 15) == 0);
     GUI_FreeViewportSpriteCache();
     assert(!s_viewportCpuBulletStorage);
     return 0;

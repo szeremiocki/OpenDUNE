@@ -949,7 +949,10 @@ game palette is installed, then freed with the sprite caches.
 CPU mode prebuilds eight even horizontal phases for each bullet/rocket
 variant above. Odd X positions round down by one logical pixel; Y is
 unchanged. The three moving unit-smoke frames (180-182) retain all sixteen
-phases. Standalone projectiles bypass both LRUs. CPU rocket canvases are cropped after planar
+phases. CPU composites also round the entire draw origin down to an even X
+before key lookup and drawing, keeping all layers together. Damage covers
+the possible one-pixel shift; Y and BLiTTER composite placement are unchanged.
+Standalone projectiles bypass both LRUs. CPU rocket canvases are cropped after planar
 conversion to their opaque bounds plus one pixel in each dimension; the
 original draw anchor and dither origin are preserved. Attached smoke uses an
 aligned resident image when the unit composite is rebuilt, preserving layer

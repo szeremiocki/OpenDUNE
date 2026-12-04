@@ -711,11 +711,12 @@ void Map_UpdateSprite(uint16 spriteID, tile32 position, int16 offsetX, int16 off
 	right = min(1024, left + trimRight);
 	bottom = min(1024, top + trimBottom);
 #ifdef TOS
-	/* Cover the snapped CPU image as well as an unsnapped fallback.
-	 * The viewport origin is tile-aligned, so world and screen parity agree. */
-	if (native && damage == MAP_SPRITE_DAMAGE_SMALL_EFFECT &&
-	    (GUI_ViewportIsResidentBullet(spriteID) || !Video_Atari_ViewportBlitter()))
-		left -= GUI_ViewportCpuProjectileSnap(spriteID, left, trimLeft);
+	/* Composite layers follow the body's origin, not their own X parity. */
+	if (native) {
+		if (!Video_Atari_ViewportBlitter()) left--;
+		else if (GUI_ViewportIsResidentBullet(spriteID) && damage == MAP_SPRITE_DAMAGE_SMALL_EFFECT)
+			left -= GUI_ViewportCpuProjectileSnap(spriteID, left, trimLeft);
+	}
 #endif
 	left += trimLeft;
 	top += trimTop;

@@ -3083,6 +3083,8 @@ static void GUI_ViewportPlanarSprite(const uint8 *sprite, uint16 spriteID, uint8
 			goto present;
 		}
 	}
+	/* The cache key, fill alignment and final placement share this origin. */
+	if (!blitter) x -= (uint16)x & 1;
 	if (key == NULL) {
 		temporary.main = 0;
 		key = &temporary;

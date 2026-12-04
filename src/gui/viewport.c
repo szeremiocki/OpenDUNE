@@ -380,7 +380,8 @@ static bool GUI_Widget_Viewport_UnitDamageFree(const Unit *unit, int16 x, int16 
 	int16 top = y + g_widgetProperties[2].yBase + unit->viewportBoundsTop;
 
 	if (unit->viewportBoundsWidth == 0) return true;
-	return GUI_Widget_Viewport_SpriteDamageFree(left, top,
+	/* The retained footprint is centre-relative, not keyed to body parity. */
+	return GUI_Widget_Viewport_SpriteDamageFree(left - !Video_Atari_ViewportBlitter(), top,
 	    left + unit->viewportBoundsWidth, top + unit->viewportBoundsHeight);
 }
 

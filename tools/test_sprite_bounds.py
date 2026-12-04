@@ -119,19 +119,26 @@ void Map_Update(uint16 packed, uint16 type, bool ignore) {
 }
 /* PRODUCTION */
 int main(void) {
-    sprites[175] = sprites[258] = &dummy;
-    g_viewportSpriteBounds[175][0] = g_viewportSpriteBounds[258][0] = (GUI_SpriteBounds){1,0,3,4};
+    sprites[175] = sprites[258] = sprites[100] = &dummy;
+    g_viewportSpriteBounds[175][0] = g_viewportSpriteBounds[258][0] =
+        g_viewportSpriteBounds[100][0] = (GUI_SpriteBounds){1,0,3,4};
     tile32 position = {17 << 4, 18 << 4};
     Map_UpdateSprite(175,position,0,0,0,MAP_SPRITE_DAMAGE_SMALL_EFFECT);
     assert(damaged == 3); /* odd canvas at 15; opaque X 16 snaps to 15 */
     damaged = 0;
     Map_UpdateSprite(258,position,0,0,0,MAP_SPRITE_DAMAGE_SMALL_EFFECT);
-    assert(damaged == 2); /* rocket's cropped left is already even */
+    assert(damaged == 3); /* include the possible composite fallback */
+    damaged = 0;
+    Map_UpdateSprite(100,position,0,0,0,MAP_SPRITE_DAMAGE_SMALL_EFFECT);
+    assert(damaged == 3);
     damaged = 0; g_videoViewportBlitter = true;
     Map_UpdateSprite(175,position,0,0,0,MAP_SPRITE_DAMAGE_SMALL_EFFECT);
     assert(damaged == 3); /* hybrid bullets retain the same snap */
     damaged = 0;
     Map_UpdateSprite(258,position,0,0,0,MAP_SPRITE_DAMAGE_SMALL_EFFECT);
+    assert(damaged == 2);
+    damaged = 0;
+    Map_UpdateSprite(100,position,0,0,0,MAP_SPRITE_DAMAGE_SMALL_EFFECT);
     assert(damaged == 2);
 }
 """
