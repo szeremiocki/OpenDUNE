@@ -91,6 +91,10 @@ extern void Video_Atari_MonoReadSpan(const uint16 *pixels, uint16 stride,
 	uint16 row, int16 x, uint16 words[4]);
 extern void Video_Atari_MonoMaskBitmap(uint16 *pixels, uint16 *expanded,
 	const uint16 *compact, uint16 width, uint16 height);
+extern void Video_Atari_CopyMonoSpriteBase(uint16 *dstPixels, uint16 *dstMasks,
+                                           uint16 dstWidth, uint16 dstHeight,
+                                           const uint16 *pixels, const uint16 *masks,
+                                           uint16 width, uint16 height, int16 x, int16 y);
 extern void Video_Atari_MonoCompose(uint16 *dst, uint16 dstStride,
 	uint16 *dstMasks, uint16 dstMaskStride, uint16 dstWidth, uint16 dstHeight,
 	const uint16 *pixels, const uint16 *masks, uint16 width, uint16 height, int16 x, int16 y);

@@ -11,6 +11,34 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class ViewportCompositeCapacityTest(unittest.TestCase):
+    def test_mono_base_copy_overwrites_dirty_cache_rectangle(self):
+        run_harness(r"""
+#include <assert.h>
+#include "src/video/atari_mono.c"
+int main(void) {
+    uint16 src[40], masks[10], dst[86], opacity[23], expected[86], expectedMasks[23];
+    for (unsigned i=0;i<40;i++) src[i]=i*12347+0x9a95;
+    for (unsigned i=0;i<10;i++) masks[i]=i%3 ? i*7193+0x106d : 0;
+    for (int w=16;w<=32;w+=16)
+    for (int pitch=16;pitch<=48;pitch+=16)
+    for (int y=-6;y<=8;y++)
+    for (int x=-34;x<=50;x++) {
+        memset(expected,0xa5,sizeof(expected));
+        memset(expectedMasks,0xa5,sizeof(expectedMasks));
+        memcpy(dst,expected,sizeof(dst));
+        memcpy(opacity,expectedMasks,sizeof(opacity));
+        memset(expected+1,0,pitch/4*7*sizeof(uint16));
+        memset(expectedMasks+1,0,pitch/16*7*sizeof(uint16));
+        Video_Atari_MonoCompose(expected+1,pitch/4,expectedMasks+1,pitch/16,
+            pitch,7,src,masks,w,5,x,y);
+        Video_Atari_CopyMonoSpriteBase(dst+1,opacity+1,pitch,7,src,masks,w,5,x,y);
+        assert(!memcmp(dst,expected,sizeof(dst)));
+        assert(!memcmp(opacity,expectedMasks,sizeof(opacity)));
+    }
+    return 0;
+}
+""")
+
     def test_base_copy_overwrites_dirty_cache_rectangle(self):
         video = (ROOT / "src/video/video_atari.c").read_text()
         production = "\n".join(function(video, name) for name in (

@@ -3169,10 +3169,6 @@ static void GUI_ViewportPlanarSprite(const uint8 *sprite, uint16 spriteID, uint8
 		}
 		if (victim->key.main != 0) Video_Atari_DisplayListFlush();
 		entry = victim;
-		if (mono && (!copyComponent || cropped)) {
-			memset(entry->pixels, 0, stride * height / 2);
-			memset(entry->masks, 0, groups * height * sizeof(*entry->masks));
-		}
 		for (i = 0; i <= count; i++) {
 			ViewportSpriteMask *m = masks[i];
 			uint16 layerID = i == 0 ? spriteID : layers->layer[i - 1].spriteID;
@@ -3200,7 +3196,11 @@ static void GUI_ViewportPlanarSprite(const uint8 *sprite, uint16 spriteID, uint8
 				memcpy(entry->pixels, component->pixels, stride * height / 2);
 				memcpy(entry->masks, component->masks, groups * height * sizeof(*entry->masks));
 				Video_Atari_CompileSpriteBlitCode(&entry->blitCode, component->blitPasses);
-			} else if (i == 0 && !mono) {
+			} else if (i == 0 && mono) {
+				Video_Atari_CopyMonoSpriteBase(entry->pixels, entry->masks, stride, height,
+				    component->pixels, component->masks, component->width, component->height,
+				    left[i] - minX, top[i] - minY);
+			} else if (i == 0) {
 				Video_Atari_CopyPlanarSpriteBase(entry->pixels, entry->masks, stride, height,
 				    component->pixels, component->masks, component->width, component->height,
 				    left[i] - minX, top[i] - minY);

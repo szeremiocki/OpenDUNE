@@ -336,6 +336,54 @@ void Video_Atari_MonoMaskBitmap(uint16 *pixels, uint16 *expanded,
 	}
 }
 
+void Video_Atari_CopyMonoSpriteBase(uint16 *dstPixels, uint16 *dstMasks,
+                                   uint16 dstWidth, uint16 dstHeight,
+                                   const uint16 *pixels, const uint16 *masks,
+                                   uint16 width, uint16 height, int16 x, int16 y)
+{
+	const uint16 groups = width >> 4, dstGroups = dstWidth >> 4;
+	const uint16 words = groups * 2, dstWords = dstGroups * 2;
+	const int first = x >= 0 ? x / 16 : -((15 - x) / 16);
+	const int end = first + groups + ((x & 15) != 0);
+	int row;
+
+	assert(width != 0 && (width & 15) == 0 && dstWidth != 0 && (dstWidth & 15) == 0);
+	if (y < 0 && -y < height) {
+		unsigned skip = -y;
+		pixels += skip * words * 2;
+		masks += skip * groups;
+	}
+	for (row = -y; row < (int)dstHeight - y; row++, dstPixels += dstWords * 2, dstMasks += dstGroups) {
+		uint16 group;
+		const bool visible = row >= 0 && row < height;
+		for (group = 0; group < dstGroups; group++) {
+			uint16 mask = 0, upper[2] = {0, 0}, lower[2] = {0, 0};
+			if (visible && group >= first && group < end) {
+				int16 sx = group * 16 - x;
+				mask = Mono_ReadWord(masks, groups, sx);
+				if (mask != 0) {
+					uint16 a = Mono_ExpandOpacity(mask >> 8);
+					uint16 b = Mono_ExpandOpacity(mask & 255);
+					int16 bit = sx * 2;
+					upper[0] = Mono_ReadWord(pixels, words, bit) & a;
+					upper[1] = Mono_ReadWord(pixels, words, bit + 16) & b;
+					lower[0] = Mono_ReadWord(pixels + words, words, bit) & a;
+					lower[1] = Mono_ReadWord(pixels + words, words, bit + 16) & b;
+				}
+			}
+			dstMasks[group] = mask;
+			dstPixels[group * 2] = upper[0];
+			dstPixels[group * 2 + 1] = upper[1];
+			dstPixels[dstWords + group * 2] = lower[0];
+			dstPixels[dstWords + group * 2 + 1] = lower[1];
+		}
+		if (visible) {
+			pixels += words * 2;
+			masks += groups;
+		}
+	}
+}
+
 void Video_Atari_MonoCompose(uint16 *dst, uint16 dstStride,
 	uint16 *dstMasks, uint16 dstMaskStride, uint16 dstWidth, uint16 dstHeight,
 	const uint16 *pixels, const uint16 *masks, uint16 width, uint16 height, int16 x, int16 y)
