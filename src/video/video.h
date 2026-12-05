@@ -132,7 +132,7 @@ extern void Video_Atari_PlacementHide(void);
 
 #ifdef VIEWPORT_DEBUG_DAMAGE
 /* Reversible diagnostic overlays; Video_Tick keeps polling input only. */
-extern void Video_Atari_DebugDamageBegin(const uint16 rows[10], bool accepted);
+extern void Video_Atari_DebugDamageBegin(const uint32 rows[10], bool accepted);
 extern void Video_Atari_DebugDamageEnd(void);
 #endif
 
@@ -304,7 +304,8 @@ typedef struct VideoAtariRadarMask {
 } VideoAtariRadarMask;
 /* Publish 64-pixel rows; mask indices are edge/side and logical screen Y parity. */
 extern void Video_Atari_PublishRadarRows(const uint16 pixels[][16], uint16 x, uint16 y,
-	uint16 height, uint16 top, uint16 bottom, const VideoAtariRadarMask masks[2]);
+	uint16 height, uint16 top, uint16 bottom, const VideoAtariRadarMask masks[2],
+	uint16 cursorX, uint16 cursorY, uint16 cursorSize);
 
 /* Shift a rectangle of the planar screen in place; see the definition in
  * video_atari.c for the full contract (group-aligned geometry only,
@@ -406,7 +407,7 @@ extern bool Video_Atari_DisplayListPending(void);
 enum {
 	VIDEO_ATARI_DISPLAY_LIST_BYTES = 16384,
 	VIDEO_ATARI_DISPLAY_SPRITE_BYTES = 16 * (390 + 24),
-	VIDEO_ATARI_DISPLAY_TILE_ROW_BYTES = 15 * 24,
+	VIDEO_ATARI_DISPLAY_TILE_ROW_BYTES = 20 * 24,
 	VIDEO_ATARI_DISPLAY_TINT_BYTES = 180,
 	VIDEO_ATARI_DISPLAY_TEXT_BYTES = 32,
 	VIDEO_ATARI_DISPLAY_CPU_SPRITE_BYTES = 36,

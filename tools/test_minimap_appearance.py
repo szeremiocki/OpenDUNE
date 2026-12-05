@@ -31,16 +31,17 @@ class MinimapAppearanceTest(unittest.TestCase):
         renderer = "#ifdef TOS\n" + renderer.replace("static bool GUI_Widget_Viewport_DrawTileInternal",
             "#endif\nstatic bool GUI_Widget_Viewport_DrawTileInternal", 1)
         renderer += "\n#ifdef TOS\n" + "\n".join(function(source, name) for name in (
-            "GUI_Widget_Viewport_CaptureMinimapRim", "Minimap_Rim", "Minimap_Rebuild", "Minimap_UpdatePalette",
+            "Viewport_RadarPan", "GUI_Widget_Viewport_CaptureMinimapRim", "Minimap_Rim", "Minimap_Rebuild", "Minimap_UpdatePalette",
             "GUI_Widget_Viewport_SetMinimapOutline", "GUI_Widget_Viewport_RefreshMinimapPalette",
-            "GUI_Widget_Viewport_RepublishMinimap",
+            "GUI_Widget_Viewport_RepublishMinimap", "GUI_Widget_Viewport_MinimapLayoutChanged",
             "GUI_Widget_Viewport_ShowMinimap")) + "\n#endif\n"
         bits = "\n".join(re.findall(
             r"^#define BitArray_(?:Test|Set|Clear)\(.*$",
             (ROOT / "src/tools.h").read_text(), re.M))
         video = (ROOT / "src/video/video_atari.c").read_text()
         writer = "\n".join(function(video, name) for name in (
-            "Video_Atari_MonoWhiteIsOne", "Video_Atari_CopyRadarWords", "Video_Atari_PublishRadarRows",
+            "Video_Atari_MonoWhiteIsOne", "Video_Atari_CopyRadarWords",
+            "Video_Atari_PublishRadarRows",
             "Video_Atari_MergePlanarRows"))
         harness = r"""
 #include <assert.h>
@@ -50,7 +51,12 @@ class MinimapAppearanceTest(unittest.TestCase):
 #define lengthof(a) (sizeof(a) / sizeof((a)[0]))
 typedef uint8_t uint8;
 typedef uint16_t uint16;
+typedef int16_t int16;
 typedef uint32_t uint32;
+#include "src/viewport_layout.h"
+#ifdef TOS
+uint16 g_viewportColumns = VIEWPORT_CLASSIC_COLUMNS;
+#endif
 #define SCREEN_0 0
 #define SCREEN_1 1
 #define SCREEN_ACTIVE 2
@@ -111,7 +117,7 @@ void icon(uint16 id, uint16 x, uint16 y) {
 }
 #ifdef TOS
 static bool mono, s_monoWhiteIsOne = true;
-static uint16 generation, g_minimapPosition;
+static uint16 generation, g_minimapPosition, g_viewportPosition;
 static uint8 changedColour, changedPen;
 static unsigned classifications;
 static bool Video_Atari_Mono(void) { return mono; }
@@ -146,6 +152,11 @@ typedef struct VideoAtariRadarMask { uint16 keep[16], set[16]; } VideoAtariRadar
 static uint8 *Video_Atari_PlanarBase(void) { return (uint8 *)frame; }
 static void Video_Atari_DisplayListFlush(void) {}
 static void Video_Atari_RestoreTileCursor(void) {}
+static bool Video_Atari_CursorRectOverlap(uint8 *base, uint16 first, uint16 end, uint16 y, uint16 height) {
+    (void)base; (void)first; (void)end; (void)y; (void)height;
+    return false;
+}
+static void Video_Atari_CursorEraseFull(void) { assert(false); }
 static void GFX_Screen_ClearDirtyRect(unsigned x, unsigned y, unsigned right, unsigned bottom) {
     assert(x == 256 && right == 320 && y >= 136 && bottom <= 200);
 }
@@ -262,6 +273,51 @@ static void check_solid_mono_outline(void) {
     changedColour = 0;
     mono = false;
 }
+static void check_layout_switch(void) {
+    GUI_Widget_Viewport_InvalidateMinimap();
+    g_scenario.mapScale = 0;
+    memset(s_minimapPlanar, 0, sizeof(s_minimapPlanar));
+    s_minimapReady = true;
+    s_minimapPalette = generation;
+    g_viewportPosition = g_minimapPosition = 3;
+    s_minimapOutline = 3;
+    Minimap_MarkOutlineBand(3, 3);
+    Minimap_Publish();
+    assert(pen_at(shown[1], 17) == 15 && pen_at(shown[1], 22) == 0);
+
+    g_viewportColumns = VIEWPORT_MAX_COLUMNS;
+    GUI_Widget_Viewport_MinimapLayoutChanged();
+    assert(pen_at(shown[1], 17) == 0 && pen_at(shown[1], 22) == 15);
+    s_radarCursorX = 30;
+    s_radarCursorY = 20;
+    s_radarCursorSize = 1;
+    s_minimapDirty[20] = true;
+    Minimap_Publish();
+    assert(pen_at(shown[20], 30) == 15);
+
+    g_viewportColumns = VIEWPORT_CLASSIC_COLUMNS;
+    GUI_Widget_Viewport_MinimapLayoutChanged();
+    assert(pen_at(shown[1], 17) == 15 && pen_at(shown[1], 22) == 0);
+    assert(pen_at(shown[20], 30) == 0);
+}
+static void check_radar_gestures(void) {
+    assert(!Viewport_RadarPan(0x10, true, true, false));
+    assert(s_radarMode == RADAR_ARMED);
+    assert(!Viewport_RadarPan(0x20, true, true, false));
+    assert(!Viewport_RadarPan(0x40, true, true, false));
+    assert(!Viewport_RadarPan(0x01, true, true, false));
+    assert(s_radarMode == RADAR_ARMED);
+    assert(Viewport_RadarPan(0x10, true, true, false));
+    assert(Viewport_RadarPan(0x20, true, true, false));
+    assert(!Viewport_RadarPan(0x40, true, true, false));
+    assert(!Viewport_RadarPan(0x00, true, false, false));
+    assert(s_radarMode == RADAR_UNARMED);
+    assert(!Viewport_RadarPan(0x10, true, true, true));
+    assert(s_radarMode == RADAR_UNARMED);
+    assert(Viewport_RadarPan(0x10, false, true, false));
+    assert(Viewport_RadarPan(0x20, false, true, false));
+    assert(!Viewport_RadarPan(0x01, false, true, false));
+}
 static void check_paint(void) {
     unsigned backend;
     for (backend = 0; backend < 2; backend++) {
@@ -356,6 +412,8 @@ int main(void) {
 #ifdef TOS
     check_paint();
     check_shifted_outline();
+    check_layout_switch();
+    check_radar_gestures();
     check_solid_mono_outline();
     check_rim();
 #endif
@@ -477,7 +535,7 @@ int main(void) {
             for tos in (False, True):
                 with self.subTest(tos=tos):
                     binary = Path(directory) / ("atari" if tos else "generic")
-                    subprocess.run([*compiler, "-std=c99", "-Wall", "-Wextra", "-Werror",
+                    subprocess.run([*compiler, "-std=c99", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT),
                                     *(["-DTOS"] if tos else []),
                                     str(test), "-o", str(binary)], check=True)
                     subprocess.run([str(binary)], check=True)

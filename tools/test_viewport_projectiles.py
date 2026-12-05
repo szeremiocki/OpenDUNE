@@ -81,6 +81,7 @@ class ViewportProjectileTest(unittest.TestCase):
 #define GFX_Screen_SetViewportPlanar(active) ((void)(active))
 #define ST_PLANAR_LINE_BYTES 160
 bool g_videoAtariMono;
+uint16 g_viewportColumns = VIEWPORT_CLASSIC_COLUMNS;
 #define Video_Atari_UnitOutlineEnabled() false
 #define Debug(...) ((void)0)
 uint16 endian_bswap16(uint16 value) { return (value >> 8) | (value << 8); }

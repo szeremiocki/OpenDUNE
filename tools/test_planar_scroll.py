@@ -14,12 +14,76 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class PlanarScrollTest(unittest.TestCase):
+    def test_wide_scroll_never_reads_or_writes_radar(self):
+        video = (ROOT / "src/video/video_atari.c").read_text()
+        production = function(video, "Video_Atari_ShiftPlanar")
+        harness = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdlib.h>
+#include <string.h>
+#include "types.h"
+#include "src/viewport_layout.h"
+#define max(a,b) ((a) > (b) ? (a) : (b))
+#define min(a,b) ((a) < (b) ? (a) : (b))
+uint16 g_viewportColumns = 20;
+static bool g_videoScrollPending;
+static unsigned page[200][20], original[200][20], expected[200][20];
+static bool radar(int col, int row) { return col >= 16 && row >= 136; }
+static void Video_Atari_FinishScroll(void) { g_videoScrollPending = false; }
+static bool Video_Atari_ShiftPlanarRect(int16 x, int16 y, uint16 w, uint16 h, int16 dx, int16 dy)
+{
+    assert(!g_videoScrollPending);
+    for (int row = y; row < y + h; row++)
+        for (int col = x / 16; col < (x + w) / 16; col++)
+            assert(!radar(col,row) && !radar(col + dx / 16,row + dy));
+    for (int i = 0; i < h; i++) {
+        int row = dy > 0 ? y + h - 1 - i : y + i;
+        memmove(&page[row + dy][(x + dx) / 16], &page[row][x / 16],
+            w / 16 * sizeof(page[0][0]));
+    }
+    g_videoScrollPending = true;
+    return true;
+}
+/* SHIFT */
+int main(void)
+{
+    for (int dx = -304; dx <= 304; dx += 16)
+        for (int dy = -144; dy <= 144; dy += 16) {
+            int x = max(0,-dx), y = 40 + max(0,-dy);
+            int w = 320 - abs(dx), h = 160 - abs(dy);
+            for (int row = 0; row < 200; row++)
+                for (int col = 0; col < 20; col++)
+                    page[row][col] = original[row][col] = expected[row][col] = row * 20 + col;
+            for (int row = y; row < y + h; row++)
+                for (int col = x / 16; col < (x + w) / 16; col++) {
+                    int dst = col + dx / 16;
+                    if (!radar(col,row) && !radar(dst,row + dy))
+                        expected[row + dy][dst] = original[row][col];
+                }
+            assert(Video_Atari_ShiftPlanar(x,y,w,h,dx,dy));
+            Video_Atari_FinishScroll();
+            assert(!memcmp(page,expected,sizeof(page)));
+        }
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="wide-scroll-") as directory:
+            source = Path(directory) / "test.c"
+            binary = Path(directory) / "test"
+            source.write_text(harness.replace("/* SHIFT */", production))
+            compiler = shlex.split(os.environ.get("CC", "cc"))
+            subprocess.run([*compiler, "-std=c99", "-Wall", "-Wextra", "-Werror", "-DTOS",
+                            "-I" + str(ROOT), "-I" + str(ROOT / "include"),
+                            str(source), "-o", str(binary)], check=True)
+            subprocess.run([str(binary)], check=True)
+
     def test_retained_rectangle_copy_and_one_shot_barrier(self):
         video = (ROOT / "src/video/video_atari.c").read_text()
         production = "\n".join(function(video, name) for name in (
             "Video_Atari_BlitterStart", "Video_Atari_CompleteScroll", "Video_Atari_FinishScroll",
             "Video_Atari_BlitterSetup", "Video_Atari_BlitScroll",
-            "Video_Atari_ShiftPlanar", "Video_Atari_DisplayExecute",
+            "Video_Atari_ShiftPlanarRect", "Video_Atari_ShiftPlanar", "Video_Atari_DisplayExecute",
             "Video_Atari_ExecuteDisplayList", "Video_Atari_PlanarCopyGroup",
             "Video_Atari_PlanarMergePlain", "Video_Atari_PublishPlanarSpritePlain"))
         harness = r"""
@@ -31,6 +95,10 @@ class PlanarScrollTest(unittest.TestCase):
 #include "types.h"
 #include "src/video/video.h"
 #include "src/os/endian.h"
+#include "src/viewport_layout.h"
+#define max(a,b) ((a) > (b) ? (a) : (b))
+#define min(a,b) ((a) < (b) ? (a) : (b))
+uint16 g_viewportColumns = VIEWPORT_CLASSIC_COLUMNS;
 enum { SCREEN_WIDTH = 320, SCREEN_HEIGHT = 200, ST_PLANAR_LINE_BYTES = 160 };
 enum { MCH_ST, MCH_STE, MCH_MEGA_STE, MCH_TT, MCH_FALCON };
 static union { uint32 aligned; uint8 bytes[32000 + 512]; } screen;

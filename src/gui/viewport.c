@@ -81,15 +81,15 @@ static bool s_viewportWasPlanar;
 static bool s_viewportRepairActive;
 static bool s_viewportSpriteFilterActive;
 static bool s_viewportSpriteNeedsRedraw;
-static uint16 s_viewportSpriteDamage[10];
+static uint32 s_viewportSpriteDamage[10];
 static uint8 s_minimapAppearance[64 * 64];
 static uint8 s_minimapAppearanceValid[64 * 64 / 8];
 static uint16 s_minimapAppearanceScale;
 static uint32 s_minimapLastUpdate;
 static bool s_minimapUpdateStarted;
-#define MINIMAP_X 256
-#define MINIMAP_Y 136
-#define MINIMAP_SIZE 64
+#define MINIMAP_X VIEWPORT_RADAR_X
+#define MINIMAP_Y VIEWPORT_RADAR_Y
+#define MINIMAP_SIZE VIEWPORT_RADAR_SIZE
 #define MINIMAP_WORDS (MINIMAP_SIZE / 4)
 static uint16 s_minimapPlanar[MINIMAP_SIZE][MINIMAP_WORDS];
 static uint8 s_minimapDirty[MINIMAP_SIZE];
@@ -100,13 +100,15 @@ static uint16 s_minimapPalette, s_minimapOutline = 0xffff;
 static VideoAtariRadarMask s_minimapOutlineMasks[2];
 static uint16 s_minimapMaskLeft = 0xffff, s_minimapMaskScale, s_minimapMaskPalette;
 static bool s_minimapReady, s_minimapPending;
+static uint16 s_radarCursorX, s_radarCursorY, s_radarCursorSize;
+static enum { RADAR_UNARMED, RADAR_ARMED, RADAR_PANNING } s_radarMode;
 static void Minimap_UpdatePalette(void);
 
 #ifdef VIEWPORT_DEBUG_DAMAGE
 static volatile bool s_damageDebugEnabled;
 static bool s_damageDebugShortcutDown;
 static bool s_damageDebugCollect;
-static uint16 s_damageDebugAccepted[10];
+static uint32 s_damageDebugAccepted[10];
 
 bool GUI_Widget_Viewport_DebugInput(uint16 input)
 {
@@ -164,7 +166,7 @@ static void GUI_Widget_Viewport_DebugWait(void)
 	}
 }
 
-static void GUI_Widget_Viewport_DebugPhase(const uint16 rows[10], bool accepted)
+static void GUI_Widget_Viewport_DebugPhase(const uint32 rows[10], bool accepted)
 {
 	bool gameTimer = Timer_SetTimer(TIMER_GAME, false);
 	bool guiTimer = Timer_SetTimer(TIMER_GUI, false);
@@ -178,29 +180,31 @@ static void GUI_Widget_Viewport_DebugPhase(const uint16 rows[10], bool accepted)
 
 static void GUI_Widget_Viewport_DebugBegin(bool planar)
 {
-	uint16 candidates[10], y;
+	uint32 candidates[10];
+	uint16 y;
 
 	s_damageDebugCollect = planar && s_damageDebugEnabled &&
 	    g_gameMode == GM_NORMAL && g_mouseMode == INPUT_MOUSE_MODE_NORMAL;
 	memset(s_damageDebugAccepted, 0, sizeof(s_damageDebugAccepted));
 	if (!s_damageDebugCollect) return;
 	for (y = 0; y < 10; y++)
-		candidates[y] = (uint16)(g_viewportCandidateDamage[y + 1] >> 1) & 0x7fff;
+		candidates[y] = (g_viewportCandidateDamage[y + 1] >> 1) & VIEWPORT_COLUMN_BITS;
 	GUI_Widget_Viewport_DebugPhase(candidates, false);
 	s_damageDebugCollect = s_damageDebugEnabled;
 }
 
 void GUI_Widget_Viewport_DebugRect(int16 left, int16 top, int16 right, int16 bottom)
 {
-	uint16 columns, y;
+	uint32 columns;
+	uint16 y;
 
 	if (!s_damageDebugCollect) return;
 	left = max(left, 0);
 	top = max(top, 40);
-	right = min(right, 240);
+	right = min(right, VIEWPORT_PIXEL_WIDTH);
 	bottom = min(bottom, 200);
 	if (left >= right || top >= bottom) return;
-	columns = (0x7fff >> (15 - ((right + 15) >> 4))) & (0x7fff << (left >> 4));
+	columns = VIEWPORT_COLUMNS_BETWEEN(left >> 4, (right + 15) >> 4);
 	for (y = (top - 40) >> 4; y < (bottom - 40 + 15) >> 4; y++)
 		s_damageDebugAccepted[y] |= columns;
 }
@@ -250,8 +254,8 @@ static bool __attribute__((noinline)) GUI_Widget_Viewport_PrepareRows(void)
 	bool updateDisplay = false;
 
 	for (y = 0; y < 10; y++) {
-		uint16 viewport = (uint16)(g_viewportCandidateDamage[y + 1] >> 1) & 0x7fff;
-		uint16 terrain = g_viewportTerrainDamage[y];
+		uint32 viewport = (g_viewportCandidateDamage[y + 1] >> 1) & VIEWPORT_COLUMN_BITS;
+		uint32 terrain = g_viewportTerrainDamage[y];
 
 		if ((viewport | terrain) == 0) continue;
 		updateDisplay = true;
@@ -269,28 +273,19 @@ static void GUI_Widget_Viewport_BeginSpriteDamage(bool active)
 	memcpy(s_viewportSpriteDamage, g_viewportTerrainDamage, sizeof(s_viewportSpriteDamage));
 }
 
-static inline uint16 Viewport_ColumnMask(uint16 first, uint16 end)
-{
-	/* prefix[n] contains columns 0 through n-1 of the 15-column viewport. */
-	static const uint16 prefix[16] = {
-		0x0000, 0x0001, 0x0003, 0x0007, 0x000f, 0x001f, 0x003f, 0x007f,
-		0x00ff, 0x01ff, 0x03ff, 0x07ff, 0x0fff, 0x1fff, 0x3fff, 0x7fff
-	};
-	return prefix[end] ^ prefix[first];
-}
-
 static bool GUI_Widget_Viewport_SpriteDamageRect(int16 left, int16 top, int16 right, int16 bottom, bool redraw)
 {
-	uint16 first, end, y, columns, firstRow, endRow;
+	uint16 first, end, y, firstRow, endRow;
+	uint32 columns;
 
 	left = max(left, 0);
 	top = max(top, 40);
-	right = min(right, 240);
+	right = min(right, VIEWPORT_PIXEL_WIDTH);
 	bottom = min(bottom, 200);
 	if (left >= right || top >= bottom) return false;
 	first = left >> 4;
 	end = (right + 15) >> 4;
-	columns = Viewport_ColumnMask(first, end);
+	columns = VIEWPORT_COLUMNS_BETWEEN(first, end);
 	firstRow = (top - 40) >> 4;
 	endRow = (bottom - 40 + 15) >> 4;
 	if (!redraw) {
@@ -309,17 +304,18 @@ static bool GUI_Widget_Viewport_SpriteDamageRect(int16 left, int16 top, int16 ri
  * true only when the exact test would also reject a sprite inside this box. */
 static bool GUI_Widget_Viewport_SpriteDamageFree(int16 left, int16 top, int16 right, int16 bottom)
 {
-	uint16 first, end, y, columns, firstRow, endRow;
+	uint16 first, end, y, firstRow, endRow;
+	uint32 columns;
 
 	if (!s_viewportSpriteFilterActive || s_viewportSpriteNeedsRedraw) return false;
 	left = max(left, 0);
 	top = max(top, 40);
-	right = min(right, 240);
+	right = min(right, VIEWPORT_PIXEL_WIDTH);
 	bottom = min(bottom, 200);
 	if (left >= right || top >= bottom) return true;
 	first = left >> 4;
 	end = (right + 15) >> 4;
-	columns = Viewport_ColumnMask(first, end);
+	columns = VIEWPORT_COLUMNS_BETWEEN(first, end);
 	firstRow = (top - 40) >> 4;
 	endRow = (bottom - 40 + 15) >> 4;
 	for (y = firstRow; y < endRow; y++) {
@@ -396,7 +392,7 @@ bool GUI_Widget_Viewport_ShouldDrawSprite(int16 left, int16 top, int16 right, in
 	return draw;
 }
 
-const uint16 *GUI_Widget_Viewport_SpriteRepairMask(void)
+const uint32 *GUI_Widget_Viewport_SpriteRepairMask(void)
 {
 	return s_viewportSpriteFilterActive && !s_viewportSpriteNeedsRedraw ? s_viewportSpriteDamage : NULL;
 }
@@ -406,10 +402,10 @@ void GUI_Widget_Viewport_InvalidateSpriteDamage(void)
 	uint16 y;
 
 	if (!s_viewportSpriteFilterActive) return;
-	for (y = 0; y < 10; y++) s_viewportSpriteDamage[y] = 0x7fff;
+	for (y = 0; y < 10; y++) s_viewportSpriteDamage[y] = VIEWPORT_COLUMN_BITS;
 }
 
-static uint8 s_viewportSelectionTiles[10][15];
+static uint8 s_viewportSelectionTiles[10][VIEWPORT_MAX_COLUMNS];
 static uint8 s_viewportSelectionPen;
 static bool s_viewportSelectionActive;
 
@@ -453,7 +449,7 @@ static void GUI_Widget_Viewport_PrepareSelection(void)
 			    (y + 1 == height ? GFX_SELECTION_BOTTOM : 0) |
 			    (x == 0 ? GFX_SELECTION_LEFT : 0) |
 			    (x + 1 == width ? GFX_SELECTION_RIGHT : 0);
-			if (col >= 0 && col < 15 && edges != 0)
+			if (col >= 0 && col < g_viewportColumns && edges != 0)
 				s_viewportSelectionTiles[row][col] = edges | (y * 3 + x);
 		}
 	}
@@ -501,26 +497,30 @@ static bool GUI_Widget_Viewport_RippleRows(uint16 col, uint16 row, VideoAtariTer
 
 void GUI_Widget_Viewport_RepairTiles(int16 left, int16 top, int16 right, int16 bottom)
 {
-	uint16 x, y, first, end, endMask, firstColumn;
+	uint16 x, y, first, end;
+	uint32 endMask, firstColumn;
 	uint16 fullyFoggedTileID;
 
 	if (!s_viewportRepairActive) return;
 	left = max(left, 0);
 	top = max(top, 40);
-	right = min(right, 240);
+	right = min(right, VIEWPORT_PIXEL_WIDTH);
 	bottom = min(bottom, 200);
 	if (left >= right || top >= bottom) return;
 	first = left >> 4;
 	end = (right + 15) >> 4;
-	endMask = 0xffffu >> (16 - end);
-	firstColumn = 1u << first;
+	endMask = VIEWPORT_COLUMNS_BETWEEN(first, end);
+	firstColumn = 1UL << first;
 	fullyFoggedTileID = g_iconMap[g_iconMap[ICM_ICONGROUP_FOG_OF_WAR] + 15];
 
 	for (y = (top - 40) >> 4; y < (bottom - 40 + 15) >> 4; y++) {
 		uint16 packedRow = g_viewportPosition + (y << 6);
-		uint16 remaining, column = firstColumn;
+		uint32 remaining, column = firstColumn;
 
-		remaining = (g_viewportTerrainDamage[y] & endMask) >> first;
+		uint32 visible = endMask;
+		if (VIEWPORT_WIDE && y >= (VIEWPORT_RADAR_Y - 40) / 16)
+			visible &= ~VIEWPORT_RADAR_COLUMNS;
+		remaining = (g_viewportTerrainDamage[y] & visible) >> first;
 		if (remaining == 0) continue;
 		Video_Atari_DisplayListCheck(VIDEO_ATARI_DISPLAY_TILE_ROW_BYTES);
 
@@ -538,7 +538,7 @@ void GUI_Widget_Viewport_RepairTiles(int16 left, int16 top, int16 right, int16 b
 #ifdef VIEWPORT_DEBUG_DAMAGE
 			if (s_damageDebugCollect) s_damageDebugAccepted[y] |= column;
 #endif
-			g_viewportTerrainDamage[y] &= (uint16)~column;
+			g_viewportTerrainDamage[y] &= ~column;
 			t = &g_map[packed];
 			if (s_viewportRippleCount != 0 && GUI_Widget_Viewport_RippleRows(x, y, &rippleMasks))
 				ripple = &rippleMasks;
@@ -568,7 +568,7 @@ bool GUI_Widget_Viewport_ScrollBlocked(uint16 widgetIndex)
 
 	switch (widgetIndex) {
 		case 39: return Tile_GetPackedY(g_minimapPosition) <= mapInfo->minY;
-		case 40: return Tile_GetPackedX(g_minimapPosition) >= mapInfo->minX + mapInfo->sizeX - 15;
+		case 40: return Tile_GetPackedX(g_minimapPosition) >= mapInfo->minX + mapInfo->sizeX - g_viewportColumns;
 		case 41: return Tile_GetPackedX(g_minimapPosition) <= mapInfo->minX;
 		case 42: return Tile_GetPackedY(g_minimapPosition) >= mapInfo->minY + mapInfo->sizeY - 10;
 		default: return false;
@@ -581,6 +581,37 @@ bool GUI_Widget_Viewport_ScrollBlocked(uint16 widgetIndex)
  *
  * @param w The widget.
  */
+static uint16 Viewport_RadarTile(uint16 x, uint16 y)
+{
+	uint16 scale = g_scenario.mapScale + 1;
+	const MapInfo *map = &g_mapInfos[g_scenario.mapScale];
+	return Tile_PackXY(
+	    min((max(x, VIEWPORT_RADAR_X) - VIEWPORT_RADAR_X) / scale, map->sizeX - 1) + map->minX,
+	    min((max(y, VIEWPORT_RADAR_Y) - VIEWPORT_RADAR_Y) / scale, map->sizeY - 1) + map->minY);
+}
+
+#ifdef TOS
+/* Return true only for a pan gesture. The arming press and its hold never pan. */
+static bool Viewport_RadarPan(uint8 buttons, bool wide, bool inside, bool placing)
+{
+	if (!inside || (wide && placing)) {
+		s_radarMode = RADAR_UNARMED;
+		return false;
+	}
+	if (!wide) return (buttons & 0x30) != 0;
+	if (buttons & 0x10) {
+		if (s_radarMode == RADAR_UNARMED) {
+			s_radarMode = RADAR_ARMED;
+			return false;
+		}
+		s_radarMode = RADAR_PANNING;
+	} else if (!(buttons & 0x20) && s_radarMode == RADAR_PANNING) {
+		s_radarMode = RADAR_ARMED;
+	}
+	return s_radarMode == RADAR_PANNING && (buttons & 0x30) != 0;
+}
+#endif
+
 bool GUI_Widget_Viewport_Click(Widget *w)
 {
 	uint16 direction;
@@ -588,6 +619,7 @@ bool GUI_Widget_Viewport_Click(Widget *w)
 	uint16 spriteID;
 	uint16 packed;
 	bool click, drag;
+	bool nativeRadar = false, radarMap = false;
 
 	spriteID = g_cursorSpriteID;
 	switch (w->index) {
@@ -634,6 +666,24 @@ bool GUI_Widget_Viewport_Click(Widget *w)
 	}
 
 	if (w->index == 45) return true;
+
+#ifdef TOS
+	if (w->index == 44 && Video_Atari_CursorDirect()) {
+		uint8 buttons = w->state.buttonState;
+		bool placing = g_selectionType == SELECTIONTYPE_PLACE;
+		bool inside;
+
+		x = (buttons & 0x11) ? g_mouseClickX : g_mouseX;
+		y = (buttons & 0x11) ? g_mouseClickY : g_mouseY;
+		inside = VIEWPORT_OVER_RADAR(x, y);
+		if (Viewport_RadarPan(buttons, VIEWPORT_WIDE, inside, placing))
+			Map_SetViewportPosition(Viewport_RadarTile(x, y));
+		if (!inside) return false;
+		if ((buttons & 0x70) != 0 || (!VIEWPORT_WIDE && placing)) return true;
+		nativeRadar = true;
+		radarMap = !VIEWPORT_WIDE || s_radarMode != RADAR_UNARMED;
+	}
+#endif
 
 	click = false;
 	drag = false;
@@ -683,18 +733,13 @@ bool GUI_Widget_Viewport_Click(Widget *w)
 		y = g_mouseY;
 	}
 
-	if (w->index == 43) {
+	if (w->index == 43 || (nativeRadar && !radarMap)) {
 		x =  x / 16 + Tile_GetPackedX(g_minimapPosition);
 		y = (y - 40) / 16 + Tile_GetPackedY(g_minimapPosition);
 	} else if (w->index == 44) {
-		uint16 mapScale;
-		const MapInfo *mapInfo;
-
-		mapScale = g_scenario.mapScale;
-		mapInfo = &g_mapInfos[mapScale];
-
-		x = min((max(x, 256) - 256) / (mapScale + 1), mapInfo->sizeX - 1) + mapInfo->minX;
-		y = min((max(y, 136) - 136) / (mapScale + 1), mapInfo->sizeY - 1) + mapInfo->minY;
+		packed = Viewport_RadarTile(x, y);
+		x = Tile_GetPackedX(packed);
+		y = Tile_GetPackedY(packed);
 	}
 
 	packed = Tile_PackXY(x, y);
@@ -764,6 +809,7 @@ bool GUI_Widget_Viewport_Click(Widget *w)
 		si = &g_table_structureInfo[g_structureActiveType];
 		h = g_playerHouse;
 
+		if (nativeRadar) Map_SetSelection(packed);
 		if (Structure_Place(s, g_selectionPosition)) {
 			Voice_Play(20);
 
@@ -817,7 +863,7 @@ bool GUI_Widget_Viewport_Click(Widget *w)
 		return true;
 	}
 
-	if (click && w->index == 43) {
+	if (click && (w->index == 43 || nativeRadar)) {
 		uint16 position;
 
 		if (g_debugScenario) {
@@ -838,7 +884,7 @@ bool GUI_Widget_Viewport_Click(Widget *w)
 		return true;
 	}
 
-	if ((click || drag) && w->index == 44) {
+	if ((click || drag) && w->index == 44 && !nativeRadar) {
 		Map_SetViewportPosition(packed);
 		return true;
 	}
@@ -1264,7 +1310,7 @@ static void GUI_Widget_Viewport_PlacementDirty(int16 x, int16 y, int16 w, int16 
 	for (row = (y - 40) >> 4; row < (y - 40 + h) >> 4; row++) {
 		if (row < 0 || row >= 10) continue;
 		for (col = x >> 4; col < (x + w) >> 4; col++) {
-			if (col < 0 || col >= 15) continue;
+			if (col < 0 || col >= g_viewportColumns) continue;
 			Map_Update((g_viewportPosition + Tile_PackXY(col, row)) & 0xFFF, 0, true);
 		}
 	}
@@ -1284,21 +1330,23 @@ static void GUI_Widget_Viewport_TileCursorPrepare(bool placing)
 	uint16 col = 0, row = 0;
 
 	/* Ownership outlives the frame so hysteresis cannot revive a classic arrow. */
-	if (g_tileCursor != 0 && !placing && g_mouseDisabled == 0) {
+	bool radar = VIEWPORT_OVER_RADAR(g_mouseX, g_mouseY);
+
+	if ((g_tileCursor != 0 || radar) && !placing && g_mouseDisabled == 0) {
 		Video_Atari_PlacementCursor(true);
 		s_tileCursorOwns = true;
 	} else if (s_tileCursorOwns) {
 		if (!placing) Video_Atari_PlacementCursor(false);
 		s_tileCursorOwns = false;
 	}
-	if (s_tileCursorOwns && g_mouseX <= 250 && g_mouseY >= 24 && g_mouseY < 200 &&
-	    (scroll || (g_mouseX < 240 && g_mouseY >= 40))) {
+	if (s_tileCursorOwns && !radar && g_mouseX <= VIEWPORT_PIXEL_WIDTH + 10 && g_mouseY >= 24 && g_mouseY < 200 &&
+	    (scroll || (g_mouseX < VIEWPORT_PIXEL_WIDTH && g_mouseY >= 40))) {
 		show = true;
-		col = min(g_mouseX >> 4, 14);
+		col = min(g_mouseX >> 4, g_viewportColumns - 1);
 		row = g_mouseY < 40 ? 0 : (g_mouseY - 40) >> 4;
 		switch (g_cursorSpriteID) {
 			case 1: shape = TILE_CURSOR_SCROLL_UP; row = 0; break;
-			case 2: shape = TILE_CURSOR_SCROLL_RIGHT; col = 14; break;
+			case 2: shape = TILE_CURSOR_SCROLL_RIGHT; col = g_viewportColumns - 1; break;
 			case 3: shape = TILE_CURSOR_SCROLL_DOWN; row = 9; break;
 			case 4: shape = TILE_CURSOR_SCROLL_LEFT; col = 0; break;
 			case 5: shape = TILE_CURSOR_TARGET; break;
@@ -1336,6 +1384,7 @@ void GUI_Widget_Viewport_ReleaseCursor(void)
 		GUI_Widget_Viewport_PlacementDirty((int16)(s_tileCursorCol << 4),
 		    (int16)((s_tileCursorRow << 4) + 40), 16, 16);
 	s_tileCursorOwns = s_tileCursorShown = false;
+	s_radarMode = RADAR_UNARMED;
 	Video_Atari_PlacementHide();
 }
 
@@ -1371,7 +1420,7 @@ static void GUI_Widget_Viewport_AddRipple(ViewportRipple *stamps, uint16 *count,
 	if (GUI_ViewportSpriteOpacity(spriteID, &width, &height) == NULL) return;
 	left = (int16)x + (g_widgetProperties[2].xBase << 3) - width / 2;
 	top = (int16)y + g_widgetProperties[2].yBase - height / 2;
-	if (left >= 240 || top >= 200 || left + width <= 0 || top + height <= 40) return;
+	if (left >= VIEWPORT_PIXEL_WIDTH || top >= 200 || left + width <= 0 || top + height <= 40) return;
 	assert(*count < lengthof(s_viewportRipples));
 	stamps[(*count)++] = (ViewportRipple){left, top, spriteID, worm};
 }
@@ -1512,8 +1561,8 @@ void GUI_Widget_Viewport_Draw(bool forceRedraw, bool hasScrolled, bool planarShi
 		if (planarViewport) {
 			if (forceRedraw) {
 				for (y = 0; y < 10; y++) {
-					g_viewportTerrainDamage[y] = 0x7fff;
-					g_viewportCandidateDamage[y + 1] |= 0xfffeUL;
+					g_viewportTerrainDamage[y] = VIEWPORT_COLUMN_BITS;
+					g_viewportCandidateDamage[y + 1] |= VIEWPORT_COLUMN_BITS << 1;
 				}
 			} else if (GUI_Widget_Viewport_PrepareRows()) {
 				updateDisplay = true;
@@ -1649,7 +1698,7 @@ void GUI_Widget_Viewport_Draw(bool forceRedraw, bool hasScrolled, bool planarShi
 		uint16 x2 = x1 + (g_selectionWidth << 4) - 1;
 		uint16 y2 = y1 + (g_selectionHeight << 4) - 1;
 
-		GUI_SetClippingArea(0, 40, 239, SCREEN_HEIGHT - 1);
+		GUI_SetClippingArea(0, 40, VIEWPORT_PIXEL_WIDTH - 1, SCREEN_HEIGHT - 1);
 #ifdef TOS
 		GUI_Widget_Viewport_RepairTiles((int16)x1, (int16)y1, (int16)(x2 + 1), (int16)(y2 + 1));
 #endif
@@ -1805,7 +1854,7 @@ void GUI_Widget_Viewport_Draw(bool forceRedraw, bool hasScrolled, bool planarShi
 	}
 
 #ifdef TOS
-	if (updateDisplay) GUI_Widget_Viewport_RepairTiles(0, 40, 240, 200);
+	if (updateDisplay) GUI_Widget_Viewport_RepairTiles(0, 40, VIEWPORT_PIXEL_WIDTH, 200);
 	s_viewportRepairActive = false;
 #endif
 	/* draw air units */
@@ -1914,8 +1963,9 @@ void GUI_Widget_Viewport_Draw(bool forceRedraw, bool hasScrolled, bool planarShi
 	s_viewportSpriteFilterActive = false;
 	Video_Atari_EndViewportProtection();
 	if (planarViewport) {
-		if ((g_viewportMessageCounter & 1) != 0 && g_viewportMessageText != NULL)
+		if ((g_viewportMessageCounter & 1) != 0 && g_viewportMessageText != NULL) {
 			GUI_DrawText_Planar(g_viewportMessageText, 112, 139, 15, 0, 0x132);
+		}
 		Video_Atari_DisplayListEnd();
 	}
 #endif
@@ -2182,11 +2232,7 @@ static void Minimap_Put(uint16 x, uint16 y, uint8 colour)
 static void Minimap_PrepareOutlineMasks(uint16 left, uint16 mapScale)
 {
 	/* At x = 0, bit 63 is the leftmost pixel. Each pair is {edge, sides}. */
-	static const uint64_t templates[3][2] = {
-		{UINT64_MAX << (64 - 15), (UINT64_C(1) << 63) | (UINT64_C(1) << (64 - 15))},
-		{UINT64_MAX << (64 - 30), (UINT64_C(1) << 63) | (UINT64_C(1) << (64 - 30))},
-		{UINT64_MAX << (64 - 45), (UINT64_C(1) << 63) | (UINT64_C(1) << (64 - 45))}
-	};
+	const uint16 rightBit = 64 - g_viewportColumns * (mapScale + 1);
 	const bool mono = Video_Atari_Mono();
 	const uint16 palette = mono ? 0 : s_minimapPalette;
 	uint16 fill[4], shape, i;
@@ -2206,7 +2252,8 @@ static void Minimap_PrepareOutlineMasks(uint16 left, uint16 mapScale)
 
 	for (shape = 0; shape < 2; shape++) {
 		VideoAtariRadarMask *mask = &s_minimapOutlineMasks[shape];
-		uint64_t coverage = templates[mapScale][shape] >> left;
+		uint64_t coverage = (shape == 0 ? UINT64_MAX << rightBit :
+		    (UINT64_C(1) << 63) | (UINT64_C(1) << rightBit)) >> left;
 		uint16 group;
 		for (group = 0; group < 4; group++, coverage <<= 16) {
 			uint16 bits = coverage >> 48;
@@ -2267,7 +2314,8 @@ static void Minimap_Publish(void)
 			s_minimapDirty[end++] = 0;
 		} while (end < MINIMAP_SIZE && s_minimapDirty[end]);
 		Video_Atari_PublishRadarRows(s_minimapPlanar + y, MINIMAP_X, MINIMAP_Y + y,
-		    end - y, MINIMAP_Y + top, MINIMAP_Y + bottom, s_minimapOutlineMasks);
+		    end - y, MINIMAP_Y + top, MINIMAP_Y + bottom, s_minimapOutlineMasks,
+		    s_radarCursorX, MINIMAP_Y + s_radarCursorY, s_radarCursorSize);
 		y = end;
 	}
 	s_minimapPending = false;
@@ -2495,6 +2543,37 @@ void GUI_Widget_Viewport_SetMinimapOutline(uint16 packed)
 	if (s_minimapPending) Minimap_Publish();
 }
 
+void GUI_Widget_Viewport_FinishRadar(void)
+{
+	uint16 x = 0, y = 0, size = 0;
+	bool hover = g_mouseDisabled == 0 && VIEWPORT_OVER_RADAR(g_mouseX, g_mouseY);
+	bool placing = g_selectionType == SELECTIONTYPE_PLACE;
+
+	if (!hover || placing) s_radarMode = RADAR_UNARMED;
+	if (!s_minimapReady) return;
+	if (hover && (VIEWPORT_WIDE || !placing)) {
+		if (VIEWPORT_WIDE && s_radarMode == RADAR_UNARMED) {
+			size = 16;
+			x = (g_mouseX - MINIMAP_X) & ~15;
+			y = (g_mouseY - MINIMAP_Y) & ~15;
+		} else {
+			const MapInfo *map = &g_mapInfos[g_scenario.mapScale];
+			uint16 packed = Viewport_RadarTile(g_mouseX, g_mouseY);
+			size = g_scenario.mapScale + 1;
+			x = (Tile_GetPackedX(packed) - map->minX) * size;
+			y = (Tile_GetPackedY(packed) - map->minY) * size;
+		}
+	}
+	if (x != s_radarCursorX || y != s_radarCursorY || size != s_radarCursorSize) {
+		memset(s_minimapDirty + s_radarCursorY, 1, s_radarCursorSize);
+		memset(s_minimapDirty + y, 1, size);
+		s_radarCursorX = x;
+		s_radarCursorY = y;
+		s_radarCursorSize = size;
+		Minimap_Publish();
+	}
+}
+
 void GUI_Widget_Viewport_RefreshMinimapPalette(void)
 {
 	GUI_Widget_Viewport_SetMinimapOutline(s_minimapOutline);
@@ -2506,6 +2585,15 @@ void GUI_Widget_Viewport_RepublishMinimap(void)
 	Minimap_UpdatePalette();
 	memset(s_minimapDirty, 1, sizeof(s_minimapDirty));
 	Minimap_Publish();
+}
+
+void GUI_Widget_Viewport_MinimapLayoutChanged(void)
+{
+	s_radarMode = RADAR_UNARMED;
+	s_minimapMaskLeft = 0xffff;
+	s_minimapOutline = g_viewportPosition;
+	s_radarCursorSize = 0;
+	GUI_Widget_Viewport_RepublishMinimap();
 }
 
 void GUI_Widget_Viewport_ShowMinimap(void)

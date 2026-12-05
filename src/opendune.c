@@ -525,6 +525,43 @@ static uint16 GameLoop_HandleEvents(const char **strings)
 	return result;
 }
 
+#ifdef TOS
+static void InGame_ApplyViewportLayout(void)
+{
+	g_widgetProperties[2].width = VIEWPORT_PIXEL_WIDTH / 8;
+	if (g_curWidgetIndex == 2) Widget_SetCurrentWidget(2);
+	GUI_Widget_SetSidebarWidgetsShown(!VIEWPORT_WIDE);
+
+	for (const WidgetInfo *wi = g_table_gameWidgetInfo; wi->index >= 0; wi++) {
+		Widget *w;
+		switch (wi->index) {
+			case 39: case 42: case 43:
+				w = GUI_Widget_Get_ByIndex(g_widgetLinkedListHead, wi->index);
+				w->width = VIEWPORT_PIXEL_WIDTH;
+				break;
+			case 40:
+				w = GUI_Widget_Get_ByIndex(g_widgetLinkedListHead, wi->index);
+				w->offsetX = VIEWPORT_WIDE ? SCREEN_WIDTH - 2 : wi->offsetX;
+				w->width = VIEWPORT_WIDE ? 2 : wi->width;
+				break;
+		}
+	}
+}
+
+static void InGame_ToggleViewportLayout(void)
+{
+	GUI_Mouse_Hide_Safe();
+	Video_Atari_PlacementHide();
+	g_viewportColumns = VIEWPORT_WIDE ? VIEWPORT_CLASSIC_COLUMNS : VIEWPORT_MAX_COLUMNS;
+	InGame_ApplyViewportLayout();
+	if (VIEWPORT_WIDE) Map_ClampWideViewport();
+	/* The candidate columns must be rebuilt even when the origin is unchanged. */
+	Map_RebaseViewportDamage(g_viewportPosition);
+	GUI_RedrawViewportLayout();
+	GUI_Mouse_Show_Safe();
+}
+#endif
+
 static void Window_WidgetClick_Create(void)
 {
 	WidgetInfo *wi;
@@ -538,7 +575,6 @@ static void Window_WidgetClick_Create(void)
 			w->width  = wi->width;
 			w->height = wi->height;
 		}
-
 		w->clickProc = wi->clickProc;
 		w->flags.requiresClick = (wi->flags & 0x0001) ? true : false;
 		w->flags.notused1 = (wi->flags & 0x0002) ? true : false;
@@ -550,9 +586,14 @@ static void Window_WidgetClick_Create(void)
 		w->flags.notused2 = (wi->flags & 0x0080) ? true : false;
 		w->flags.buttonFilterLeft = (wi->flags >> 8) & 0x0f;
 		w->flags.buttonFilterRight = (wi->flags >> 12) & 0x0f;
-
+#ifdef TOS
+		if (wi->index == 44 && Video_Atari_CursorDirect()) w->flags.buttonFilterRight = 0x0f;
+#endif
 		g_widgetLinkedListHead = GUI_Widget_Insert(g_widgetLinkedListHead, w);
 	}
+#ifdef TOS
+	if (VIEWPORT_WIDE) InGame_ApplyViewportLayout();
+#endif
 }
 
 static void ReadProfileIni(const char *filename)
@@ -1194,6 +1235,12 @@ static void GameLoop_Main(void)
 		key = GUI_Widget_HandleEvents(g_widgetLinkedListHead);
 
 		if (g_selectionType == SELECTIONTYPE_TARGET || g_selectionType == SELECTIONTYPE_PLACE || g_selectionType == SELECTIONTYPE_UNIT || g_selectionType == SELECTIONTYPE_STRUCTURE) {
+#ifdef TOS
+			if (key == 0x73 && g_gameMode == GM_NORMAL && Video_Atari_CursorDirect()) { /* F4 */
+				InGame_ToggleViewportLayout();
+				key = 0;
+			}
+#endif
 			if (g_unitSelected != NULL) {
 				if (l_timerUnitStatus < g_timerGame) {
 					Unit_DisplayStatusText(g_unitSelected);

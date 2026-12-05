@@ -269,7 +269,15 @@ void GUI_Widget_Draw(Widget *w)
 	bool sidebar;
 #endif
 
-	if (w == NULL || GUI_Widget_IsHiddenByLayout(w)) return;
+	if (w == NULL) return;
+	if (GUI_Widget_IsHiddenByLayout(w)) {
+#ifdef TOS
+		/* Private panel draws also update dynamic keyboard shortcuts. */
+		if (!VIEWPORT_WIDE || !GUI_Sidebar_Active()) return;
+#else
+		return;
+#endif
+	}
 
 #ifdef TOS
 	sidebar = GUI_Sidebar_WidgetBegin(w);
@@ -541,6 +549,7 @@ uint16 GUI_Widget_HandleEvents(Widget *w)
 				idleBattle = false;
 				if (GUI_Widget_Viewport_ScrollBlocked(w->index)) widgetHover = false;
 			}
+			if (VIEWPORT_WIDE && VIEWPORT_OVER_RADAR(mouseX, mouseY)) widgetHover = false;
 		}
 #endif
 

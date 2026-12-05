@@ -41,6 +41,7 @@ static SidebarSprite *s_sprites[SIDEBAR_SPRITES];
 
 /* Destination of the primitives: the sidebar's top-left group in a planar surface. */
 static uint16 *s_dst;
+static uint16 s_hiddenPanel[SIDEBAR_HEIGHT][SIDEBAR_GROUPS * 4];
 static uint16 s_stride;
 static bool s_active, s_valid, s_complete;
 static int16 s_clipLeft, s_clipTop, s_clipRight, s_clipBottom;
@@ -262,14 +263,20 @@ void GUI_Sidebar_Begin(bool force)
 	assert(Video_Atari_CursorDirect() && !s_active);
 	if (s_assetUsed == 0 && Video_Atari_ViewportBlitter())
 		GUI_Sidebar_PrepareBank();
-	s_dst = Video_Atari_LiveBegin(SIDEBAR_X, SIDEBAR_Y, SIDEBAR_WIDTH, SIDEBAR_HEIGHT);
-	s_stride = VIDEO_ATARI_LIVE_STRIDE;
+	/* The panel still prepares button states and keyboard shortcuts. */
+	if (VIEWPORT_WIDE) {
+		s_dst = s_hiddenPanel[0];
+		s_stride = SIDEBAR_GROUPS * 4;
+	} else {
+		s_dst = Video_Atari_LiveBegin(SIDEBAR_X, SIDEBAR_Y, SIDEBAR_WIDTH, SIDEBAR_HEIGHT);
+		s_stride = VIDEO_ATARI_LIVE_STRIDE;
+	}
 	s_active = true;
 	s_complete = true;
 	s_clipLeft = s_clipTop = 0;
 	s_clipRight = SIDEBAR_WIDTH - 1;
 	s_clipBottom = SIDEBAR_HEIGHT - 1;
-	s_batch = Video_Atari_ViewportBlitter();
+	s_batch = !VIEWPORT_WIDE && Video_Atari_ViewportBlitter();
 	if (s_batch) Video_Atari_DisplayListBegin();
 }
 
@@ -278,7 +285,7 @@ void GUI_Sidebar_End(void)
 	assert(s_active);
 	if (s_batch) Video_Atari_DisplayListEnd();
 	s_active = false;
-	Video_Atari_LiveEnd(SIDEBAR_X, SIDEBAR_Y, SIDEBAR_WIDTH, SIDEBAR_HEIGHT);
+	if (!VIEWPORT_WIDE) Video_Atari_LiveEnd(SIDEBAR_X, SIDEBAR_Y, SIDEBAR_WIDTH, SIDEBAR_HEIGHT);
 	/* A widget-only update cannot validate the rest of a replaced panel. */
 	s_valid |= s_complete;
 }

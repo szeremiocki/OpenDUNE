@@ -27,7 +27,8 @@ class ViewportLocalDamageTest(unittest.TestCase):
 #define BitArray_Test(a,n) (((a)[(n) >> 3] >> ((n) & 7)) & 1)
 uint8 g_dirtyMinimap[512], g_dirtyViewport[512], g_displayedViewport[512];
 uint16 g_viewportPosition, g_minimapPosition, g_dirtyViewportCount;
-uint16 g_viewportDamagePosition = 0xffff, g_viewportTerrainDamage[10];
+uint16 g_viewportDamagePosition = 0xffff, g_viewportColumns = 15;
+uint32 g_viewportTerrainDamage[10];
 uint16 g_viewportCandidateTop;
 uint32 g_viewportCandidateDamage[13], g_viewportCandidateColumns[64];
 bool g_selectionRectangleNeedRepaint;
@@ -181,6 +182,18 @@ int main(void) {
         assert(g_viewportTerrainDamage[0] & (1u << 14));
         assert(Map_ViewportCandidateDirty(g_minimapPosition+14));
     }
+    /* The rightmost wide tile and both east halo columns survive scroll rebasing. */
+    g_viewportColumns = 20;
+    g_minimapPosition = 20 * 64 + 20;
+    Map_ClearViewportDamage();
+    Map_Update(g_minimapPosition + 19, 0, true);
+    assert(g_viewportTerrainDamage[0] == (1UL << 19));
+    assert(g_viewportCandidateColumns[41] == (1UL << 22));
+    assert(Map_ViewportCandidateDirty(g_minimapPosition + 20));
+    Map_SetViewportDamagePosition(g_minimapPosition + 1);
+    assert(g_viewportTerrainDamage[0] == (1UL << 18));
+    assert(Map_ViewportCandidateDirty(g_minimapPosition + 20));
+    g_viewportColumns = 15;
     /* Offscreen registration still runs, independently of local candidate clipping. */
     g_minimapPosition = 20*64+20;
     for (unsigned outside = 0; outside < 2; outside++)
@@ -239,6 +252,52 @@ int main(void) {
     return 0;
 }
 """)
+
+    def test_toggle_camera_and_rebase(self):
+        game = (ROOT / "src/opendune.c").read_text()
+        map_source = (ROOT / "src/map.c").read_text()
+        production = "\n".join((
+            function(map_source, "Map_ClampWideViewport"),
+            function(game, "InGame_ToggleViewportLayout"),
+        ))
+        run_harness(r"""
+#include <assert.h>
+#include "types.h"
+#include "src/viewport_layout.h"
+#define min(a,b) ((a) < (b) ? (a) : (b))
+#define max(a,b) ((a) > (b) ? (a) : (b))
+#define Tile_GetPackedX(p) ((p) & 63)
+#define Tile_GetPackedY(p) ((p) >> 6)
+#define Tile_PackXY(x,y) ((x) + (y) * 64)
+typedef struct { uint16 minX, minY, sizeX, sizeY; } MapInfo;
+static MapInfo g_mapInfos[] = {{16, 16, 32, 32}};
+static struct { uint16 mapScale; } g_scenario;
+static uint16 g_viewportPosition, g_minimapPosition;
+uint16 g_viewportColumns = VIEWPORT_CLASSIC_COLUMNS;
+static unsigned rebases;
+static void GUI_Mouse_Hide_Safe(void) {}
+static void GUI_Mouse_Show_Safe(void) {}
+static void Video_Atari_PlacementHide(void) {}
+static void InGame_ApplyViewportLayout(void) {}
+static void GUI_RedrawViewportLayout(void) {}
+static void Map_RebaseViewportDamage(uint16 packed) {
+    assert(packed == g_minimapPosition);
+    rebases++;
+}
+/* PRODUCTION */
+int main(void) {
+    for (unsigned x = 27; x <= 33; x++) {
+        uint16 expected = Tile_PackXY(min(x, 28), 31);
+        g_viewportPosition = g_minimapPosition = Tile_PackXY(x, 31);
+        InGame_ToggleViewportLayout();
+        assert(VIEWPORT_WIDE && g_viewportPosition == expected);
+        InGame_ToggleViewportLayout();
+        assert(!VIEWPORT_WIDE && g_viewportPosition == expected);
+    }
+    assert(rebases == 14);
+    return 0;
+}
+""".replace("/* PRODUCTION */", production))
 
     def test_scroll_origin_order_and_reset(self):
         gui = (ROOT / "src/gui/gui.c").read_text()

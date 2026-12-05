@@ -2,6 +2,7 @@
 
 #ifndef GFX_H
 #define GFX_H
+#include "viewport_layout.h"
 
 extern uint8 g_paletteActive[256 * 3];
 extern uint8 *g_palette1;
@@ -153,7 +154,7 @@ extern void GFX_Screen_SetViewportPlanar(bool active);
 static inline bool GFX_Screen_IsNativeViewportRect(uint16 left, uint16 top, uint16 right, uint16 bottom)
 {
 	return g_screenViewportPlanar && left < right && top < bottom &&
-	       right <= 240 && top >= 40 && bottom <= SCREEN_HEIGHT;
+	       right <= VIEWPORT_PIXEL_WIDTH && top >= 40 && bottom <= SCREEN_HEIGHT;
 }
 
 extern void GFX_Screen_ClearDirtyRect_(uint16 left, uint16 top, uint16 right, uint16 bottom);

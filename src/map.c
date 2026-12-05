@@ -44,7 +44,7 @@ uint8 g_displayedViewport[512];                             /*!< Displayed part 
 
 #ifdef TOS
 uint16 g_viewportDamagePosition = 0xffff;
-uint16 g_viewportTerrainDamage[10];
+uint32 g_viewportTerrainDamage[10];
 bool g_viewportNoHaloDamage;
 uint32 g_viewportCandidateDamage[13];
 uint32 g_viewportCandidateColumns[64];
@@ -57,7 +57,7 @@ static void Map_UpdateViewportCandidateColumns(uint16 packed)
 	uint32 column = 1;
 
 	memset(g_viewportCandidateColumns, 0, sizeof(g_viewportCandidateColumns));
-	for (i = 0; i < 18; i++, x++, column <<= 1) {
+	for (i = 0; i < g_viewportColumns + 3; i++, x++, column <<= 1) {
 		if (x >= 0 && x < 64) g_viewportCandidateColumns[x] = column;
 	}
 	g_viewportCandidateTop = (packed >> 6) - 1;
@@ -73,7 +73,7 @@ void Map_ClearViewportDamage(void)
 
 void Map_RebaseViewportDamage(uint16 packed)
 {
-	uint16 terrain[10];
+	uint32 terrain[10];
 	uint32 candidates[13];
 	int16 dx, dy, y;
 
@@ -81,26 +81,37 @@ void Map_RebaseViewportDamage(uint16 packed)
 	dy = (packed >> 6) - (g_viewportDamagePosition >> 6);
 	for (y = 0; y < 10; y++) {
 		int16 source = y + dy;
-		uint16 row = source >= 0 && source < 10 ? g_viewportTerrainDamage[source] : 0;
+		uint32 row = source >= 0 && source < 10 ? g_viewportTerrainDamage[source] : 0;
 
-		if (dx <= -15 || dx >= 15) row = 0;
+		if (dx <= -(int16)g_viewportColumns || dx >= (int16)g_viewportColumns) row = 0;
 		else if (dx >= 0) row >>= dx;
-		else row = (uint16)(row << -dx);
-		terrain[y] = row & 0x7fff;
+		else row <<= -dx;
+		terrain[y] = row & VIEWPORT_COLUMN_BITS;
 	}
 	for (y = 0; y < 13; y++) {
 		int16 source = y + dy;
 		uint32 row = source >= 0 && source < 13 ? g_viewportCandidateDamage[source] : 0;
 
-		if (dx <= -18 || dx >= 18) row = 0;
+		if (dx <= -(int16)(g_viewportColumns + 3) || dx >= (int16)(g_viewportColumns + 3)) row = 0;
 		else if (dx >= 0) row >>= dx;
 		else row <<= -dx;
-		candidates[y] = row & 0x3ffffUL;
+		candidates[y] = row & ((VIEWPORT_COLUMN_BITS << 3) | 7);
 	}
 	memcpy(g_viewportTerrainDamage, terrain, sizeof(terrain));
 	memcpy(g_viewportCandidateDamage, candidates, sizeof(candidates));
 	Map_UpdateViewportCandidateColumns(packed);
 	g_viewportDamagePosition = packed;
+}
+
+void Map_ClampWideViewport(void)
+{
+	const MapInfo *map = &g_mapInfos[g_scenario.mapScale];
+	uint16 x = Tile_GetPackedX(g_viewportPosition);
+	uint16 y = Tile_GetPackedY(g_viewportPosition);
+
+	x = max(map->minX, min(x, map->minX + map->sizeX - g_viewportColumns));
+	y = max(map->minY, min(y, map->minY + map->sizeY - 10));
+	g_minimapPosition = g_viewportPosition = Tile_PackXY(x, y);
 }
 #endif
 
@@ -147,7 +158,7 @@ uint16 Map_MoveDirection(uint16 direction)
 	x = max(x, mapInfo->minX);
 	y = max(y, mapInfo->minY);
 
-	x = min(x, mapInfo->minX + mapInfo->sizeX - 15);
+	x = min(x, mapInfo->minX + mapInfo->sizeX - g_viewportColumns);
 	y = min(y, mapInfo->minY + mapInfo->sizeY - 10);
 
 	g_viewportPosition = Tile_PackXY(x, y);
@@ -666,7 +677,7 @@ static bool Map_IsTileVisible(uint16 packed)
 	x2 = Tile_GetPackedX(g_minimapPosition);
 	y2 = Tile_GetPackedY(g_minimapPosition);
 
-	return x >= x2 && x < x2 + 15 && y >= y2 && y < y2 + 10;
+	return x >= x2 && x < x2 + g_viewportColumns && y >= y2 && y < y2 + 10;
 }
 
 /** Queue tile-rounded repair of a centered sprite in world coordinates. */
@@ -776,7 +787,7 @@ void Map_Update(uint16 packed, uint16 type, bool ignoreInvisible)
 	if (Video_Atari_CursorDirect()) {
 		uint16 x = (packed & 63) - (g_viewportDamagePosition & 63);
 		uint16 y = (packed >> 6) - (g_viewportDamagePosition >> 6);
-		uint16 column = x < 15 && y < 10 ? (uint16)(1u << x) : 0;
+		uint32 column = x < g_viewportColumns && y < 10 ? 1UL << x : 0;
 		uint8 i;
 
 		switch (type) {
@@ -1062,12 +1073,12 @@ void Map_SetViewportPosition(uint16 packed)
 	int16 y;
 	const MapInfo *mapInfo;
 
-	x = Tile_GetPackedX(packed) - 7;
+	x = Tile_GetPackedX(packed) - g_viewportColumns / 2;
 	y = Tile_GetPackedY(packed) - 5;
 
 	mapInfo = &g_mapInfos[g_scenario.mapScale];
 
-	x = max(mapInfo->minX, min(mapInfo->minX + mapInfo->sizeX - 15, x));
+	x = max(mapInfo->minX, min(mapInfo->minX + mapInfo->sizeX - g_viewportColumns, x));
 	y = max(mapInfo->minY, min(mapInfo->minY + mapInfo->sizeY - 10, y));
 
 	g_viewportPosition = Tile_PackXY(x, y);

@@ -499,6 +499,7 @@ typedef struct XYPosition { int16 x, y; } XYPosition;
 WidgetProperties g_widgetProperties[22];
 Scenario g_scenario;
 uint16 g_minimapPosition, g_viewportPosition;
+uint16 g_viewportColumns = VIEWPORT_CLASSIC_COLUMNS;
 static bool s_widgetReset, s_idleBattleWidgets;
 static const Widget *s_prepaintedWindow;
 static uint16 g_mouseX, g_mouseY, g_mouseClickX, g_mouseClickY, g_mouseDisabled;
@@ -723,6 +724,7 @@ int main(void) {
 #include "src/gui/widget.h"
 #include "src/gui/gui.h"
 WidgetProperties g_widgetProperties[22];
+uint16 g_viewportColumns = VIEWPORT_CLASSIC_COLUMNS;
 static bool s_widgetReset, reference_reset, direct, s_idleBattleWidgets;
 static bool s_sidebarWidgetsHidden;
 static const Widget *s_prepaintedWindow;

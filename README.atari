@@ -344,11 +344,31 @@ tile. Classic scroll arrows stay suppressed through cursor hysteresis, and
 the top/right activation strips suppress the pointer by mouse position rather
 than sprite bounds. Unit/target panel transitions retain pointer suppression until the viewport
 updates the frame, preventing a brief classic targeting cursor between draws.
-The sidebar, minimap and menus keep the normal pointer. With tile_cursor=0,
-scroll arrows retain pixel-precise software-cursor positioning:
+The sidebar and menus keep the normal pointer; the radar has its own cursor.
+With tile_cursor=0, scroll arrows retain pixel-precise software-cursor positioning:
 
 [opendune]
 tile_cursor=1
+
+Press F4 during ST/STE gameplay to switch between the standard 15x10 and wide
+20x10 battlefields. Widening moves the camera left only if needed to fit the
+map; narrowing keeps the camera where it is. To start in wide mode:
+
+[opendune]
+viewport_wide=1
+
+This mode keeps the top chrome and the 64x64 radar in its usual bottom-right
+position. The action sidebar is hidden, but its keyboard shortcuts still work.
+In wide mode, the full-size frame over the radar selects or targets the
+battlefield tile behind it. The first right-click arms the radar and shows
+a point cursor without moving the camera. Release and right-click again
+(or drag) to pan, or left-click to select or execute a pending unit order at
+the map point without panning. Leaving the radar disarms it. Structure
+placement in wide mode keeps the battlefield frame.
+In classic mode, the radar always uses map coordinates and does not need
+arming: right-click or right-drag pans; left-click selects or issues a
+pending unit order without panning.
+The startup setting defaults to off.
 
 Target blinking (a unit highlighted after an attack order) on ST/STE is drawn by
 recolouring the cached bitplanes while blitting, with no palette remap and no

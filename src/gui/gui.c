@@ -200,6 +200,9 @@ static bool s_viewportMessageDrawn;
 #endif
 
 uint16 g_viewportPosition;                                  /*!< Top-left tile of the viewport. */
+#ifdef TOS
+uint16 g_viewportColumns = VIEWPORT_CLASSIC_COLUMNS;
+#endif
 uint16 g_minimapPosition;                                   /*!< Top-left tile of the border in the minimap. */
 uint16 g_selectionRectanglePosition;                        /*!< Position of the structure selection rectangle. */
 uint16 g_selectionPosition;                                 /*!< Current selection position (packed). */
@@ -2883,7 +2886,7 @@ static void GUI_ViewportSubmitCpuSprite(const ViewportPlanarImage *entry, int16 
 static void GUI_ViewportSubmitCpuBullet(const ViewportPlanarImage *entry, int16 left, int16 top,
     int16 x, int16 y, int16 right, int16 bottom)
 {
-	if (left >= 0 && top >= 40 && left + entry->width <= 240 && top + entry->height <= 200 &&
+	if (left >= 0 && top >= 40 && left + entry->width <= VIEWPORT_PIXEL_WIDTH && top + entry->height <= 200 &&
 	    x == left + entry->bounds.left && right == left + entry->bounds.right &&
 	    y == top + entry->bounds.top && bottom == top + entry->bounds.bottom &&
 	    Video_Atari_TryPresentCpuBullet(entry->cpuBulletCode, left, top, entry->width, entry->height))
@@ -2891,36 +2894,52 @@ static void GUI_ViewportSubmitCpuBullet(const ViewportPlanarImage *entry, int16 
 	GUI_ViewportSubmitCpuSprite(entry, left, top, x, y, right, bottom);
 }
 
+static void GUI_ViewportSubmitVisible(const ViewportPlanarImage *entry, int16 left, int16 top,
+    int16 x, int16 y, int16 right, int16 bottom)
+{
+	if (!VIEWPORT_WIDE || right <= VIEWPORT_RADAR_X || bottom <= VIEWPORT_RADAR_Y) {
+		entry->submit(entry, left, top, x, y, right, bottom);
+		return;
+	}
+	if (y < VIEWPORT_RADAR_Y)
+		entry->submit(entry, left, top, x, y, right, VIEWPORT_RADAR_Y);
+	if (x < VIEWPORT_RADAR_X)
+		entry->submit(entry, left, top, x, max(y, VIEWPORT_RADAR_Y), VIEWPORT_RADAR_X, bottom);
+}
+
 static void GUI_ViewportPlanarSpriteRepair(const ViewportPlanarImage *entry,
-                                         int16 left, int16 top, const uint16 damage[10])
+                                         int16 left, int16 top, const uint32 damage[10])
 {
 	int16 boundsLeft = left + entry->bounds.left;
 	int16 boundsTop = top + entry->bounds.top;
-	int16 start = max(0, boundsLeft), right = min(240, left + entry->bounds.right);
+	int16 start = max(0, boundsLeft), right = min(VIEWPORT_PIXEL_WIDTH, left + entry->bounds.right);
 	int16 firstLine = max(40, boundsTop), bottom = min(200, top + entry->bounds.bottom);
-	uint16 rows[10], first, end, firstRow, endRow, columns, row;
+	uint16 first, end, firstRow, endRow, row;
+	uint32 rows[10], columns;
 
 	if (start >= right || firstLine >= bottom) return;
 	first = start >> 4;
 	end = (right + 15) >> 4;
 	firstRow = (firstLine - 40) >> 4;
 	endRow = (bottom - 40 + 15) >> 4;
-	columns = (0x7fff >> (15 - end)) & (0x7fff << first);
+	columns = VIEWPORT_COLUMNS_BETWEEN(first, end);
 	for (row = firstRow; row < endRow; row++) rows[row] = damage[row] & columns;
 	for (row = firstRow; row < endRow; row++) {
-		uint16 pending = rows[row] >> first, col = first;
+		uint32 pending = rows[row] >> first;
+		uint16 col = first;
 		while (pending != 0) {
-			uint16 run, mask, next;
+			uint16 run, next;
+			uint32 mask;
 			int16 y, endY, x, endX;
 
 			while ((pending & 1) == 0) { pending >>= 1; col++; }
 			run = col;
 			do { pending >>= 1; col++; } while ((pending & 1) != 0);
-			mask = (0x7fff >> (15 - col)) & (0x7fff << run);
+			mask = VIEWPORT_COLUMNS_BETWEEN(run, col);
 			/* Consume matching columns in later rows to combine launches,
 			 * without modifying the live foreground damage mask. */
 			for (next = row + 1; next < endRow && (rows[next] & mask) == mask; next++)
-				rows[next] &= (uint16)~mask;
+				rows[next] &= ~mask;
 			y = max(firstLine, 40 + (row << 4));
 			endY = min(bottom, 40 + (next << 4));
 			x = run << 4;
@@ -2929,7 +2948,7 @@ static void GUI_ViewportPlanarSpriteRepair(const ViewportPlanarImage *entry,
 			GFX_Screen_SetDirtySource(DIRTY_SRC_SPRITE);
 			x = max(x, start);
 			endX = min(endX, right);
-			entry->submit(entry, left, top, x, y, endX, endY);
+			GUI_ViewportSubmitVisible(entry, left, top, x, y, endX, endY);
 #ifdef VIEWPORT_DEBUG_DAMAGE
 			GUI_Widget_Viewport_DebugRect(x, y, endX, endY);
 #endif
@@ -2943,8 +2962,8 @@ static void GUI_ViewportPresentPlanarSprite(const ViewportPlanarImage *entry,
 	int16 boundsLeft = left + entry->bounds.left, boundsTop = top + entry->bounds.top;
 	int16 boundsRight = left + entry->bounds.right, boundsBottom = top + entry->bounds.bottom;
 	int16 firstRow = max(40, boundsTop), bottom = min(200, boundsBottom);
-	const uint16 *repair;
-	int16 start = max(0, boundsLeft), right = min(240, boundsRight);
+	const uint32 *repair;
+	int16 start = max(0, boundsLeft), right = min(VIEWPORT_PIXEL_WIDTH, boundsRight);
 
 	if (entry->bounds.left == entry->bounds.right ||
 	    !GUI_Widget_Viewport_ShouldDrawSprite(boundsLeft, boundsTop, boundsRight, boundsBottom)) return;
@@ -2955,7 +2974,7 @@ static void GUI_ViewportPresentPlanarSprite(const ViewportPlanarImage *entry,
 	} else if (start < right && firstRow < bottom) {
 		GUI_Widget_Viewport_RepairTiles(start & ~15, firstRow, (right + 15) & ~15, bottom);
 		GFX_Screen_SetDirtySource(DIRTY_SRC_SPRITE);
-		entry->submit(entry, left, top, start, firstRow, right, bottom);
+		GUI_ViewportSubmitVisible(entry, left, top, start, firstRow, right, bottom);
 	}
 	Video_Atari_SetSpriteHighlight(0);
 }
@@ -3119,7 +3138,7 @@ static void GUI_ViewportPlanarSprite(const uint8 *sprite, uint16 spriteID, uint8
 			    spriteID, VIEWPORT_PLANAR_WIDTH, VIEWPORT_PLANAR_HEIGHT, stride, height);
 			exit(1);
 		}
-		if (x + boundsLeft >= 240 || x + boundsRight <= 0 || y + boundsTop >= 200 || y + boundsBottom <= 40) return;
+		if (x + boundsLeft >= VIEWPORT_PIXEL_WIDTH || x + boundsRight <= 0 || y + boundsTop >= 200 || y + boundsBottom <= 40) return;
 		groups = stride >> 4;
 		for (i = 0; i < VIEWPORT_PLANAR_SPRITES; i++) {
 			ViewportPlanarSprite *candidate = &s_viewportPlanarSprites[i];
@@ -4839,7 +4858,7 @@ void GUI_Atari_PresentArtwork(const char *source, int16 fadeTicks)
 	Video_Atari_PresentLeave();
 }
 
-static void GUI_ScreenChromePresent(void)
+static void GUI_ScreenChromePresent(bool classicStrip)
 {
 	bool mono = Video_Atari_Mono(), loaded, shown;
 	uint16 house = mono ? 0 : g_playerHouseID;
@@ -4850,12 +4869,31 @@ static void GUI_ScreenChromePresent(void)
 	page = (uint16 *)Video_Atari_BorrowModalScratch();
 	if (page == NULL) GUI_Atari_ArtworkError("Battlefield staging page unavailable.", NULL);
 	loaded = AtariCPS_Load("SCREEN.CPS", house, page, mono ? NULL : g_remap, NULL);
-	if (loaded) GUI_Widget_Viewport_CaptureMinimapRim(page);
-	shown = loaded &&
-	    Video_Atari_PresentPlanarRect(page, SCREEN_WIDTH / 2, 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT);
+	shown = false;
+	if (loaded) {
+		if (classicStrip) {
+			enum { LEFT = VIEWPORT_CLASSIC_COLUMNS * 16, TOP = 40, STRIDE = SCREEN_WIDTH / 2 };
+			/* Restore the sidebar and divider without touching the retained radar. */
+			shown = Video_Atari_PresentPlanarSubRect(page + TOP * (STRIDE / 2), STRIDE,
+			    LEFT, LEFT, TOP, SCREEN_WIDTH - LEFT, VIEWPORT_RADAR_Y - TOP) &&
+			    Video_Atari_PresentPlanarSubRect(page + VIEWPORT_RADAR_Y * (STRIDE / 2), STRIDE,
+			    LEFT, LEFT, VIEWPORT_RADAR_Y, VIEWPORT_RADAR_X - LEFT, SCREEN_HEIGHT - VIEWPORT_RADAR_Y);
+		} else {
+			GUI_Widget_Viewport_CaptureMinimapRim(page);
+			shown = Video_Atari_PresentPlanarRect(page, SCREEN_WIDTH / 2, 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT);
+		}
+	}
 	Video_Atari_ReleaseModalScratch();
 	if (!loaded) GUI_Atari_ArtworkError("Missing or unusable artwork: ", "SCREEN.CPS");
 	if (!shown) GUI_Atari_ArtworkError("Cannot display battlefield artwork.", NULL);
+}
+
+void GUI_RedrawViewportLayout(void)
+{
+	if (!VIEWPORT_WIDE) GUI_ScreenChromePresent(true);
+	GUI_Sidebar_Invalidate();
+	GUI_Widget_Viewport_MinimapLayoutChanged();
+	g_viewport_forceRedraw = true;
 }
 #endif
 
@@ -4882,7 +4920,10 @@ void GUI_DrawInterfaceAndRadar(Screen screenID)
 #ifdef TOS
 	if (directViewport) {
 		GUI_Mouse_Hide_Safe();
-		GUI_ScreenChromePresent();
+		if (VIEWPORT_WIDE) {
+			Map_ClampWideViewport();
+		}
+		GUI_ScreenChromePresent(false);
 		if (!GUI_PrepareCreditsCaption()) GUI_Atari_ArtworkError("Cannot prepare the battlefield credits label.", NULL);
 	}
 #endif
@@ -8847,16 +8888,17 @@ void GUI_DrawScreen(Screen screenID)
 		uint16 viewportY = Tile_GetPackedY(g_viewportPosition);
 		int16 xOffset = Tile_GetPackedX(g_minimapPosition) - viewportX; /* Horizontal offset between viewport and minimap. */
 		int16 yOffset = Tile_GetPackedY(g_minimapPosition) - viewportY; /* Vertical offset between viewport and minmap. */
+		int16 dx = xOffset, dy = yOffset;
 
 		/* Overlap remaining in tiles. */
-		int16 xOverlap = 15 - abs(xOffset);
+		int16 xOverlap = g_viewportColumns - abs(xOffset);
 		int16 yOverlap = 10 - abs(yOffset);
 
 		int16 x, y;
 
 		if (xOverlap < 1 || yOverlap < 1) {
 			g_viewport_forceRedraw = true;
-		} else if (!g_viewport_forceRedraw && (xOverlap != 15 || yOverlap != 10)) {
+		} else if (!g_viewport_forceRedraw && (xOverlap != g_viewportColumns || yOverlap != 10)) {
 			Map_SetSelectionObjectPosition(0xFFFF);
 			hasScrolled = true;
 
@@ -8898,8 +8940,11 @@ void GUI_DrawScreen(Screen screenID)
 		for (y = 0; y < 10; y++) {
 			uint16 mapYBase = (y + viewportY) << 6;
 
-			for (x = 0; x < 15; x++) {
-				if (x >= xOffset && (xOffset + xOverlap) > x && y >= yOffset && (yOffset + yOverlap) > y && !g_viewport_forceRedraw) continue;
+			for (x = 0; x < g_viewportColumns; x++) {
+				if (VIEWPORT_WIDE && VIEWPORT_OVER_RADAR(x * 16, 40 + y * 16)) continue;
+				if (x >= xOffset && (xOffset + xOverlap) > x && y >= yOffset && (yOffset + yOverlap) > y &&
+				    !g_viewport_forceRedraw &&
+				    !(VIEWPORT_WIDE && VIEWPORT_OVER_RADAR((x - dx) * 16, 40 + (y - dy) * 16))) continue;
 
 				/* Reconstruct the vacated edge without clearing it first.
 				 * Once the planar shift moves every other visible tile
@@ -8981,6 +9026,7 @@ void GUI_DrawScreen(Screen screenID)
 #ifdef TOS
 	if (!GUI_Widget_Viewport_TileCursorActive() &&
 	    !(Video_Atari_CursorDirect() && g_selectionType == SELECTIONTYPE_PLACE && screenID == SCREEN_0)) Video_Atari_PlacementHide();
+	if (nativeViewport) GUI_Widget_Viewport_FinishRadar();
 #endif
 	GUI_Mouse_Show_InWidget();
 }

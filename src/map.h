@@ -2,6 +2,7 @@
 
 #ifndef MAP_H
 #define MAP_H
+#include "viewport_layout.h"
 
 /** Types of available landscapes. */
 typedef enum LandscapeType {
@@ -90,7 +91,7 @@ extern uint8 g_displayedViewport[512];
 
 #ifdef TOS
 extern uint16 g_viewportDamagePosition;
-extern uint16 g_viewportTerrainDamage[10];
+extern uint32 g_viewportTerrainDamage[10];
 extern bool g_viewportNoHaloDamage;
 /* Candidate centres include Map_IsPositionInViewport()'s offscreen border. */
 extern uint32 g_viewportCandidateDamage[13];
@@ -142,6 +143,7 @@ static inline bool Map_ViewportCandidateDirty(uint16 packed)
 
 extern void Map_ClearViewportDamage(void);
 extern void Map_RebaseViewportDamage(uint16 packed);
+extern void Map_ClampWideViewport(void);
 
 static inline void Map_SetViewportDamagePosition(uint16 packed)
 {
@@ -181,7 +183,7 @@ static inline bool Map_IsPositionInViewport(tile32 position, uint16 *retX, uint1
 	if (retX != NULL) *retX = x;
 	if (retY != NULL) *retY = y;
 
-	return (uint16)(x + 16) <= 272 && (uint16)(y + 16) <= 192;
+	return (uint16)(x + 16) <= VIEWPORT_PIXEL_WIDTH + 32 && (uint16)(y + 16) <= 192;
 }
 #else
 extern bool Map_IsPositionInViewport(tile32 position, uint16 *retX, uint16 *retY);

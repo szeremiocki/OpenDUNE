@@ -41,10 +41,11 @@ _GFX_QueueViewportTileFast:
 	move.l	16(sp),d1		; row
 	move.l	12(sp),d2		; col
 	add.w	d1,d1
+	add.w	d1,d1
 	lea	_s_curViewportTiles,a0
-	move.w	(a0,d1.w),d0
+	move.l	(a0,d1.w),d0
 	lea	_s_placeViewportTiles,a0
-	or.w	(a0,d1.w),d0
+	or.l	(a0,d1.w),d0
 	btst	d2,d0
 	bne	tile_fail
 	lea	tile_rows(pc),a0
@@ -91,10 +92,11 @@ _GFX_QueueViewportPixelsFast:
 	move.l	16(sp),d1		; row
 	move.l	12(sp),d2		; col
 	add.w	d1,d1
+	add.w	d1,d1
 	lea	_s_curViewportTiles,a0
-	move.w	(a0,d1.w),d0
+	move.l	(a0,d1.w),d0
 	lea	_s_placeViewportTiles,a0
-	or.w	(a0,d1.w),d0
+	or.l	(a0,d1.w),d0
 	btst	d2,d0
 	bne	tile_fail
 	lea	tile_rows(pc),a0

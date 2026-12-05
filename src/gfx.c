@@ -78,7 +78,7 @@ static uint16 s_viewportFogPixels[64], s_viewportFogMasks[16];
 static bool s_viewportFogReady;
 static uint16 s_fogWritable[17][16];
 static uint8 s_fogType[128];
-static uint16 s_protectionDirtyRows[10];
+static uint32 s_protectionDirtyRows[10];
 static bool s_fogWritableReady, s_protectionDebug, s_protectionDirty;
 static uint16 s_protectionPosition = 0xffff;
 /* Ground + overlay composites are pinned to the map cell: the slot is
@@ -266,8 +266,8 @@ void GFX_InvalidateViewportProtection(uint16 packed)
 	uint16 offset = packed - s_protectionPosition;
 	uint16 row = offset >> 6, col = offset & 63;
 
-	if (s_protectionPosition == 0xffff || row >= 10 || col >= 15) return;
-	s_protectionDirtyRows[row] |= 1u << col;
+	if (s_protectionPosition == 0xffff || row >= 10 || col >= g_viewportColumns) return;
+	s_protectionDirtyRows[row] |= 1UL << col;
 	s_protectionDirty = true;
 }
 
@@ -297,7 +297,7 @@ void GFX_PrepareViewportProtection(bool force)
 	force |= s_protectionPosition != g_viewportPosition || s_protectionDebug != g_debugScenario;
 	if (!force && !s_protectionDirty) return;
 	for (row = 0; row < 10; row++) {
-		uint16 pending = force ? 0x7fff : s_protectionDirtyRows[row];
+		uint32 pending = force ? VIEWPORT_COLUMN_BITS : s_protectionDirtyRows[row];
 		for (col = 0; pending != 0; col++, pending >>= 1) {
 			uint16 overlay, type;
 			if ((pending & 1) == 0) continue;
@@ -836,7 +836,7 @@ void GFX_Screen_SetDirtySuppress(bool suppress)
 #ifdef GFX_STORE_DIRTY_AREA_BLOCKS
 static bool GFX_Screen_DirtyIntersectsBattlefield(uint32 mask, uint16 top, uint16 bottom)
 {
-	return (mask & 0x7FFFUL) != 0 && top < SCREEN_HEIGHT && bottom > 40 && top < bottom;
+	return (mask & VIEWPORT_COLUMN_BITS) != 0 && top < SCREEN_HEIGHT && bottom > 40 && top < bottom;
 }
 
 static void GFX_Screen_SetDirtyBlocks(uint32 *blocks, uint32 mask, uint16 top, uint16 bottom)
@@ -846,7 +846,7 @@ static void GFX_Screen_SetDirtyBlocks(uint32 *blocks, uint32 mask, uint16 top, u
 	if (g_screenViewportPlanar) {
 		uint16 topBottom = bottom < 40 ? bottom : 40;
 		for (y = top; y < topBottom; y++) blocks[y] |= mask;
-		mask &= 0xFFFF8000UL;
+		mask &= ~VIEWPORT_COLUMN_BITS;
 		if (top < 40) top = 40;
 	}
 	if (mask != 0) {
@@ -882,8 +882,8 @@ void GFX_Screen_SetDirty_(uint16 left, uint16 top, uint16 right, uint16 bottom)
 		uint32 px = (uint32)(right - left) * (bottom - top);
 		uint16 y;
 
-		if (g_screenViewportPlanar && left < 240 && bottom > 40 && top < bottom) {
-			uint16 nativeRight = right < 240 ? right : 240;
+		if (g_screenViewportPlanar && left < VIEWPORT_PIXEL_WIDTH && bottom > 40 && top < bottom) {
+			uint16 nativeRight = min(right, VIEWPORT_PIXEL_WIDTH);
 			uint16 nativeTop = top > 40 ? top : 40;
 			px -= (uint32)(nativeRight - left) * (bottom - nativeTop);
 		}
@@ -895,7 +895,7 @@ void GFX_Screen_SetDirty_(uint16 left, uint16 top, uint16 right, uint16 bottom)
 		 * planar-direct blit would need no read-modify-write. */
 		if ((left & 15) == 0 && (right & 15) == 0) s_dirtyAlignedPx[src] += px;
 		for (y = top; y < bottom; y++) {
-			uint32 rowMask = g_screenViewportPlanar && y >= 40 ? mask & 0xFFFF8000UL : mask;
+			uint32 rowMask = g_screenViewportPlanar && y >= 40 ? mask & ~VIEWPORT_COLUMN_BITS : mask;
 			s_dirtyNewBlocks[src] += __builtin_popcount(rowMask & ~g_dirty_blocks[y]);
 		}
 	}
@@ -983,19 +983,18 @@ void GFX_Screen_ClearDirtyBattlefield(void)
 {
 	uint16 y;
 
-	/* Partial clears leave these summaries set conservatively. Bit 15 and
-	 * the upper bits belong to the sidebar, not the battlefield. */
+	/* Partial clears leave these summaries set conservatively. */
 	if (s_screen0_battlefield_dirty && s_screen1_battlefield_dirty) {
 		for (y = 40; y < SCREEN_HEIGHT; y++) {
-			g_dirty_blocks[y] &= 0xFFFF8000UL;
-			g_dirty_blocks_viewport[y] &= 0xFFFF8000UL;
+			g_dirty_blocks[y] &= ~VIEWPORT_COLUMN_BITS;
+			g_dirty_blocks_viewport[y] &= ~VIEWPORT_COLUMN_BITS;
 		}
 		s_screen0_battlefield_dirty = s_screen1_battlefield_dirty = false;
 	} else if (s_screen0_battlefield_dirty) {
-		for (y = 40; y < SCREEN_HEIGHT; y++) g_dirty_blocks[y] &= 0xFFFF8000UL;
+		for (y = 40; y < SCREEN_HEIGHT; y++) g_dirty_blocks[y] &= ~VIEWPORT_COLUMN_BITS;
 		s_screen0_battlefield_dirty = false;
 	} else if (s_screen1_battlefield_dirty) {
-		for (y = 40; y < SCREEN_HEIGHT; y++) g_dirty_blocks_viewport[y] &= 0xFFFF8000UL;
+		for (y = 40; y < SCREEN_HEIGHT; y++) g_dirty_blocks_viewport[y] &= ~VIEWPORT_COLUMN_BITS;
 		s_screen1_battlefield_dirty = false;
 	}
 }

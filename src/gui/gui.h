@@ -259,6 +259,9 @@ extern void GUI_Sprite_Stats_Report(void);
 #endif
 extern void GUI_DrawInterfaceAndRadar(Screen screenID);
 #ifdef TOS
+extern void GUI_RedrawViewportLayout(void);
+#endif
+#ifdef TOS
 extern void GUI_Atari_ArtworkError(const char *message, const char *source);
 extern void GUI_Atari_PresentArtwork(const char *source, int16 fadeTicks);
 #endif
