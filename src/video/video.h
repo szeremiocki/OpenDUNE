@@ -207,6 +207,7 @@ extern void Video_Atari_PresentPaletteRange(const uint8 *palette, int from, int 
 extern bool Video_Atari_PresentChunky(const void *src, uint16 srcStride,
                                       int16 x, int16 y, uint16 width, uint16 height);
 extern bool Video_Atari_PresentFill(int16 x, int16 y, uint16 width, uint16 height, uint8 colour);
+extern bool Video_Atari_PresentMonoDither(uint16 x, uint16 y, uint16 width, uint16 height, uint8 colour);
 extern bool Video_Atari_BeginModalPage(void);
 typedef enum AtariModalPage {
 	ATARI_MODAL_NONE, ATARI_MODAL_FACTORY, ATARI_MODAL_MENTAT

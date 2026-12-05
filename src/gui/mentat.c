@@ -34,6 +34,7 @@
 #ifdef TOS
 #include "glyph.h"
 #include "../video/atari_cps.h"
+#include "../video/atari_mono.h"
 #include "../video/video.h"
 #endif
 
@@ -474,9 +475,20 @@ static bool GUI_Mentat_ResetHelpStrip(uint16 x, uint16 y, uint8 colour)
 	uint16 *strip = s_helpScrollStrip;
 	if (!GUI_Mentat_PreparePlanarShoulder()) return false;
 
-	/* Two logical lines cover the entire native pen pattern in both modes. */
-	Video_Atari_PaintPlanar(strip, HELP_STRIP_STRIDE, 0, 0, HELP_MASK_GROUPS * 16, 2,
-	    NULL, 0, Video_Atari_GetPalettePen(colour), 0, 0);
+	if (Video_Atari_Mono()) {
+		for (uint16 row = 0; row < 2; row++) {
+			uint16 words[4];
+			uint16 *dst = strip + row * HELP_STRIP_STRIDE;
+			Video_Atari_MonoColourWords(GUI_MONO_TEXT_FIELD_COLOUR, y + row, words);
+			for (uint16 i = 0; i < HELP_STRIP_STRIDE / 2; i++) {
+				dst[i] = words[0];
+				dst[i + HELP_STRIP_STRIDE / 2] = words[2];
+			}
+		}
+	} else {
+		Video_Atari_PaintPlanar(strip, HELP_STRIP_STRIDE, 0, 0, HELP_MASK_GROUPS * 16, 2,
+		    NULL, 0, Video_Atari_GetPalettePen(colour), 0, 0);
+	}
 	for (uint16 filled = 2; filled < HELP_STRIP_HEIGHT;) {
 		uint16 count = HELP_STRIP_HEIGHT - filled;
 		if (count > filled) count = filled;
@@ -541,8 +553,11 @@ static void GUI_Mentat_UpdateHelpList(bool force, bool paint)
 	if (paint)
 #endif
 	{
-		GUI_DrawFilledRectangle(copyX << 3, copyY, ((copyX + copyWidth) << 3) - 1,
-		                        copyY + copyHeight - 1, g_curWidgetFGColourNormal);
+#ifdef TOS
+		if (!native || !GUI_DrawMonoTextField(copyX << 3, copyY, copyWidth << 3, copyHeight))
+#endif
+			GUI_DrawFilledRectangle(copyX << 3, copyY, ((copyX + copyWidth) << 3) - 1,
+			                        copyY + copyHeight - 1, g_curWidgetFGColourNormal);
 
 #ifdef TOS
 		if (native) GUI_Mentat_PaintHelpShoulder(copyX << 3, copyY, NULL);

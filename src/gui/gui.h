@@ -262,6 +262,8 @@ extern void GUI_DrawInterfaceAndRadar(Screen screenID);
 extern void GUI_RedrawViewportLayout(void);
 #endif
 #ifdef TOS
+enum { GUI_MONO_TEXT_FIELD_COLOUR = 116 };
+extern bool GUI_DrawMonoTextField(uint16 x, uint16 y, uint16 width, uint16 height);
 extern void GUI_Atari_ArtworkError(const char *message, const char *source);
 extern void GUI_Atari_PresentArtwork(const char *source, int16 fadeTicks);
 #endif

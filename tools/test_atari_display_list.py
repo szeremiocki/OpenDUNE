@@ -24,11 +24,23 @@ class DisplayListTest(unittest.TestCase):
 #include "types.h"
 #define ST_PLANAR_LINE_BYTES 160
 #define SCREEN_WIDTH 320
+#define SCREEN_HEIGHT 4
 static uint16 canvas[4][80], expected[4][80];
 static bool overlays, mono, s_monoWhiteIsOne;
 static const uint16 s_paletteMonoST[16] = {0, 0x1248, 0x5a5a, 0xffff};
+static const uint8 s_palette4BitMap[256];
 static bool s_curVisible, s_curDrawn;
 static unsigned merged, flushed, restored, erased;
+static unsigned dirtyLeft, dirtyRight;
+static void GFX_Screen_ClearDirtyRect(uint16 left, uint16 top, uint16 right, uint16 bottom)
+{ assert(top == 1 && bottom == 3); dirtyLeft = left; dirtyRight = right; }
+static uint16 finePattern[4] = {0x1111, 0x4444, 0xaaaa, 0x2222};
+static void Video_Atari_MonoColourWords(uint8 colour, uint16 y, uint16 words[4])
+{
+    assert(colour == 116);
+    words[0] = words[1] = finePattern[(y & 1) * 2] ^ (s_monoWhiteIsOne ? 0 : 0xffff);
+    words[2] = words[3] = finePattern[(y & 1) * 2 + 1] ^ (s_monoWhiteIsOne ? 0 : 0xffff);
+}
 static void Video_Atari_CursorEraseFull(void) { erased++; s_curDrawn = false; }
 static bool Video_Atari_Mono(void) { return mono; }
 static void Video_Atari_MonoMaskWords(uint16 mask, uint16 words[4])
@@ -62,14 +74,15 @@ static void Video_Atari_PlanarMergeGroup(uint8 *base, uint16 y, uint16 group,
 int main(void)
 {
     const uint16 widths[] = {1, 2, 15, 16, 17, 47, 48, 49, 256, 288, 320};
-    for (unsigned mode = 0; mode < 6; mode++)
+    for (unsigned mode = 0; mode < 10; mode++)
         for (unsigned x = 0; x < 32; x++)
             for (unsigned i = 0; i < sizeof(widths)/sizeof(widths[0]); i++) {
                 unsigned w = widths[i];
                 if (x + w > 320) continue;
                 mono = mode >= 2;
-                s_monoWhiteIsOne = mode >= 4;
-                for (unsigned pen = 0; pen < 16; pen++) {
+                s_monoWhiteIsOne = (mode & 2) == 0;
+                bool fine = mode >= 6;
+                for (unsigned pen = 0; pen < (fine ? 1u : 16u); pen++) {
                     for (unsigned row = 0; row < 4; row++)
                         for (unsigned word = 0; word < 80; word++)
                             canvas[row][word] = (uint16)(word * 62131u + row * 1237u);
@@ -84,7 +97,9 @@ int main(void)
                                     unsigned patternBit = 15 - (phase * 4 + ((2 * (col - x) + (p & 1)) & 3));
                                     uint16 *word = &expected[row][(p / 2) * 40 + physicalX / 16];
                                     uint16 dot = 0x8000u >> (physicalX % 16);
-                                    if (((s_paletteMonoST[pen] >> patternBit) & 1) ^ !s_monoWhiteIsOne) *word |= dot;
+                                    bool white = fine ? (finePattern[(row & 1) * 2 + p / 2] & dot) != 0 :
+                                        ((s_paletteMonoST[pen] >> patternBit) & 1) != 0;
+                                    if (white ^ !s_monoWhiteIsOne) *word |= dot;
                                     else *word &= ~dot;
                                     continue;
                                 }
@@ -95,7 +110,10 @@ int main(void)
                         }
                     merged = flushed = restored = 0;
                     overlays = mode & 1;
-                    Video_Atari_PlanarFill(x, 1, w, 2, pen);
+                    if (fine) {
+                        assert(Video_Atari_PresentMonoDither(x, 1, w, 2, 116));
+                        assert(dirtyLeft == (x & ~15u) && dirtyRight == ((x + w + 15) & ~15u));
+                    } else Video_Atari_PlanarFill(x, 1, w, 2, pen);
                     assert(!memcmp(canvas, expected, sizeof(canvas)));
                     assert(merged == (overlays ? (mono ? 1 : 2) * ((x + w + 15) / 16 - x / 16) : 0));
                     assert(flushed == 1 && restored == !mono);
@@ -119,7 +137,8 @@ int main(void)
         ))
         run_harness(harness.replace("/* HELPERS */", helpers).replace(
             "/* FILL */", "\n".join(function(source, name) for name in (
-                "Video_Atari_FillMono", "Video_Atari_PlanarFill"))))
+                "Video_Atari_FillMono", "Video_Atari_PlanarFill",
+                "Video_Atari_PresentFillInternal", "Video_Atari_PresentMonoDither"))))
 
     def test_cpu_cursor_handoff_with_an_active_display_list(self):
         viewport = (ROOT / "src/gui/viewport.c").read_text()

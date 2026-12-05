@@ -324,6 +324,14 @@ void GUI_DrawFilledRectangle(int16 left, int16 top, int16 right, int16 bottom, u
 }
 
 #ifdef TOS
+bool GUI_DrawMonoTextField(uint16 x, uint16 y, uint16 width, uint16 height)
+{
+	if (!Video_Atari_CursorDirect() || !Video_Atari_Mono() || !GFX_Screen_IsActive(SCREEN_0)) return false;
+	if (!Video_Atari_PresentMonoDither(x, y, width, height, GUI_MONO_TEXT_FIELD_COLOUR))
+		GUI_Atari_ArtworkError("Cannot display monochrome text background.", NULL);
+	return true;
+}
+
 static void GUI_BuildMonoBannerBackground(uint16 *background, uint8 colour)
 {
 	uint32 rows[SCREEN_WIDTH * 2 / sizeof(uint32)];
@@ -3151,24 +3159,24 @@ static void GUI_ViewportPlanarSprite(const uint8 *sprite, uint16 spriteID, uint8
 			ViewportSpriteMask *m = masks[i];
 			uint16 layerID = i == 0 ? spriteID : layers->layer[i - 1].spriteID;
 			int layerFlags = i == 0 ? flags : layers->layer[i - 1].flags;
+			bool smoke = i != 0 && layerID >= 180 && layerID <= 182;
+			bool harvest = i != 0 && layerID >= 223 && layerID <= 237;
 			const uint8 *layerPalette = i == 0 ? palette :
 			    ((layerFlags & DRAWSPRITE_FLAG_PAL) && !(layerFlags & DRAWSPRITE_FLAG_PAL_DEFERRED) ?
 			    layers->layer[i - 1].palette : NULL);
-			/* Finish the body/turret silhouette before smoke, harvest spray
-			 * or the selection marker. Harvesters have no turret layer. */
-			if (outlinePending && i != 0 && (layerID == 6 ||
-			    (layerID >= 180 && layerID <= 182) || (layerID >= 223 && layerID <= 237))) {
+			/* Outline the combined body and effects, but not the selection marker. */
+			if (outlinePending && i != 0 && layerID == 6) {
 				Video_Atari_OutlineUnit(entry->pixels, entry->masks, stride, height);
 				outlinePending = false;
 			}
-			if (!blitter && i != 0 && layerID >= 180 && layerID <= 182 &&
+			if (!blitter && smoke &&
 			    layers->layer[i - 1].colourHouse == GUI_SPRITE_COLOUR_EMBEDDED &&
 			    !(layerFlags & DRAWSPRITE_FLAG_PAL) &&
 			    GUI_ViewportComposeResidentSmoke(entry, stride, height, layerID, layerFlags,
 			        left[i] - minX, top[i] - minY)) continue;
 			ViewportPlanarComponent *component = GUI_ViewportPlanarComponent(m, layerID,
 			    i == 0 ? colourHouse : layers->layer[i - 1].colourHouse,
-			    layerFlags, layerPalette, outlinePending);
+			    layerFlags, layerPalette, outlinePending && !smoke && !harvest);
 			if (copyComponent && !cropped) {
 				assert(stride == component->width && height == component->height);
 				memcpy(entry->pixels, component->pixels, stride * height / 2);
@@ -5013,8 +5021,7 @@ enum {
 	CREDITS_CACHE_PADDING = 8,
 	CREDITS_CACHE_BUFFER_HEIGHT = 24,
 	CREDITS_CELL_COLOUR = 81,
-	CREDITS_STROKE_COLOUR = 31,
-	CREDITS_MONO_FIELD_COLOUR = 116 /* Message-bar palette index. */
+	CREDITS_STROKE_COLOUR = 31
 };
 
 static uint32 s_creditsBackground[CREDITS_CACHE_WIDTH * CREDITS_CACHE_HEIGHT / sizeof(uint32)];
@@ -5111,7 +5118,7 @@ static void GUI_BuildCreditsPlanarCache(uint16 paletteGeneration)
 		uint16 i, black[4];
 
 		for (i = 0; i < sizeof(field); i++)
-			dst[i] = src[i] == CREDITS_CELL_COLOUR ? CREDITS_MONO_FIELD_COLOUR : src[i];
+			dst[i] = src[i] == CREDITS_CELL_COLOUR ? GUI_MONO_TEXT_FIELD_COLOUR : src[i];
 		Video_Atari_EncodePlanar(dst, s_creditsPlanarBackground, CREDITS_CACHE_WIDTH, CREDITS_CACHE_HEIGHT);
 		Video_Atari_MonoPenWords(0, 0, 0, black);
 		s_creditsMonoBlack = black[0];
@@ -7605,6 +7612,28 @@ void GUI_FactoryWindow_DrawDetails(void)
 #endif
 }
 
+#ifdef TOS
+static void GUI_FactoryWindow_DrawMonoCaptionBackground(void)
+{
+	enum { LEFT = 128, TOP = 21, WIDTH = 182, HEIGHT = 14, STRIDE = 192 / 4 };
+	uint16 pixels[HEIGHT][STRIDE];
+	uint16 fill[2][4];
+	uint16 y, x;
+
+	/* Use the artwork's luma pattern, not the coarse solid-fill pen. */
+	Video_Atari_MonoColourWords(GUI_MONO_TEXT_FIELD_COLOUR, 0, fill[0]);
+	Video_Atari_MonoColourWords(GUI_MONO_TEXT_FIELD_COLOUR, 1, fill[1]);
+	for (y = 0; y < HEIGHT; y++) {
+		for (x = 0; x < STRIDE / 2; x++) {
+			pixels[y][x] = fill[y & 1][0];
+			pixels[y][STRIDE / 2 + x] = fill[y & 1][2];
+		}
+	}
+	if (!Video_Atari_PresentPlanarRect(pixels[0], STRIDE * sizeof(uint16), LEFT, TOP, WIDTH, HEIGHT))
+		GUI_Atari_ArtworkError("Cannot display the Factory item caption background.", NULL);
+}
+#endif
+
 void GUI_FactoryWindow_DrawCaption(const char *caption)
 {
 	Screen oldScreenID;
@@ -7618,7 +7647,11 @@ void GUI_FactoryWindow_DrawCaption(const char *caption)
 	if (planar) GUI_Mouse_Hide_Safe();
 
 	/* Match the visible bounds of the legacy caption copy. */
-	GUI_DrawFilledRectangle(128, 21, planar ? 309 : 310, planar ? 34 : 35, 116);
+#ifdef TOS
+	if (planar && Video_Atari_Mono()) GUI_FactoryWindow_DrawMonoCaptionBackground();
+	else
+#endif
+		GUI_DrawFilledRectangle(128, 21, planar ? 309 : 310, planar ? 34 : 35, 116);
 
 	if (caption != NULL && *caption != '\0') {
 		GUI_DrawText_Wrapper(caption, 128, 23, 12, 0, 0x12);

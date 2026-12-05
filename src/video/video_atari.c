@@ -3774,7 +3774,7 @@ static void Video_Atari_MonoChunky(const uint8 *src, uint16 stride,
 /* Flat-colour planar fill. Unlike the c2p path this handles rectangles
  * that do not start/end on a 16 pixel group boundary, by masking the
  * partially covered groups. */
-static void Video_Atari_FillMono(uint8 *base, uint16 x, uint16 y, uint16 w, uint16 h, uint8 pen)
+static void Video_Atari_FillMono(uint8 *base, uint16 x, uint16 y, uint16 w, uint16 h, uint8 colour, bool fine)
 {
 	enum { STRIDE = ST_PLANAR_LINE_BYTES / sizeof(uint16) };
 	uint16 first = x >> 4, end = (x + w + 15) >> 4;
@@ -3783,8 +3783,13 @@ static void Video_Atari_FillMono(uint8 *base, uint16 x, uint16 y, uint16 w, uint
 	uint16 *dst = (uint16 *)base + (uint32)y * STRIDE + first * 2;
 	bool overlays = Video_Atari_PlanarOverlaysOverlap(base, x, y, w, h);
 
-	Video_Atari_MonoPenWords(pen, x & 1, 0, fill[0]);
-	Video_Atari_MonoPenWords(pen, x & 1, 1, fill[1]);
+	if (fine) {
+		Video_Atari_MonoColourWords(colour, y, fill[0]);
+		Video_Atari_MonoColourWords(colour, y + 1, fill[1]);
+	} else {
+		Video_Atari_MonoPenWords(colour, x & 1, 0, fill[0]);
+		Video_Atari_MonoPenWords(colour, x & 1, 1, fill[1]);
+	}
 	if (end == first + 1) {
 		left &= right;
 		right = 0xffff;
@@ -3832,7 +3837,7 @@ static void Video_Atari_PlanarFill(uint16 x, uint16 y, uint16 w, uint16 h, uint8
 	uint8 *base = Video_Atari_PlanarBase();
 	if (Video_Atari_Mono()) {
 		Video_Atari_DisplayListFlush();
-		Video_Atari_FillMono(base, x, y, w, h, pen);
+		Video_Atari_FillMono(base, x, y, w, h, pen, false);
 		return;
 	}
 	bool overlays = Video_Atari_PlanarOverlaysOverlap(base, x, y, w, h);
@@ -6431,7 +6436,7 @@ bool Video_Atari_PresentChunky(const void *src, uint16 srcStride,
 	return true;
 }
 
-bool Video_Atari_PresentFill(int16 x, int16 y, uint16 width, uint16 height, uint8 colour)
+static bool Video_Atari_PresentFillInternal(int16 x, int16 y, uint16 width, uint16 height, uint8 colour, bool fine)
 {
 	/* EXPERIMENT: see Video_Atari_PresentChunky() -- no longer gated on
 	 * s_presentMode. */
@@ -6440,14 +6445,14 @@ bool Video_Atari_PresentFill(int16 x, int16 y, uint16 width, uint16 height, uint
 	if ((int)x + (int)width > SCREEN_WIDTH) return false;
 	if ((int)y + (int)height > SCREEN_HEIGHT) return false;
 
-	Video_Atari_PlanarFill((uint16)x, (uint16)y, width, height, s_palette4BitMap[colour]);
-	/* Widen the clear to the enclosing 16px block(s): PlanarFill's own
-	 * edge masking merges into whatever a partially covered edge group
-	 * already held (same reasoning as PresentChunky's masked branch
-	 * above), so the whole group is final afterwards, not just [x,
-	 * x+width). Currently always called full-screen/block-aligned in
-	 * practice, so this is a no-op today, but keeps the invariant true
-	 * if that ever changes. */
+	if (fine) {
+		/* Screen-anchored phase keeps partial UI repaints seamless. */
+		Video_Atari_DisplayListFlush();
+		Video_Atari_FillMono(Video_Atari_PlanarBase(), x, y, width, height, colour, true);
+	} else {
+		Video_Atari_PlanarFill((uint16)x, (uint16)y, width, height, s_palette4BitMap[colour]);
+	}
+	/* Edge masking keeps the rest of each dirty block intact in planar. */
 	{
 		uint16 left = (uint16)(x & ~0xf);
 		uint16 right = (uint16)((x + width + 0xf) & ~0xf);
@@ -6456,6 +6461,17 @@ bool Video_Atari_PresentFill(int16 x, int16 y, uint16 width, uint16 height, uint
 		GFX_Screen_ClearDirtyRect(left, (uint16)y, right, (uint16)(y + height));
 	}
 	return true;
+}
+
+bool Video_Atari_PresentFill(int16 x, int16 y, uint16 width, uint16 height, uint8 colour)
+{
+	return Video_Atari_PresentFillInternal(x, y, width, height, colour, false);
+}
+
+bool Video_Atari_PresentMonoDither(uint16 x, uint16 y, uint16 width, uint16 height, uint8 colour)
+{
+	assert(Video_Atari_Mono());
+	return Video_Atari_PresentFillInternal(x, y, width, height, colour, true);
 }
 
 void Video_Atari_DrawFactoryOutline(uint16 y)

@@ -2195,38 +2195,85 @@ void GUI_Widget_Viewport_Draw(bool forceRedraw, bool hasScrolled, bool planarShi
  * @return True when pixels were drawn, false when no publication is needed.
  */
 #ifdef TOS
-static void Minimap_Merge(uint16 *row, uint16 group, uint16 mask, uint8 pen, uint16 y)
+static void Minimap_Merge(uint16 *row, uint16 group, uint16 mask, uint8 pen)
 {
 	uint16 *dst = row + group * 4;
 	uint16 plane;
-	if (Video_Atari_Mono()) {
-		uint16 words[4], bits[4];
-		Video_Atari_MonoMaskWords(mask, bits);
-		Video_Atari_MonoColourWords(pen, MINIMAP_Y + y, words);
-		dst = row + group * 2;
-		dst[0] = (dst[0] & ~bits[0]) | (words[0] & bits[0]);
-		dst[1] = (dst[1] & ~bits[1]) | (words[1] & bits[1]);
-		dst[8] = (dst[8] & ~bits[2]) | (words[2] & bits[2]);
-		dst[9] = (dst[9] & ~bits[3]) | (words[3] & bits[3]);
-		return;
-	}
 	for (plane = 0; plane < 4; plane++, pen >>= 1)
 		dst[plane] = (dst[plane] & ~mask) | ((pen & 1) != 0 ? mask : 0);
 }
 
-static uint8 Minimap_PaletteKey(uint8 colour)
-{
-	return Video_Atari_Mono() ? Video_Atari_MonoPaletteCoverage(colour) : Video_Atari_GetPalettePen(colour);
-}
-
 static void Minimap_Put(uint16 x, uint16 y, uint8 colour)
 {
-	uint8 key = Minimap_PaletteKey(colour);
+	uint8 key = Video_Atari_GetPalettePen(colour);
 	s_minimapPens[colour] = key;
 	BitArray_Set(s_minimapColours, colour);
-	Minimap_Merge(s_minimapPlanar[y], x >> 4, 0x8000u >> (x & 15), Video_Atari_Mono() ? colour : key, y);
+	Minimap_Merge(s_minimapPlanar[y], x >> 4, 0x8000u >> (x & 15), key);
 	s_minimapDirty[y] = 1;
 	s_minimapPending = true;
+}
+
+typedef enum MinimapMonoPattern {
+	MINIMAP_MONO_SAND, MINIMAP_MONO_SPICE, MINIMAP_MONO_ROCK,
+	MINIMAP_MONO_SHROUD, MINIMAP_MONO_OBJECT
+} MinimapMonoPattern;
+
+static void Minimap_PaintMono(uint16 x, uint16 y, uint16 size, MinimapMonoPattern pattern)
+{
+	/* Each word repeats a two-physical-pixel row; the two scanlines are stored separately. */
+	static const uint16 whiteBits[][2] = {
+		{0xffff, 0xffff}, {0x5555, 0xffff}, {0xaaaa, 0x5555},
+		{0x0000, 0x5555}, {0x0000, 0x0000}
+	};
+	uint16 first = x >> 4, last = (x + size - 1) >> 4;
+	uint16 invert = Video_Atari_MonoWhiteIsOne() ? 0 : 0xffff;
+	uint16 top = whiteBits[pattern][0] ^ invert, bottom = whiteBits[pattern][1] ^ invert;
+
+	for (uint16 group = first; group <= last; group++) {
+		uint16 mask = (0xffffu >> (group == first ? x & 15 : 0)) &
+		    (0xffffu << (group == last ? 15 - ((x + size - 1) & 15) : 0));
+		uint16 bits[4];
+		Video_Atari_MonoMaskWords(mask, bits);
+		for (uint16 row = y; row < y + size; row++) {
+			uint16 *dst = s_minimapPlanar[row] + group * 2;
+			dst[0] = (dst[0] & ~bits[0]) | (top & bits[0]);
+			dst[1] = (dst[1] & ~bits[1]) | (top & bits[1]);
+			dst[8] = (dst[8] & ~bits[2]) | (bottom & bits[2]);
+			dst[9] = (dst[9] & ~bits[3]) | (bottom & bits[3]);
+		}
+	}
+	memset(s_minimapDirty + y, 1, size);
+	s_minimapPending = true;
+}
+
+static bool Minimap_DrawMonoTile(uint16 packed, uint16 size, bool revealed, bool forceDraw)
+{
+	const MapInfo *map = &g_mapInfos[g_scenario.mapScale];
+	MinimapMonoPattern pattern = MINIMAP_MONO_SHROUD;
+	uint16 x = (Tile_GetPackedX(packed) - map->minX) * size;
+	uint16 y = (Tile_GetPackedY(packed) - map->minY) * size;
+
+	if (x + size > MINIMAP_SIZE || y + size > MINIMAP_SIZE) return false;
+	if (revealed) {
+		uint16 type = Map_GetLandscapeType(packed);
+		if (type == LST_STRUCTURE || Unit_Get_ByPackedTile(packed) != NULL)
+			pattern = MINIMAP_MONO_OBJECT;
+		else if (type == LST_NORMAL_SAND || type == LST_ENTIRELY_DUNE || type == LST_PARTIAL_DUNE)
+			pattern = MINIMAP_MONO_SAND;
+		else if (type == LST_SPICE || type == LST_THICK_SPICE)
+			pattern = MINIMAP_MONO_SPICE;
+		else
+			pattern = MINIMAP_MONO_ROCK;
+	} else {
+		const Structure *s = Structure_Get_ByPackedTile(packed);
+		if (s != NULL && s->o.houseID == g_playerHouseID) pattern = MINIMAP_MONO_OBJECT;
+	}
+	if (!forceDraw && BitArray_Test(s_minimapAppearanceValid, packed) &&
+	    s_minimapAppearance[packed] == pattern) return false;
+	Minimap_PaintMono(x, y, size, pattern);
+	s_minimapAppearance[packed] = pattern;
+	BitArray_Set(s_minimapAppearanceValid, packed);
+	return true;
 }
 
 static void Minimap_PrepareOutlineMasks(uint16 left, uint16 mapScale)
@@ -2329,6 +2376,7 @@ static bool GUI_Widget_Viewport_DrawTileInternal(uint16 packed, bool forceDraw)
 	uint16 colour;
 	uint16 spriteID;
 	uint16 mapScale;
+	bool revealed;
 #ifdef TOS
 	bool cacheAppearance;
 	uint16 appearance;
@@ -2345,11 +2393,19 @@ static bool GUI_Widget_Viewport_DrawTileInternal(uint16 packed, bool forceDraw)
 
 	if (mapScale == 0) return false;
 #ifdef TOS
-	if (!Video_Atari_CursorDirect())
+	cacheAppearance = Video_Atari_CursorDirect();
+	if (!cacheAppearance)
 #endif
 	if (BitArray_Test(g_displayedMinimap, packed)) return false;
 
-	if ((g_map[packed].isUnveiled && g_playerHouse->flags.radarActivated) || g_debugScenario) {
+	revealed = (g_map[packed].isUnveiled && g_playerHouse->flags.radarActivated) || g_debugScenario;
+#ifdef TOS
+	if (cacheAppearance) {
+		if (s_minimapAppearanceScale != g_scenario.mapScale) GUI_Widget_Viewport_InvalidateMinimap();
+		if (Video_Atari_Mono()) return Minimap_DrawMonoTile(packed, mapScale, revealed, forceDraw);
+	}
+#endif
+	if (revealed) {
 		uint16 type = Map_GetLandscapeType(packed);
 		Unit *u;
 
@@ -2405,10 +2461,8 @@ static bool GUI_Widget_Viewport_DrawTileInternal(uint16 packed, bool forceDraw)
 	}
 
 #ifdef TOS
-	cacheAppearance = Video_Atari_CursorDirect();
 	appearance = spriteID == 0xFFFF ? colour & 0xFF : spriteID;
 	if (cacheAppearance) {
-		if (s_minimapAppearanceScale != g_scenario.mapScale) GUI_Widget_Viewport_InvalidateMinimap();
 		if (appearance > 0xFF) {
 			BitArray_Clear(s_minimapAppearanceValid, packed);
 			cacheAppearance = false;
@@ -2500,15 +2554,19 @@ static void Minimap_Rim(void)
 
 static void Minimap_Rebuild(void)
 {
-	uint16 y, g, i;
-	uint8 pen = Video_Atari_Mono() ? 0 : Video_Atari_GetPalettePen(0);
+	uint16 i;
 	GUI_Widget_Viewport_InvalidateMinimap();
 	memset(s_minimapColours, 0, sizeof(s_minimapColours));
-	BitArray_Set(s_minimapColours, 0);
-	s_minimapPens[0] = Minimap_PaletteKey(0);
 	s_minimapPalette = Video_Atari_GetPaletteGeneration();
-	for (y = 0; y < MINIMAP_SIZE; y++)
-		for (g = 0; g < 4; g++) Minimap_Merge(s_minimapPlanar[y], g, 0xffff, pen, y);
+	if (Video_Atari_Mono()) {
+		memset(s_minimapPlanar, Video_Atari_MonoWhiteIsOne() ? 0 : 0xff, sizeof(s_minimapPlanar));
+	} else {
+		uint8 pen = Video_Atari_GetPalettePen(0);
+		BitArray_Set(s_minimapColours, 0);
+		s_minimapPens[0] = pen;
+		for (uint16 y = 0; y < MINIMAP_SIZE; y++)
+			for (uint16 g = 0; g < 4; g++) Minimap_Merge(s_minimapPlanar[y], g, 0xffff, pen);
+	}
 	for (i = 0; i < 4096; i++) GUI_Widget_Viewport_DrawTileForce(i);
 	Minimap_Rim();
 	s_minimapReady = true;
@@ -2519,8 +2577,9 @@ static void Minimap_UpdatePalette(void)
 	uint16 generation = Video_Atari_GetPaletteGeneration(), i;
 	if (!s_minimapReady || s_minimapPalette == generation) return;
 	s_minimapPalette = generation;
+	if (Video_Atari_Mono()) return;
 	for (i = 0; i < 256; i++) {
-		if (BitArray_Test(s_minimapColours, i) && s_minimapPens[i] != Minimap_PaletteKey(i)) {
+		if (BitArray_Test(s_minimapColours, i) && s_minimapPens[i] != Video_Atari_GetPalettePen(i)) {
 			Minimap_Rebuild();
 			memset(s_minimapDirty, 1, sizeof(s_minimapDirty));
 			s_minimapPending = true;

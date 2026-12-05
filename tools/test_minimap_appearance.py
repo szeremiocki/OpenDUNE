@@ -23,8 +23,10 @@ class MinimapAppearanceTest(unittest.TestCase):
         start = source.index("static uint8 s_minimapAppearance[")
         end = source.index("\nbool GUI_Widget_Viewport_IsPlanar(", start)
         cache = "#ifdef TOS\n" + source[start:end] + "\n#endif\n"
-        renderer = "\n".join(function(source, name) for name in (
-            "Minimap_Merge", "Minimap_PaletteKey", "Minimap_Put", "Minimap_PrepareOutlineMasks",
+        patterns = source[source.index("typedef enum MinimapMonoPattern"):
+                          source.index("static void Minimap_PaintMono")]
+        renderer = patterns + "\n".join(function(source, name) for name in (
+            "Minimap_Merge", "Minimap_Put", "Minimap_PaintMono", "Minimap_DrawMonoTile", "Minimap_PrepareOutlineMasks",
             "Minimap_MarkOutlineBand", "Minimap_Publish",
             "GUI_Widget_Viewport_DrawTileInternal", "GUI_Widget_Viewport_DrawTile",
             "GUI_Widget_Viewport_DrawTileForce"))
@@ -63,7 +65,13 @@ uint16 g_viewportColumns = VIEWPORT_CLASSIC_COLUMNS;
 #define SCREEN_WIDTH 320
 #define DRAWSPRITE_FLAG_WIDGETPOS 1
 #define UNIT_SANDWORM 3
-#define LST_ENTIRELY_MOUNTAIN 2
+#define LST_NORMAL_SAND 0
+#define LST_ENTIRELY_DUNE 2
+#define LST_PARTIAL_DUNE 3
+#define LST_ENTIRELY_MOUNTAIN 6
+#define LST_SPICE 8
+#define LST_THICK_SPICE 9
+#define LST_STRUCTURE 12
 #define Tile_GetPackedX(p) ((p) & 63)
 #define Tile_GetPackedY(p) ((p) >> 6)
 #define min(a,b) ((a) < (b) ? (a) : (b))
@@ -83,7 +91,7 @@ static struct { struct { bool radarActivated; } flags; } house, *g_playerHouse =
 static uint16 g_playerHouseID;
 static bool g_debugScenario, direct = true, iconsReady = true;
 static struct { uint16 spriteID, radarColour; } g_table_landscapeInfo[] = {
-    {40, 88}, {44, 0xffff}, {48, 12}
+    {40, 88}, {44, 0xffff}, [LST_ENTIRELY_MOUNTAIN] = {48, 12}
 };
 static struct { uint16 minimapColor; } g_table_houseInfo[] = {
     {144}, {160}, {176}, {192}, {208}, {224}
@@ -129,12 +137,6 @@ static void Video_Atari_MonoMaskWords(uint16 mask, uint16 words[4]) {
     for (b = 0; b < 16; b++)
         if (mask & (0x8000u >> b)) words[b / 8] |= 0xc000u >> (2 * (b & 7));
     words[2] = words[0]; words[3] = words[1];
-}
-static uint8 Video_Atari_MonoPaletteCoverage(uint8 c) { return Video_Atari_GetPalettePen(c); }
-static void Video_Atari_MonoColourWords(uint8 pen, uint16 y, uint16 words[4]) {
-    (void)y;
-    words[0] = words[1] = words[2] = words[3] =
-        (Video_Atari_GetPalettePen(pen) != 0) == s_monoWhiteIsOne ? 0xffff : 0;
 }
 static uint16 shown[64][16];
 static uint16 frame[200][80];
@@ -328,7 +330,8 @@ static void check_paint(void) {
         s_minimapOutline = 0;
         Minimap_MarkOutlineBand(0, 0);
         Minimap_Publish();
-        Minimap_Put(0, 0, 0); /* Edit under the outline. */
+        if (mono) Minimap_PaintMono(0, 0, 1, MINIMAP_MONO_OBJECT);
+        else Minimap_Put(0, 0, 0); /* Edit under the outline. */
         presentations = groups = 0;
         Minimap_Publish();
         assert(presentations == 1 && groups == 4);
@@ -338,14 +341,64 @@ static void check_paint(void) {
         Minimap_Publish();
         assert(mono ? (shown[0][0] & 0xc000) == 0 : pen_at(shown[0], 0) == 0);
         presentations = groups = 0;
-        Minimap_Put(15, 3, 7);
-        Minimap_Put(16, 3, 7);
+        if (mono) Minimap_PaintMono(15, 3, 2, MINIMAP_MONO_SAND);
+        else {
+            Minimap_Put(15, 3, 7);
+            Minimap_Put(16, 3, 7);
+        }
         Minimap_Publish();
-        assert(presentations == 1 && groups == 4);
+        assert(presentations == 1 && groups == (mono ? 8 : 4));
         assert(mono ? (shown[3][1] & 3) == 3 && (shown[3][2] & 0xc000) == 0xc000 :
                pen_at(shown[3], 15) == 7 && pen_at(shown[3], 16) == 7);
     }
     mono = false;
+}
+static void check_mono_tiles(void) {
+    const uint16 p = 5;
+    const uint8 top[] = {3, 1, 2, 0, 0}, bottom[] = {3, 3, 1, 1, 0};
+    mono = true;
+    for (unsigned polarity = 0; polarity < 2; polarity++) {
+        s_monoWhiteIsOne = polarity;
+        for (unsigned size = 1; size <= 3; size++) {
+            unsigned x = 5 * size; /* At 3x, the tile spans a 16-pixel group boundary. */
+            g_scenario.mapScale = size - 1;
+            GUI_Widget_Viewport_InvalidateMinimap();
+            memset(s_minimapPlanar, 0x96, sizeof(s_minimapPlanar));
+            memset(&g_map[p], 0, sizeof(g_map[p]));
+            g_playerHouse->flags.radarActivated = true;
+            for (unsigned pattern = 0; pattern < 5; pattern++) {
+                g_map[p].type = pattern == 1 ? LST_SPICE : pattern == 2 ? LST_ENTIRELY_MOUNTAIN : LST_NORMAL_SAND;
+                g_map[p].isUnveiled = pattern != 3;
+                g_map[p].hasUnit = pattern == 4;
+                assert(GUI_Widget_Viewport_DrawTile(p));
+                assert(!GUI_Widget_Viewport_DrawTile(p));
+                for (unsigned y = 0; y < size; y++) {
+                    for (unsigned i = x; i < x + size; i++) {
+                        unsigned shift = 14 - 2 * (i & 7), invert = polarity ? 0 : 3;
+                        assert(((s_minimapPlanar[y][i / 8] >> shift) & 3) == (top[pattern] ^ invert));
+                        assert(((s_minimapPlanar[y][8 + i / 8] >> shift) & 3) == (bottom[pattern] ^ invert));
+                    }
+                }
+                unsigned shift = 14 - 2 * ((x - 1) & 7);
+                assert(((s_minimapPlanar[0][(x - 1) / 8] >> shift) & 3) == ((0x9696u >> shift) & 3));
+            }
+            unit.o.type = UNIT_SANDWORM;
+            assert(!GUI_Widget_Viewport_DrawTile(p));
+            g_map[p].hasUnit = false;
+            g_map[p].type = LST_STRUCTURE;
+            assert(!GUI_Widget_Viewport_DrawTile(p));
+            g_map[p].isUnveiled = false;
+            g_map[p].hasStructure = true;
+            structure.o.houseID = g_playerHouseID;
+            assert(!GUI_Widget_Viewport_DrawTile(p));
+            structure.o.houseID = g_playerHouseID + 1;
+            assert(GUI_Widget_Viewport_DrawTile(p));
+        }
+    }
+    mono = false;
+    memset(g_map, 0, sizeof(g_map));
+}
+static void check_color_publication(void) {
     GUI_Widget_Viewport_InvalidateMinimap();
     g_scenario.mapScale = 1;
     g_minimapPosition = 3 * 64 + 3;
@@ -411,11 +464,13 @@ int main(void) {
     }
 #ifdef TOS
     check_paint();
+    check_color_publication();
     check_shifted_outline();
     check_layout_switch();
     check_radar_gestures();
     check_solid_mono_outline();
     check_rim();
+    check_mono_tiles();
 #endif
     for (scale = 0; scale < 3; scale++) {
         reset();

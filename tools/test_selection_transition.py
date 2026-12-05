@@ -142,6 +142,7 @@ int main(void) {
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 typedef uint8_t uint8;
 typedef uint16_t uint16;
 typedef uint32_t uint32;
@@ -155,7 +156,8 @@ typedef struct {
 enum { SCREEN_0, SCREEN_1, STR_SELECT_SUBJECT, SCREEN_WIDTH = 320,
        HELP_LIST_X = 16, HELP_SCROLLBAR_X = 168,
        HELP_MASK_GROUPS = 11, HELP_VISIBLE_ROWS = 11, HELP_ROW_HEIGHT = 8,
-       HELP_STRIP_STRIDE = 44, HELP_STRIP_HEIGHT = 96, HELP_TEXT_WIDTH = 168 };
+       HELP_STRIP_STRIDE = 44, HELP_STRIP_HEIGHT = 96, HELP_TEXT_WIDTH = 168,
+       GUI_MONO_TEXT_FIELD_COLOUR = 116 };
 static Widget widgets[18], *g_widgetMentatTail = widgets;
 static uint8 subject[] = "______0Category", topic[] = "______1Topic";
 static uint8 *s_helpSubjects = subject;
@@ -187,13 +189,37 @@ static void GUI_DrawFilledRectangle(int x, int y, int right, int bottom, int col
     assert(x == (narrow ? 144 : 128) && y == (narrow ? 64 : 48));
     assert(right == 311 && bottom == 159 && colour == 233); fills++;
 }
-static void GUI_Mentat_PaintHelpShoulder(int x, int y, uint16 *target) {
-    assert(target == NULL && direct && active == SCREEN_0 && x == (narrow ? 144 : 128) && y == (narrow ? 64 : 48));
+static bool GUI_DrawMonoTextField(int x, int y, int w, int h) {
+    if (!mono) return false;
+    assert(direct && active == SCREEN_0);
+    assert(x == (narrow ? 144 : 128) && y == (narrow ? 64 : 48));
+    assert(x + w == 312 && y + h == 160); fills++;
+    return true;
 }
-static bool GUI_Mentat_ResetHelpStrip(int x, int y, int colour) {
-    assert(direct && narrow && s_helpScrollStrip == strip && x == 144 && y == 64 && colour == 233);
-    ready = useStrip;
-    return ready;
+static uint16 helpPattern[4] = {0x1111, 0x4444, 0xaaaa, 0x2222};
+static void Video_Atari_MonoColourWords(uint8 colour, uint16 y, uint16 words[4]) {
+    assert(mono && colour == GUI_MONO_TEXT_FIELD_COLOUR);
+    words[0] = words[1] = helpPattern[(y & 1) * 2];
+    words[2] = words[3] = helpPattern[(y & 1) * 2 + 1];
+}
+static uint8 Video_Atari_GetPalettePen(uint8 colour) { assert(colour == 233); return 5; }
+static void Video_Atari_PaintPlanar(uint16 *dst, int stride, int x, int y, int w, int h,
+    const uint16 *masks, int maskStride, int pen, int phaseX, int phaseY) {
+    assert(!mono && dst == strip && stride == HELP_STRIP_STRIDE && w == 176 && h == 2);
+    assert(x == 0 && y == 0 && !masks && maskStride == 0 && pen == 5 && phaseX == 0 && phaseY == 0);
+    for (int i = 0; i < stride * h; i++) dst[i] = 0x1234;
+}
+static bool GUI_Mentat_PreparePlanarShoulder(void) { return useStrip; }
+static void GUI_Mentat_PaintHelpShoulder(int x, int y, uint16 *target) {
+    assert(direct && active == SCREEN_0 && x == (narrow ? 144 : 128) && y == (narrow ? 64 : 48));
+    if (target == NULL) return;
+    assert(target == strip && narrow && useStrip);
+    for (unsigned row = 0; row < HELP_STRIP_HEIGHT; row++)
+        for (unsigned col = 0; col < HELP_STRIP_STRIDE; col++) {
+            uint16 expected = mono ? helpPattern[((y + row) & 1) * 2 + (col >= HELP_STRIP_STRIDE / 2)] : 0x1234;
+            assert(target[row * HELP_STRIP_STRIDE + col] == expected);
+        }
+    ready = true;
 }
 static void GUI_Mentat_BuildHelpRowMasks(void) {
     assert(direct && !s_helpMasksAttempted);
@@ -290,7 +316,7 @@ int main(void) {
         with tempfile.TemporaryDirectory(prefix="mentat-picker-") as directory:
             c_file, binary = Path(directory) / "test.c", Path(directory) / "test"
             c_file.write_text(harness.replace("/* PRODUCTION */", "\n".join(
-                function(source, name) for name in ("GUI_Mentat_HelpSubjectColour",
+                function(source, name) for name in ("GUI_Mentat_ResetHelpStrip", "GUI_Mentat_HelpSubjectColour",
                     "GUI_Mentat_UpdateHelpList", "GUI_Mentat_Draw"))))
             compiler = shlex.split(os.environ.get("CC", "cc"))
             subprocess.run([*compiler, "-std=c99", "-Wall", "-Wextra", "-Werror",

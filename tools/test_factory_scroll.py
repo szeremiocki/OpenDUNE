@@ -53,7 +53,10 @@ int main(void)
 
     def test_caption_and_stock_notice_do_not_use_chunky_on_ste(self):
         source = (ROOT / "src/gui/gui.c").read_text()
-        production = "\n".join(function(source, name) for name in (
+        field = next(line for line in (ROOT / "src/gui/gui.h").read_text().splitlines()
+                     if line.startswith("enum { GUI_MONO_TEXT_FIELD_COLOUR"))
+        production = field + "\n" + "\n".join(function(source, name) for name in (
+            "GUI_FactoryWindow_DrawMonoCaptionBackground",
             "GUI_FactoryWindow_DrawCaption", "GUI_FactoryWindow_UpdateDetails"))
         run_harness(r"""
 #include <assert.h>
@@ -65,12 +68,13 @@ typedef struct { int stringID_full, available; } ObjectInfo;
 typedef struct { ObjectInfo *objectInfo; int credits, amount; } FactoryWindowItem;
 enum { STR_COST_999, STR_COST_3D, STR_QTY_99, STR_QTY_2D };
 static Screen active;
-static bool native, restoreOK, s_factoryStatusBackgroundReady, g_factoryWindowStarport;
-static int g_factoryWindowSelected, hidden, text, copies, redraws, notices, row;
+static bool native, mono, restoreOK, s_factoryStatusBackgroundReady, g_factoryWindowStarport;
+static int g_factoryWindowSelected, hidden, text, copies, redraws, notices, row, monoCaptions;
 static ObjectInfo info = {0, 3};
 static FactoryWindowItem item = {&info, 120, 2};
 static uint16 s_factoryStatusBackground[1];
 static bool Video_Atari_CursorDirect(void) { return native; }
+static bool Video_Atari_Mono(void) { return mono; }
 static bool GFX_Screen_IsActive(Screen screen) { return active == screen; }
 static Screen GFX_Screen_SetActive(Screen screen) {
     Screen old = active;
@@ -84,6 +88,7 @@ static FactoryWindowItem *GUI_FactoryWindow_GetItem(int i) { assert(!i); return 
 static const char *String_Get_ByIndex(int i) { (void)i; return "item"; }
 static int Font_GetStringWidth(const char *s) { assert(s); return 20; }
 static void GUI_DrawFilledRectangle(int x, int y, int r, int b, int c) {
+    assert(!mono);
     assert(active == (native ? SCREEN_0 : SCREEN_1));
     assert(x == 128 && y == 21 && c == 116);
     assert(r == (native ? 309 : 310) && b == (native ? 34 : 35));
@@ -100,7 +105,26 @@ static void GFX_Screen_Copy2(int x, int y, int dx, int dy, int w, int h,
     copies++;
 }
 static int GUI_FactoryWindow_StockNoticeRow(const FactoryWindowItem *i) { assert(i == &item); return row; }
+static void Video_Atari_MonoColourWords(uint8 c, uint16 y, uint16 words[4]) {
+    assert(c == 116 && y < 2);
+    words[0] = words[1] = 0x1111u << y;
+    words[2] = words[3] = 0x4444u << y;
+}
+static void GUI_Atari_ArtworkError(const char *message, const char *source) {
+    (void)message; (void)source;
+    assert(false);
+}
 static bool Video_Atari_PresentPlanarRect(const uint16 *src, int stride, int x, int y, int w, int h) {
+    if (y == 21) {
+        assert(mono && native && hidden && stride == 96 && x == 128 && w == 182 && h == 14);
+        for (int r = 0; r < h; r++) {
+            for (int i = 0; i < stride / 2; i++) {
+                assert(src[r * stride / 2 + i] == ((i < stride / 4 ? 0x1111u : 0x4444u) << (r & 1)));
+            }
+        }
+        monoCaptions++;
+        return true;
+    }
     assert(src == s_factoryStatusBackground && stride == 96 && x == 128 && y == 99);
     assert(w == 184 && h == 9 && hidden && native);
     return restoreOK;
@@ -124,6 +148,10 @@ int main(void) {
     GUI_FactoryWindow_DrawCaption(NULL);
     GUI_FactoryWindow_DrawCaption("Invoice");
     assert(text == 6 && !copies && active == SCREEN_0 && !hidden);
+    mono = true;
+    GUI_FactoryWindow_DrawCaption(NULL);
+    assert(monoCaptions == 1 && text == 9 && !copies && !hidden);
+    mono = false;
 
     row = 169;
     GUI_FactoryWindow_UpdateDetails(&item);

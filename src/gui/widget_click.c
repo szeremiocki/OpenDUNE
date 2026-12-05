@@ -457,7 +457,10 @@ static void GUI_Widget_Undraw(Widget *w, uint8 colour)
 		GUI_Mouse_Hide_InRegion(offsetX, offsetY, offsetX + width, offsetY + height);
 	}
 
-	GUI_DrawFilledRectangle(offsetX, offsetY, offsetX + width, offsetY + height, colour);
+#ifdef TOS
+	if (!GUI_DrawMonoTextField(offsetX, offsetY, width + 1, height + 1))
+#endif
+		GUI_DrawFilledRectangle(offsetX, offsetY, offsetX + width, offsetY + height, colour);
 
 	if (GFX_Screen_IsActive(SCREEN_0)) {
 		GUI_Mouse_Show_InRegion();
@@ -488,7 +491,7 @@ static void GUI_Window_Create(WindowDesc *desc)
 
 	Widget_SetCurrentWidget(desc->index);
 
-	GUI_Widget_DrawBorder(g_curWidgetIndex, 2, true);
+	GUI_Widget_DrawTextPanel(g_curWidgetIndex, 2, true);
 
 	if (GUI_String_Get_ByIndex(desc->stringID) != NULL) {
 		GUI_DrawText_Wrapper(GUI_String_Get_ByIndex(desc->stringID), (g_curWidgetXBase << 3) + (g_curWidgetWidth << 2), g_curWidgetYBase + 6 + ((desc == &g_yesNoWindowDesc) ? 2 : 0), 238, 0, 0x122);
@@ -1134,8 +1137,8 @@ static void GUI_SaveLoad_RepaintCaptions(const uint16 widths[5])
 		uint16 x = parent->xBase * 8 + slot->offsetX;
 		uint16 y = parent->yBase + slot->offsetY;
 
-		/* Both bevel states have an ink-233 face. Use an even offset for ST-High dither. */
-		if (widths[i] != 0)
+		if (widths[i] != 0 &&
+		    !GUI_DrawMonoTextField(x + 2, y + 2, widths[i] + 1, g_fontCurrent->height))
 			GUI_DrawFilledRectangle(x + 2, y + 2, x + 2 + widths[i], y + 1 + g_fontCurrent->height, 233);
 		GUI_Widget_TextButton_DrawCaption(slot, x, y);
 	}

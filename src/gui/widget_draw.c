@@ -241,7 +241,7 @@ void GUI_Widget_TextButton_Draw(Widget *w)
 
 	state  = (w->state.selected) ? 0 : 2;
 
-	GUI_Widget_DrawBorder(19, state, 1);
+	GUI_Widget_DrawTextPanel(19, state, true);
 	GUI_Widget_TextButton_DrawCaption(w, positionX, positionY);
 
 	if (!planar && oldScreenID == SCREEN_0) {
@@ -1428,10 +1428,12 @@ void GUI_Widget_ActionPanel_Draw(bool forceDraw)
  * @param borderType The type of border. 0 = normal, 1 = thick depth, 2 = double, 3 = thin depth.
  * @param pressed True if the button is pressed.
  */
-void GUI_Widget_DrawBorder(uint16 widgetIndex, uint16 borderType, bool pressed)
+static void GUI_Widget_DrawBorderInternal(uint16 widgetIndex, uint16 borderType, bool pressed, bool textPanel)
 {
 #ifdef TOS
 	if (GUI_Sidebar_WidgetBorder(widgetIndex, borderType, pressed)) return;
+#else
+	(void)textPanel;
 #endif
 	static const uint8 borderIndexSize[][2] = {
 		{0, 0}, {2, 4}, {1, 1}, {2, 1}
@@ -1453,7 +1455,12 @@ void GUI_Widget_DrawBorder(uint16 widgetIndex, uint16 borderType, bool pressed)
 		GUI_Mouse_Hide_InRegion(left, top, left + width, top + height);
 	}
 
-	GUI_DrawBorderRepeating(left, top, width, height, colourSchemaIndex + 1);
+#ifdef TOS
+	if (textPanel && GUI_DrawMonoTextField(left, top, width, height))
+		GUI_DrawBorder(left, top, width, height, colourSchemaIndex + 1, false);
+	else
+#endif
+		GUI_DrawBorderRepeating(left, top, width, height, colourSchemaIndex + 1);
 
 	size = borderIndexSize[borderType][1];
 
@@ -1465,6 +1472,16 @@ void GUI_Widget_DrawBorder(uint16 widgetIndex, uint16 borderType, bool pressed)
 	if (cursor) {
 		GUI_Mouse_Show_InRegion();
 	}
+}
+
+void GUI_Widget_DrawBorder(uint16 widgetIndex, uint16 borderType, bool pressed)
+{
+	GUI_Widget_DrawBorderInternal(widgetIndex, borderType, pressed, false);
+}
+
+void GUI_Widget_DrawTextPanel(uint16 widgetIndex, uint16 borderType, bool pressed)
+{
+	GUI_Widget_DrawBorderInternal(widgetIndex, borderType, pressed, true);
 }
 
 /**

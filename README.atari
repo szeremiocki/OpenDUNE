@@ -370,6 +370,10 @@ arming: right-click or right-drag pans; left-click selects or issues a
 pending unit order without panning.
 The startup setting defaults to off.
 
+On ST-High, the radar uses white sand, a single black dot for spice, a
+checker for rock and other terrain, and a dark pattern for shroud. Units,
+buildings and sandworms are solid black regardless of house.
+
 Target blinking (a unit highlighted after an attack order) on ST/STE is drawn by
 recolouring the cached bitplanes while blitting, with no palette remap and no
 extra sprite-cache entries:
@@ -1201,11 +1205,15 @@ keeps its phase anchored to the source asset. The live palette and the frozen
 terrain palette are prepared independently; explicit native UI pens and
 ST-Low colour are unchanged.
 
+ST-High menu and dialog panels, including the Mentat subject list, use the
+same fine luma dither as the battlefield message bar and Factory item caption.
+Partial redraws keep the pattern aligned with the panel background.
+
 ST-High ground-unit bodies and turrets use the building four-level ramp
 (0%, 25%, 50%, 75% white from darkest to brightest source RGB) and a solid
-white, one-physical-pixel inner outline. Both are baked into the
-cached unit before effects and selection markers, without expanding opacity
-or damage bounds.
+white, one-physical-pixel inner outline. The outline is baked into the cached
+silhouette after smoke and harvest spray, but before the selection marker,
+without expanding opacity or damage bounds. Effects keep their original shading.
 
 ST-High building tiles use the same four-level ramp when their native cache
 entries are prepared, including animation frames. Source luma buckets 0-2,
