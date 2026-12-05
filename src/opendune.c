@@ -923,7 +923,7 @@ static void GameLoop_GameIntroAnimationMenu(void)
 
 		Widget_SetCurrentWidget(13);
 
-		GUI_Widget_DrawBorder(13, 2, 1);
+		GUI_Widget_DrawTextPanel(13, 2, true);
 
 		GameLoop_DrawMenu(strings);
 
