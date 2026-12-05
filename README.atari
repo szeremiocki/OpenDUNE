@@ -636,7 +636,7 @@ directory of full three-word keys and image pointers, comparing unsigned main
 keys first and then packed tail words only for layered keys. The last-hit shortcut
 checks the complete previous hit key before searching. If it differs,
 a full binary search starts at the directory midpoint, without narrowing its bounds.
-The directory always contains 64 records: unused records have zero keys and
+The directory always contains 80 records: unused records have zero keys and
 sort before live keys. The loop computes a midpoint in the remaining
 half-open interval. A miss returns the insertion position; a matching
 layered main key compares its two tail words inline.
@@ -644,11 +644,11 @@ Ground units that retain a composite key also keep a physical-slot hint.
 A full-key match bypasses the directory; a stale hint falls back to the
 shared lookup. Hints do not pin entries or change eviction order.
 Each record retains its image-slot pointer, including while its key is zero.
-The directory lookup examines up to eight candidates at 64 entries
+The directory lookup examines up to eight candidates at 80 entries
 (the last hit and up to seven binary-search candidates).
 Only directory hits update the last-hit shortcut; it persists across viewport draws, follows directory
 shifts, and is invalidated when its image is evicted or the cache is freed.
-The directory occupies 1,024 bytes on Atari (16 bytes per record);
+The directory occupies 1,280 bytes on Atari (16 bytes per record);
 insertion and eviction shift only directory records, never image pixels,
 masks, geometry plans or usage timestamps. Sprite reloads empty the directory.
 The component cache still has 64 slots; its lookup scans from slot zero.

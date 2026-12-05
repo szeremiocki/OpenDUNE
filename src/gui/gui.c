@@ -2047,7 +2047,7 @@ GUI_SpriteBounds g_viewportSpriteBounds[355][4];
 static uint16 *s_viewportSpriteMasks;
 static bool s_viewportSpriteReady, s_viewportPlanar;
 
-enum { VIEWPORT_PLANAR_SPRITES = 64, VIEWPORT_PLANAR_COMPONENTS = 64 };
+enum { VIEWPORT_PLANAR_SPRITES = 80, VIEWPORT_PLANAR_COMPONENTS = 64 };
 enum { VIEWPORT_PLANAR_WIDTH = 48, VIEWPORT_PLANAR_HEIGHT = 48,
        VIEWPORT_PLANAR_MASK_WORDS = VIEWPORT_PLANAR_WIDTH / 16 * VIEWPORT_PLANAR_HEIGHT };
 enum {
