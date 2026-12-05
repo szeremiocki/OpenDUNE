@@ -283,6 +283,71 @@ static const struct { unsigned spriteYShift; bool blitterSpriteEffects, blitterP
 
 
 class ViewportSpriteCacheTest(unittest.TestCase):
+    def test_composite_directory_lookup(self):
+        from tools.test_unit_smoke_damage import run_harness
+
+        gui = (ROOT / "src/gui/gui.c").read_text()
+        production = "\n".join(function(gui, name) for name in (
+            "GUI_ViewportCompareLayerKeys", "GUI_ViewportHintedPlanarSprite",
+            "GUI_ViewportFindPlanarSprite"))
+        harness = r"""
+#include <assert.h>
+#include <stddef.h>
+#include "types.h"
+#include "src/gui/viewport_key.h"
+typedef struct { uint32 main, tail[2]; } Identity;
+typedef struct { Identity key; } ViewportPlanarSprite;
+typedef struct {
+    Identity key;
+    ViewportPlanarSprite *sprite;
+} ViewportPlanarSpriteKey;
+static ViewportPlanarSprite s_viewportPlanarSprites[VIEWPORT_PLANAR_SPRITES];
+#define entries s_viewportPlanarSprites
+static ViewportPlanarSpriteKey s_viewportPlanarKeys[VIEWPORT_PLANAR_SPRITES];
+static uint16 s_viewportPlanarLastHitPosition = VIEWPORT_PLANAR_SPRITES;
+/* LOOKUP */
+int main(void)
+{
+    const uint16 size = VIEWPORT_PLANAR_SPRITES;
+    uint16 i, pos;
+    assert(!GUI_ViewportFindPlanarSprite(1, NULL, &pos) && pos == size);
+    for (i = 4; i < size; i++) {
+        s_viewportPlanarKeys[i] = (ViewportPlanarSpriteKey){
+            {0x80000000UL, {0x80000000UL, i * 2u}}, &entries[i]};
+        entries[i].key = s_viewportPlanarKeys[i].key;
+    }
+    assert(!GUI_ViewportFindPlanarSprite(1, NULL, &pos) && pos == 4);
+    for (i = 4; i < size; i++) {
+        uint32 tail[] = {0x80000000UL, i * 2u};
+        assert(GUI_ViewportFindPlanarSprite(0x80000000UL, tail, &pos) == &entries[i]);
+        assert(pos == i && s_viewportPlanarLastHitPosition == i);
+        assert(GUI_ViewportFindPlanarSprite(0x80000000UL, tail, &pos) == &entries[i]);
+        tail[1]++;
+        assert(!GUI_ViewportFindPlanarSprite(0x80000000UL, tail, &pos));
+        assert(pos == i + 1 && s_viewportPlanarLastHitPosition == i);
+    }
+    ViewportCompositeKey hint = {.main = 0x80000000UL, .tail = {0x80000000UL, 8}};
+    assert(!GUI_ViewportHintedPlanarSprite(&hint));
+    hint.slotHint = 5;
+    assert(GUI_ViewportHintedPlanarSprite(&hint) == &entries[4]);
+    hint.main |= 2u << 15; /* Changed CPU phase. */
+    assert(!GUI_ViewportHintedPlanarSprite(&hint));
+    hint.main = entries[4].key.main;
+    entries[4].key.tail[1]++; /* Reused physical slot, same main key. */
+    assert(!GUI_ViewportHintedPlanarSprite(&hint));
+    hint.slotHint = size + 1;
+    assert(!GUI_ViewportHintedPlanarSprite(&hint));
+    hint.slotHint = size;
+    hint.tail[1] = (size - 1) * 2u;
+    assert(GUI_ViewportHintedPlanarSprite(&hint) == &entries[size - 1]);
+    return 0;
+}
+"""
+        for capacity in (64, 80):
+            with self.subTest(capacity=capacity):
+                run_harness(f"#define VIEWPORT_PLANAR_SPRITES {capacity}\n" +
+                            harness.replace("/* LOOKUP */", production))
+
     def test_constant_plane_blit_recipes(self):
         video = (ROOT / "src/video/video_atari.c").read_text()
         gui = (ROOT / "src/gui/gui.c").read_text()
@@ -1043,7 +1108,7 @@ static void Unit_ClearViewportKey(Unit *unit) {
 typedef struct { uint16 xBase, yBase, width, height; } WidgetProperties;
 typedef struct { const uint8 *sprite; uint16 *rows; uint16 width, height; } ViewportSpriteMask;
 static WidgetProperties g_widgetProperties[3] = {{0}, {0}, {0, 40, 30, 160}};
-static uint8 sprites[70][26 + 23 * 27], palette[16], remap[256];
+static uint8 sprites[VIEWPORT_PLANAR_SPRITES + 6][26 + 23 * 27], palette[16], remap[256];
 static uint8 *g_sprites[355], *g_paletteMapping2 = remap;
 GUI_SpriteBounds g_viewportSpriteBounds[355][4];
 static ViewportSpriteMask slots[70];
@@ -1637,7 +1702,7 @@ int main(int argc, char **argv) {
     check_unit_keys();
     s_viewportBlitter = argc > 1;
     batchRepairs = s_viewportBlitter;
-    for (unsigned id = 0; id < 70; id++) {
+    for (unsigned id = 0; id < VIEWPORT_PLANAR_SPRITES + 6; id++) {
         uint8 *sprite = sprites[id];
         g_sprites[id] = sprite;
         sprite[0] = id == 6 ? 2 : 3; sprite[2] = 27; sprite[3] = 23;
@@ -1725,7 +1790,8 @@ int main(int argc, char **argv) {
     assert(!s_viewportPlanarClock && !s_viewportComponentClock && !decodes && !encodes);
     assert_directory();
     assert(!GUI_ViewportFindPlanarSprite(0x80000000UL, emptyLayers, &emptyPosition));
-    assert(emptyPosition == 64 && lookupCandidates == 6 && firstBinaryPosition == 32);
+    assert(emptyPosition == VIEWPORT_PLANAR_SPRITES && lookupCandidates <= 7 &&
+           firstBinaryPosition == VIEWPORT_PLANAR_SPRITES / 2);
     for (unsigned flags = 0; flags < 4; flags++) for (unsigned phase = 0; phase < 16; phase++) {
         check(0, 64 + phase, 60, flags, false);
         before = decodes;
@@ -1772,7 +1838,7 @@ int main(int argc, char **argv) {
     assert(draw_identity(111, 0, DRAWSPRITE_FLAG_PAL, palette));
     assert(draw_identity(111, 1, DRAWSPRITE_FLAG_PAL, palette));
     assert(decodes == before);
-    for (unsigned id = 1; id < 70; id++) check(id, 64, 60, 0, false);
+    for (unsigned id = 1; id < VIEWPORT_PLANAR_SPRITES + 6; id++) check(id, 64, 60, 0, false);
     before = decodes;
     check(69, 64, 60, 0, false);
     assert(decodes == before);
@@ -1782,7 +1848,7 @@ int main(int argc, char **argv) {
     check(0, 64, 60, 0, false);
     assert(s_viewportPlanarClock == 2 && decodes == before + 1);
     before = decodes;
-    ViewportPlanarSpriteKey savedDirectory[64];
+    ViewportPlanarSpriteKey savedDirectory[VIEWPORT_PLANAR_SPRITES];
     memcpy(savedDirectory, s_viewportPlanarKeys, sizeof(savedDirectory));
     assert(draw(sprites[0], -100, -100, 0) && decodes == before);
     assert(!memcmp(savedDirectory, s_viewportPlanarKeys, sizeof(savedDirectory)));
@@ -2043,7 +2109,7 @@ int main(int argc, char **argv) {
     s_viewportPlanarClock = 65535;
     check(0, 64, 60, 0, false);
     assert(evictionCandidates == scans && s_viewportPlanarClock == 2);
-    assert(lookupCandidates == probes + 7);
+    assert(lookupCandidates > probes && lookupCandidates <= probes + 7);
     assert(s_viewportPlanarSprites[63].used == 2 && !s_viewportPlanarSprites[0].key.main);
     /* Physical slot order is independent of directory order. */
     s_viewportPlanarSprites[0].key.main = s_viewportPlanarSprites[63].key.main;
@@ -2051,7 +2117,7 @@ int main(int argc, char **argv) {
     rebuild_directory();
     probes = lookupCandidates;
     check(0, 64, 60, 0, false);
-    assert(lookupCandidates == probes + 7);
+    assert(lookupCandidates > probes && lookupCandidates <= probes + 7);
     assert(evictionCandidates == scans && s_viewportPlanarSprites[0].used == 4);
     /* Same body with and without a layer must remain distinct. */
     s_viewportPlanarSprites[1].key.main = s_viewportPlanarSprites[0].key.main | (0xc06u << 20);
@@ -2059,7 +2125,7 @@ int main(int argc, char **argv) {
     rebuild_directory();
     probes = lookupCandidates;
     check(0, 64, 60, 0, false);
-    assert(lookupCandidates == probes + 6);
+    assert(lookupCandidates > probes && lookupCandidates <= probes + 7);
     assert(evictionCandidates == scans);
     s_viewportComponentClock = 65535;
     component = GUI_ViewportPlanarComponent(slots, 111, GUI_SPRITE_COLOUR_EMBEDDED, 0, NULL, NULL);
@@ -2101,15 +2167,15 @@ int main(int argc, char **argv) {
     for (unsigned differing = 0; differing < 3; differing++) {
         for (unsigned i = 0; i < VIEWPORT_PLANAR_SPRITES; i++) s_viewportPlanarSprites[i].key.main = 0;
         rebuild_directory();
-        for (unsigned n = 0; n < 64; n++) {
-            unsigned slot = (n * 37) & 63;
+        for (unsigned n = 0; n < VIEWPORT_PLANAR_SPRITES; n++) {
+            unsigned slot = (n * 37) % VIEWPORT_PLANAR_SPRITES;
             uint32 words[3] = {0x80000001UL, 0, 0};
             words[differing] = 0x80000000UL + slot * 2;
             uint16 position;
             probes = lookupCandidates;
             assert(!GUI_ViewportFindPlanarSprite(words[0], words + 1, &position));
             assert(lookupCandidates <= probes + 8);
-            assert(firstBinaryPosition == 32);
+            assert(firstBinaryPosition == VIEWPORT_PLANAR_SPRITES / 2);
             ViewportPlanarSprite *previousHit =
                 s_viewportPlanarLastHitPosition < VIEWPORT_PLANAR_SPRITES ?
                 s_viewportPlanarKeys[s_viewportPlanarLastHitPosition].sprite : NULL;
@@ -2120,9 +2186,9 @@ int main(int argc, char **argv) {
             assert_directory();
             if (previousHit)
                 assert(s_viewportPlanarKeys[s_viewportPlanarLastHitPosition].sprite == previousHit);
-            /* Check every occupancy from one through 64, including searches
+            /* Check every occupancy, including searches
              * on either side of the live suffix and hints shifted by insertion. */
-            for (unsigned index = 64 - n - 1; index < 64; index++) {
+            for (unsigned index = VIEWPORT_PLANAR_SPRITES - n - 1; index < VIEWPORT_PLANAR_SPRITES; index++) {
                 const ViewportPlanarSpriteKey *key = s_viewportPlanarKeys + index;
                 probes = lookupCandidates;
                 assert(GUI_ViewportFindPlanarSprite(key->key.main, key->key.tail, &position) == key->sprite);
@@ -2131,14 +2197,15 @@ int main(int argc, char **argv) {
             uint16 last = s_viewportPlanarLastHitPosition;
             unsigned comparisons = layerComparisons;
             assert(!GUI_ViewportFindPlanarSprite(1, emptyLayers, &position));
-            assert(position == 64 - n - 1 && firstBinaryPosition == 32);
+            assert(position == VIEWPORT_PLANAR_SPRITES - n - 1 &&
+                   firstBinaryPosition == VIEWPORT_PLANAR_SPRITES / 2);
             assert(s_viewportPlanarLastHitPosition == last);
             assert(!GUI_ViewportFindPlanarSprite(0xffffffffUL, emptyLayers, &position));
-            assert(position == 64 && firstBinaryPosition == 32);
+            assert(position == VIEWPORT_PLANAR_SPRITES && firstBinaryPosition == VIEWPORT_PLANAR_SPRITES / 2);
             assert(s_viewportPlanarLastHitPosition == last);
             assert(layerComparisons == comparisons);
         }
-        for (unsigned slot = 0; slot < 64; slot++) {
+        for (unsigned slot = 0; slot < VIEWPORT_PLANAR_SPRITES; slot++) {
             ViewportPlanarSprite *entry = s_viewportPlanarSprites + slot;
             uint16 position;
             probes = lookupCandidates;
@@ -2160,17 +2227,17 @@ int main(int argc, char **argv) {
             assert(!GUI_ViewportFindPlanarSprite(words[0], words + 1, &position));
             assert(position == slot + 1 && lookupCandidates <= probes + 8);
             assert(s_viewportPlanarLastHitPosition == slot);
-            assert(firstBinaryPosition == 32);
+            assert(firstBinaryPosition == VIEWPORT_PLANAR_SPRITES / 2);
         }
         /* Replace a high key with a low key and then a low key with a high
          * key: removal must adjust the saved insertion position correctly. */
         for (unsigned pass = 0; pass < 4; pass++) {
-            ViewportPlanarSprite *entry = s_viewportPlanarSprites + (pass ? 0 : 63);
+            ViewportPlanarSprite *entry = s_viewportPlanarSprites + (pass ? 0 : VIEWPORT_PLANAR_SPRITES - 1);
             uint32 words[3] = {0x80000001UL, 0, 0};
             words[differing] = pass & 1 ? 0xffffffffUL : pass == 0 ? 1 : 2;
             uint16 position;
             if (pass >= 2) {
-                ViewportPlanarSprite *middle = s_viewportPlanarSprites + 32;
+                ViewportPlanarSprite *middle = s_viewportPlanarSprites + VIEWPORT_PLANAR_SPRITES / 2;
                 assert(GUI_ViewportFindPlanarSprite(middle->key.main, middle->key.tail, &position) == middle);
             }
             assert(!GUI_ViewportFindPlanarSprite(words[0], words + 1, &position));
@@ -2193,25 +2260,25 @@ int main(int argc, char **argv) {
             }
             assert(!GUI_ViewportFindPlanarSprite(oldKey, oldLayers, &position));
             assert(GUI_ViewportFindPlanarSprite(words[0], words + 1, &position) == entry);
-            assert(position == (pass & 1 ? 63 : pass == 0 ? 0 : 1));
+            assert(position == (pass & 1 ? VIEWPORT_PLANAR_SPRITES - 1 : pass == 0 ? 0 : 1));
         }
     }
     /* Every layerless hit/miss accepts an unreadable requested tail, including
      * the hint shortcut and every directory occupancy. */
-    for (unsigned count = 0; count <= 64; count++) {
-        for (unsigned slot = 0; slot < 64; slot++) {
+    for (unsigned count = 0; count <= VIEWPORT_PLANAR_SPRITES; count++) {
+        for (unsigned slot = 0; slot < VIEWPORT_PLANAR_SPRITES; slot++) {
             ViewportPlanarSprite *entry = s_viewportPlanarSprites + slot;
             entry->key.main = slot < count ? slot * 2 + 1 : 0;
             memset(entry->key.tail, 0, sizeof(entry->key.tail));
         }
         rebuild_directory();
-        for (unsigned key = 1; key <= 129; key++) {
+        for (unsigned key = 1; key <= 2 * VIEWPORT_PLANAR_SPRITES + 1; key++) {
             uint16 position;
             unsigned comparisons = layerComparisons;
             ViewportPlanarSprite *entry = GUI_ViewportFindPlanarSprite(key, NULL, &position);
             bool found = (key & 1) && key / 2 < count;
             assert(entry == (found ? s_viewportPlanarSprites + key / 2 : NULL));
-            assert(position == 64 - count + min(count, key / 2));
+            assert(position == VIEWPORT_PLANAR_SPRITES - count + min(count, key / 2));
             assert(layerComparisons == comparisons);
             if (entry) {
                 unsigned matches = lastHitMatches;
@@ -2223,20 +2290,20 @@ int main(int argc, char **argv) {
     /* Real insertions/evictions and layered hits retain fixed image slots. */
     for (unsigned i = 0; i < VIEWPORT_PLANAR_SPRITES; i++) s_viewportPlanarSprites[i].key.main = 0;
     rebuild_directory();
-    for (unsigned id = 0; id < 70; id++) {
+    for (unsigned id = 0; id < VIEWPORT_PLANAR_SPRITES + 6; id++) {
         check(id, 64, 60, 0, false);
         assert_directory();
     }
     check_layers(&layers, 64, 50, 0);
     assert_directory();
-    ViewportPlanarSprite images[64];
+    ViewportPlanarSprite images[VIEWPORT_PLANAR_SPRITES];
     memcpy(images, s_viewportPlanarSprites, sizeof(images));
     before = decodes; encoded = encodes; composed = compositions;
     GUI_SetViewportPlanar(false);
     GUI_SetViewportPlanar(true);
     check_layers(&layers, 64, 50, 0);
     assert(decodes == before && encodes == encoded && compositions == composed);
-    for (unsigned i = 0; i < 64; i++) {
+    for (unsigned i = 0; i < VIEWPORT_PLANAR_SPRITES; i++) {
         ViewportPlanarSprite actual = s_viewportPlanarSprites[i];
         actual.used = images[i].used;
         assert(!memcmp(&actual, images + i, sizeof(actual)));
@@ -2340,15 +2407,12 @@ int main(int argc, char **argv) {
         finder = finder.replace("*position = s_viewportPlanarLastHitPosition;",
                                 "lastHitMatches++;\n"
                                 "            *position = s_viewportPlanarLastHitPosition;")
-        nodes = re.findall(r"^\s*VIEWPORT_SEARCH_NODE\((\d+),", finder, re.M)
-        self.assertEqual(sorted(map(int, nodes)), list(range(64)))
-        self.assertNotRegex(finder, r"\b(?:while|for)\s*\(")
         finder = finder.replace("\n{\n", "\n{\n    bool firstBinary = true;\n", 1)
         node_probe = "const ViewportPlanarSpriteKey *candidate = &s_viewportPlanarKeys[slot];"
         self.assertEqual(finder.count(node_probe), 1)
-        finder = finder.replace(node_probe, node_probe + " \\\n"
-                                "        lookupCandidates++; \\\n"
-                                "        if (firstBinary) firstBinaryPosition = (slot); \\\n"
+        finder = finder.replace(node_probe, node_probe + "\n"
+                                "        lookupCandidates++;\n"
+                                "        if (firstBinary) firstBinaryPosition = slot;\n"
                                 "        firstBinary = false;")
         indexer = function(gui, "GUI_ViewportIndexPlanarSprite")
         indexer = indexer[:-2] + "    assert_directory();\n}\n"

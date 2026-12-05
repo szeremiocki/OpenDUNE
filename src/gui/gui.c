@@ -2084,12 +2084,16 @@ typedef struct ViewportPlanarComponent {
 	uint16 masks[2 * 32];
 } ViewportPlanarComponent;
 
+typedef struct ViewportPlanarIdentity {
+	uint32 main, tail[2];
+} ViewportPlanarIdentity;
+
 typedef struct ViewportPlanarSprite {
-	ViewportCompositeKey key;
+	ViewportPlanarIdentity key;
 	uint16 used;
 	uint16 width, height;
 	int16 offsetX, offsetY;
-	uint16 extentWidth;
+	uint16 slotHint; /* Physical slot plus one, unchanged on eviction. */
 	int16 boundsOffsetX;
 	uint16 boundsWidth;
 	int16 boundsOffsetY;
@@ -2102,7 +2106,7 @@ typedef struct ViewportPlanarSprite {
 } ViewportPlanarSprite;
 
 typedef struct ViewportPlanarSpriteKey {
-	ViewportCompositeKey key;
+	ViewportPlanarIdentity key;
 	ViewportPlanarSprite *sprite;
 } ViewportPlanarSpriteKey;
 
@@ -2288,6 +2292,7 @@ void GUI_InitViewportSpriteCache(void)
 		uint16 maskWords = VIEWPORT_PLANAR_MASK_WORDS * (Video_Atari_ViewportBlitter() ? 4 : 1);
 		for (id = 0; id < VIEWPORT_PLANAR_SPRITES; id++) {
 			s_viewportPlanarSprites[id].masks = s_viewportPlanarMasks + id * maskWords;
+			s_viewportPlanarSprites[id].slotHint = id + 1;
 			s_viewportPlanarKeys[id].sprite = &s_viewportPlanarSprites[id];
 		}
 	}
@@ -2743,7 +2748,7 @@ static void GUI_ViewportBuildCompositeKeyCPU(ViewportCompositeKey *key,
 	}
 }
 
-static int __attribute__((noinline, noclone)) GUI_ViewportCompareLayerKeys(
+static inline int GUI_ViewportCompareLayerKeys(
     const uint32 candidate[2], const uint32 requested[2])
 {
 	uint16 i;
@@ -2755,10 +2760,25 @@ static int __attribute__((noinline, noclone)) GUI_ViewportCompareLayerKeys(
 	return 0;
 }
 
+static inline ViewportPlanarSprite *GUI_ViewportHintedPlanarSprite(const ViewportCompositeKey *key)
+{
+	uint16 slot = key->slotHint - 1;
+	ViewportPlanarSprite *entry;
+
+	if (slot >= VIEWPORT_PLANAR_SPRITES) return NULL;
+	entry = &s_viewportPlanarSprites[slot];
+	if (entry->key.main != key->main ||
+	    ((key->main & 0xffe00000UL) &&
+	     (entry->key.tail[0] != key->tail[0] || entry->key.tail[1] != key->tail[1]))) return NULL;
+	return entry;
+}
+
 static ViewportPlanarSprite *GUI_ViewportFindPlanarSprite(uint32 key,
                                                         const uint32 layerKeys[2],
                                                         uint16 *position)
 {
+	uint16 low = 0, high = VIEWPORT_PLANAR_SPRITES;
+
 	if (s_viewportPlanarLastHitPosition < VIEWPORT_PLANAR_SPRITES) {
 		const ViewportPlanarSpriteKey *candidate = &s_viewportPlanarKeys[s_viewportPlanarLastHitPosition];
 		if (candidate->key.main == key && ((key & 0xffe00000UL) == 0 ||
@@ -2767,92 +2787,28 @@ static ViewportPlanarSprite *GUI_ViewportFindPlanarSprite(uint32 key,
 			return candidate->sprite;
 		}
 	}
-	/* Complete 64-slot tree: every fallback address is a compile-time constant. */
-#define VIEWPORT_SEARCH_MISS(slot) { *position = (slot); return NULL; }
-#define VIEWPORT_SEARCH_COMPARE(a, b, lower, higher) \
-	if ((a) < (b)) { higher; } \
-	if ((a) > (b)) { lower; }
-#define VIEWPORT_SEARCH_NODE(slot, lower, higher) \
-	search_##slot: { \
-		const ViewportPlanarSpriteKey *candidate = &s_viewportPlanarKeys[slot]; \
-		VIEWPORT_SEARCH_COMPARE(candidate->key.main, key, lower, higher) \
-		if (key & 0xffe00000UL) { \
-			int order = GUI_ViewportCompareLayerKeys(candidate->key.tail, layerKeys); \
-			if (order < 0) { higher; } \
-			if (order > 0) { lower; } \
-		} \
-		*position = (slot); \
-		s_viewportPlanarLastHitPosition = (slot); \
-		return candidate->sprite; \
+	while (low < high) {
+		uint16 slot = (uint16)(low + high) >> 1;
+		const ViewportPlanarSpriteKey *candidate = &s_viewportPlanarKeys[slot];
+
+		if (candidate->key.main < key) goto higher;
+		if (candidate->key.main > key) goto lower;
+		if (key & 0xffe00000UL) {
+			int order = GUI_ViewportCompareLayerKeys(candidate->key.tail, layerKeys);
+			if (order < 0) goto higher;
+			if (order > 0) goto lower;
+		}
+		*position = slot;
+		s_viewportPlanarLastHitPosition = slot;
+		return candidate->sprite;
+higher:
+		low = slot + 1;
+		continue;
+lower:
+		high = slot;
 	}
-	goto search_32;
-	VIEWPORT_SEARCH_NODE(32, goto search_16, goto search_48)
-	VIEWPORT_SEARCH_NODE(16, goto search_8, goto search_24)
-	VIEWPORT_SEARCH_NODE(48, goto search_40, goto search_56)
-	VIEWPORT_SEARCH_NODE(8, goto search_4, goto search_12)
-	VIEWPORT_SEARCH_NODE(24, goto search_20, goto search_28)
-	VIEWPORT_SEARCH_NODE(40, goto search_36, goto search_44)
-	VIEWPORT_SEARCH_NODE(56, goto search_52, goto search_60)
-	VIEWPORT_SEARCH_NODE(4, goto search_2, goto search_6)
-	VIEWPORT_SEARCH_NODE(12, goto search_10, goto search_14)
-	VIEWPORT_SEARCH_NODE(20, goto search_18, goto search_22)
-	VIEWPORT_SEARCH_NODE(28, goto search_26, goto search_30)
-	VIEWPORT_SEARCH_NODE(36, goto search_34, goto search_38)
-	VIEWPORT_SEARCH_NODE(44, goto search_42, goto search_46)
-	VIEWPORT_SEARCH_NODE(52, goto search_50, goto search_54)
-	VIEWPORT_SEARCH_NODE(60, goto search_58, goto search_62)
-	VIEWPORT_SEARCH_NODE(2, goto search_1, goto search_3)
-	VIEWPORT_SEARCH_NODE(6, goto search_5, goto search_7)
-	VIEWPORT_SEARCH_NODE(10, goto search_9, goto search_11)
-	VIEWPORT_SEARCH_NODE(14, goto search_13, goto search_15)
-	VIEWPORT_SEARCH_NODE(18, goto search_17, goto search_19)
-	VIEWPORT_SEARCH_NODE(22, goto search_21, goto search_23)
-	VIEWPORT_SEARCH_NODE(26, goto search_25, goto search_27)
-	VIEWPORT_SEARCH_NODE(30, goto search_29, goto search_31)
-	VIEWPORT_SEARCH_NODE(34, goto search_33, goto search_35)
-	VIEWPORT_SEARCH_NODE(38, goto search_37, goto search_39)
-	VIEWPORT_SEARCH_NODE(42, goto search_41, goto search_43)
-	VIEWPORT_SEARCH_NODE(46, goto search_45, goto search_47)
-	VIEWPORT_SEARCH_NODE(50, goto search_49, goto search_51)
-	VIEWPORT_SEARCH_NODE(54, goto search_53, goto search_55)
-	VIEWPORT_SEARCH_NODE(58, goto search_57, goto search_59)
-	VIEWPORT_SEARCH_NODE(62, goto search_61, goto search_63)
-	VIEWPORT_SEARCH_NODE(1, goto search_0, VIEWPORT_SEARCH_MISS(2))
-	VIEWPORT_SEARCH_NODE(3, VIEWPORT_SEARCH_MISS(3), VIEWPORT_SEARCH_MISS(4))
-	VIEWPORT_SEARCH_NODE(5, VIEWPORT_SEARCH_MISS(5), VIEWPORT_SEARCH_MISS(6))
-	VIEWPORT_SEARCH_NODE(7, VIEWPORT_SEARCH_MISS(7), VIEWPORT_SEARCH_MISS(8))
-	VIEWPORT_SEARCH_NODE(9, VIEWPORT_SEARCH_MISS(9), VIEWPORT_SEARCH_MISS(10))
-	VIEWPORT_SEARCH_NODE(11, VIEWPORT_SEARCH_MISS(11), VIEWPORT_SEARCH_MISS(12))
-	VIEWPORT_SEARCH_NODE(13, VIEWPORT_SEARCH_MISS(13), VIEWPORT_SEARCH_MISS(14))
-	VIEWPORT_SEARCH_NODE(15, VIEWPORT_SEARCH_MISS(15), VIEWPORT_SEARCH_MISS(16))
-	VIEWPORT_SEARCH_NODE(17, VIEWPORT_SEARCH_MISS(17), VIEWPORT_SEARCH_MISS(18))
-	VIEWPORT_SEARCH_NODE(19, VIEWPORT_SEARCH_MISS(19), VIEWPORT_SEARCH_MISS(20))
-	VIEWPORT_SEARCH_NODE(21, VIEWPORT_SEARCH_MISS(21), VIEWPORT_SEARCH_MISS(22))
-	VIEWPORT_SEARCH_NODE(23, VIEWPORT_SEARCH_MISS(23), VIEWPORT_SEARCH_MISS(24))
-	VIEWPORT_SEARCH_NODE(25, VIEWPORT_SEARCH_MISS(25), VIEWPORT_SEARCH_MISS(26))
-	VIEWPORT_SEARCH_NODE(27, VIEWPORT_SEARCH_MISS(27), VIEWPORT_SEARCH_MISS(28))
-	VIEWPORT_SEARCH_NODE(29, VIEWPORT_SEARCH_MISS(29), VIEWPORT_SEARCH_MISS(30))
-	VIEWPORT_SEARCH_NODE(31, VIEWPORT_SEARCH_MISS(31), VIEWPORT_SEARCH_MISS(32))
-	VIEWPORT_SEARCH_NODE(33, VIEWPORT_SEARCH_MISS(33), VIEWPORT_SEARCH_MISS(34))
-	VIEWPORT_SEARCH_NODE(35, VIEWPORT_SEARCH_MISS(35), VIEWPORT_SEARCH_MISS(36))
-	VIEWPORT_SEARCH_NODE(37, VIEWPORT_SEARCH_MISS(37), VIEWPORT_SEARCH_MISS(38))
-	VIEWPORT_SEARCH_NODE(39, VIEWPORT_SEARCH_MISS(39), VIEWPORT_SEARCH_MISS(40))
-	VIEWPORT_SEARCH_NODE(41, VIEWPORT_SEARCH_MISS(41), VIEWPORT_SEARCH_MISS(42))
-	VIEWPORT_SEARCH_NODE(43, VIEWPORT_SEARCH_MISS(43), VIEWPORT_SEARCH_MISS(44))
-	VIEWPORT_SEARCH_NODE(45, VIEWPORT_SEARCH_MISS(45), VIEWPORT_SEARCH_MISS(46))
-	VIEWPORT_SEARCH_NODE(47, VIEWPORT_SEARCH_MISS(47), VIEWPORT_SEARCH_MISS(48))
-	VIEWPORT_SEARCH_NODE(49, VIEWPORT_SEARCH_MISS(49), VIEWPORT_SEARCH_MISS(50))
-	VIEWPORT_SEARCH_NODE(51, VIEWPORT_SEARCH_MISS(51), VIEWPORT_SEARCH_MISS(52))
-	VIEWPORT_SEARCH_NODE(53, VIEWPORT_SEARCH_MISS(53), VIEWPORT_SEARCH_MISS(54))
-	VIEWPORT_SEARCH_NODE(55, VIEWPORT_SEARCH_MISS(55), VIEWPORT_SEARCH_MISS(56))
-	VIEWPORT_SEARCH_NODE(57, VIEWPORT_SEARCH_MISS(57), VIEWPORT_SEARCH_MISS(58))
-	VIEWPORT_SEARCH_NODE(59, VIEWPORT_SEARCH_MISS(59), VIEWPORT_SEARCH_MISS(60))
-	VIEWPORT_SEARCH_NODE(61, VIEWPORT_SEARCH_MISS(61), VIEWPORT_SEARCH_MISS(62))
-	VIEWPORT_SEARCH_NODE(63, VIEWPORT_SEARCH_MISS(63), VIEWPORT_SEARCH_MISS(64))
-	VIEWPORT_SEARCH_NODE(0, VIEWPORT_SEARCH_MISS(0), VIEWPORT_SEARCH_MISS(1))
-#undef VIEWPORT_SEARCH_NODE
-#undef VIEWPORT_SEARCH_COMPARE
-#undef VIEWPORT_SEARCH_MISS
+	*position = low;
+	return NULL;
 }
 
 static void GUI_ViewportIndexPlanarSprite(ViewportPlanarSprite *entry, uint16 position)
@@ -3086,7 +3042,7 @@ static void GUI_ViewportPlanarSprite(const uint8 *sprite, uint16 spriteID, uint8
 	/* The cache key, fill alignment and final placement share this origin. */
 	if (!blitter) x -= (uint16)x & 1;
 	if (key == NULL) {
-		temporary.main = 0;
+		ViewportCompositeKey_Clear(&temporary);
 		key = &temporary;
 	}
 	if (blitter) {
@@ -3099,6 +3055,9 @@ static void GUI_ViewportPlanarSprite(const uint8 *sprite, uint16 spriteID, uint8
 		s_viewportPlanarClock = 1;
 		for (i = 0; i < VIEWPORT_PLANAR_SPRITES; i++) s_viewportPlanarSprites[i].used = 0;
 	}
+	entry = GUI_ViewportHintedPlanarSprite(key);
+	if (entry != NULL) goto use_entry;
+
 	entry = GUI_ViewportFindPlanarSprite(key->main, key->tail, &position);
 	if (entry == NULL) {
 		ViewportPlanarSprite *victim = NULL;
@@ -3229,7 +3188,6 @@ static void GUI_ViewportPlanarSprite(const uint8 *sprite, uint16 spriteID, uint8
 		entry->height = height;
 		entry->offsetX = minX;
 		entry->offsetY = minY;
-		entry->extentWidth = maxX - minX;
 		entry->boundsOffsetX = boundsLeft;
 		entry->boundsWidth = boundsRight - boundsLeft;
 		entry->boundsOffsetY = boundsTop;
@@ -3240,6 +3198,8 @@ static void GUI_ViewportPlanarSprite(const uint8 *sprite, uint16 spriteID, uint8
 		entry->key.main = key->main;
 		GUI_ViewportIndexPlanarSprite(entry, position);
 	}
+	if (key != &temporary) key->slotHint = entry->slotHint;
+use_entry:
 	entry->used = s_viewportPlanarClock;
 	image = &entry->image;
 	x += entry->offsetX;

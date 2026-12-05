@@ -633,31 +633,25 @@ components; component eviction does not invalidate completed composites.
 Only misses scan for an eviction slot, preferring the first empty slot, then
 the least recently used entry. Composite lookup binary-searches a sorted
 directory of full three-word keys and image pointers, comparing unsigned main
-keys first and then packed tail words only for layered keys. A last-hit-first
-experiment checks the complete previous hit key before searching. If it differs,
+keys first and then packed tail words only for layered keys. The last-hit shortcut
+checks the complete previous hit key before searching. If it differs,
 a full binary search starts at the directory midpoint, without narrowing its bounds.
 The directory always contains 64 records: unused records have zero keys and
-sort before live keys. The fallback is a fully unrolled 64-slot decision tree,
-starting at slot 32 even for a cold/partial cache. Every node uses a constant
-directory position; there is no runtime midpoint or fallback index arithmetic.
-Each node compares the unsigned main key inline. Matching main keys call one
-shared, non-inlined/non-cloned two-word tail comparator, reducing code duplication
-while preserving lexicographic unsigned ordering. The last-hit shortcut still
-compares the complete key inline. Layer-presence predicates mask the upper
-11 bits instead of shifting by 21, allowing a single upper-word comparison on
-68000. This trades layer-comparison call overhead
-for a smaller executable than duplicating the full comparison at every node.
+sort before live keys. The loop computes a midpoint in the remaining
+half-open interval. A miss returns the insertion position; a matching
+layered main key compares its two tail words inline.
+Ground units that retain a composite key also keep a physical-slot hint.
+A full-key match bypasses the directory; a stale hint falls back to the
+shared lookup. Hints do not pin entries or change eviction order.
 Each record retains its image-slot pointer, including while its key is zero.
-Repeated hits examine one candidate; otherwise up to eight candidates are
-examined for 64 entries (one hint and seven binary-search candidates).
-Only hits update the hint; it persists across viewport draws, follows directory
+The directory lookup examines up to eight candidates at 64 entries
+(the last hit and up to seven binary-search candidates).
+Only directory hits update the last-hit shortcut; it persists across viewport draws, follows directory
 shifts, and is invalidated when its image is evicted or the cache is freed.
-The directory occupies 1,280 bytes on Atari (20 bytes per record);
+The directory occupies 1,024 bytes on Atari (16 bytes per record);
 insertion and eviction shift only directory records, never image pixels,
 masks, geometry plans or usage timestamps. Sprite reloads empty the directory.
-Component lookup still scans from slot zero; its key format is unchanged.
-The smaller directory and image-entry keys save 512 bytes across both 64-slot
-arrays compared with the previous five-word composite identity.
+The component cache still has 64 slots; its lookup scans from slot zero.
 Hits publish the complete unit in one overlay-safe blit; the selection marker
 is not drawn separately. Entries accommodate aligned composites up to 48x48;
 oversized canvases are cropped to existing opaque bounds only on cache misses.
