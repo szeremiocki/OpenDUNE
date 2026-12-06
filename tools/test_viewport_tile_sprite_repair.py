@@ -459,6 +459,7 @@ int main(void) {
             image(80,8,8,mode,0);
             reset(1);
             Video_Atari_SetViewportFog(5,2,hidden);
+            Video_Atari_UpdateViewportFogColumns();
             Video_Atari_BeginViewportProtection(false,0,0,false);
             unsigned launches = blitterLaunches;
             check(80,72,mode,false,0);
@@ -481,6 +482,7 @@ int main(void) {
                 Video_Atari_SetViewportFog(13,row,hidden);
                 Video_Atari_SetViewportFog(14,row,fog);
             }
+            Video_Atari_UpdateViewportFogColumns();
             Video_Atari_BeginViewportProtection(true,14,9,true);
             check(edges[xi],tops[yi],mode,full,0);
         }
@@ -501,6 +503,7 @@ int main(void) {
             Video_Atari_SetViewportFog(5, 2, hidden);
             Video_Atari_SetViewportFog(6, 3, fog);
             Video_Atari_SetViewportFog(7, 4, hidden);
+            Video_Atari_UpdateViewportFogColumns();
             Video_Atari_BeginViewportProtection(true, 4 + phase % 3, 2, (phase & 1) != 0);
             check(64 + phase, 72 + yp, mode, false, effect);
             /* A second pass changes the same mutable mask addresses. */

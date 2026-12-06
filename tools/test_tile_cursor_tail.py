@@ -318,6 +318,7 @@ int main(void) {
 
     uint16 fog[16]; for (unsigned y = 0; y < 16; y++) fog[y] = 0xa55a;
     Video_Atari_SetViewportFog(4,2,fog);
+    Video_Atari_UpdateViewportFogColumns();
     Video_Atari_BeginViewportProtection(true,4,2,false);
     assert(Video_Atari_ViewportProtectionOverlap(64,72,16,16));
     assert(Video_Atari_ViewportWritable(4,2) == fog); /* no cursor bits in fog mask */

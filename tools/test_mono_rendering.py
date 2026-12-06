@@ -1037,6 +1037,7 @@ int main(void)
                         VIDEO.index("\nvoid Video_Atari_ResetViewportProtection")]
         cursor += "\n".join(function(VIDEO, name) for name in (
             "Video_Atari_BlitMonoTileCursor", "Video_Atari_BeginViewportProtection",
+            "Video_Atari_UpdateViewportFogColumns",
             "Video_Atari_EndViewportProtection", "Video_Atari_RestoreTileCursor",
             "Video_Atari_TileCursorFrame"))
         cursor = cursor.replace(
@@ -1075,6 +1076,7 @@ static void record_prepare(const AtariDitherSource *s,
 static uint16 partialFog[16];
 static uint16 fog[16];
 static uint16 hidden[16], s_viewportProtectedRows[10], s_viewportHiddenRows[10];
+static uint32 s_viewportProtectedColumns;
 static const uint16 *s_viewportFogWritable[10][15], *unused;
 static uint16 s_spriteHighlightEffect;
 /* BLIT TYPES */
@@ -1525,6 +1527,7 @@ static void check_protected_sprites(void)
     s_viewportFogWritable[1][3] = hidden;
     s_viewportProtectedRows[0] = 1u << 2;
     s_viewportProtectedRows[1] = (1u << 3) | (1u << 1);
+    Video_Atari_UpdateViewportFogColumns();
     s_viewportHiddenRows[1] = 1u << 3;
     s_viewportFogWritable[1][1] = partialFog;
     s_viewportProtectionActive = true;
@@ -1646,6 +1649,7 @@ static void check_mode_neutral_cursor(void)
         Video_Atari_InitTileCursorBackend();
         reset(false);
         memset(s_viewportProtectedRows, 0, sizeof(s_viewportProtectedRows));
+        Video_Atari_UpdateViewportFogColumns();
         memset(s_viewportHiddenRows, 0, sizeof(s_viewportHiddenRows));
         memset(s_viewportFogWritable, 0, sizeof(s_viewportFogWritable));
         g_videoDisplayListActive = queued; s_viewportBlitter = hardware;
@@ -1724,6 +1728,7 @@ static void check_mode_neutral_cursor(void)
         assert(g_videoTileCursorRestored && g_videoTileCursorTail == NULL);
         s_viewportFogWritable[2][3] = hidden;
         s_viewportProtectedRows[2] = s_viewportHiddenRows[2] = 1u << 3;
+        Video_Atari_UpdateViewportFogColumns();
         Video_Atari_BeginViewportProtection(true, 3, 2, shape);
         assert(Video_Atari_ViewportProtectionOverlap(48, 72, 16, 16));
         assert(Video_Atari_ViewportWritable(3, 2) == hidden);

@@ -345,6 +345,8 @@ extern void Video_Atari_DrawRippleTile(const uint16 *pixels, const uint16 *masks
                                       const uint16 *protected);
 extern void Video_Atari_ResetViewportProtection(void);
 extern void Video_Atari_SetViewportFog(uint16 col, uint16 row, const uint16 *writable);
+/* Refresh the column summary after a batch of SetViewportFog calls. */
+extern void Video_Atari_UpdateViewportFogColumns(void);
 extern void Video_Atari_BeginViewportProtection(bool cursor, uint16 col, uint16 row, VideoAtariTileCursorShape shape);
 extern void Video_Atari_EndViewportProtection(void);
 extern void Video_Atari_PresentSprite(const uint8 *src, uint16 stride,

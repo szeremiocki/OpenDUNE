@@ -275,6 +275,7 @@ int main(void) {
         video = (ROOT / "src/video/video_atari.c").read_text()
         state = "\n".join(function(video, name) for name in (
             "Video_Atari_ResetViewportProtection", "Video_Atari_SetViewportFog",
+            "Video_Atari_UpdateViewportFogColumns",
             "Video_Atari_BeginViewportProtection", "Video_Atari_EndViewportProtection",
             "Video_Atari_ViewportProtectionOverlap", "Video_Atari_ViewportWritable"))
         header = (ROOT / "src/video/video.h").read_text()
@@ -291,7 +292,9 @@ int main(void) {
 #include "src/sprites.h"
 #define lengthof(a) (sizeof(a)/sizeof((a)[0]))
 Tile g_map[4096];
-uint16 g_viewportPosition, g_viewportTerrainDamage[10], g_veiledTileID = 98;
+uint16 g_viewportPosition, g_veiledTileID = 98;
+uint16 g_viewportColumns = VIEWPORT_CLASSIC_COLUMNS;
+uint32 g_viewportTerrainDamage[10];
 static uint16 icons[128], tileMasks[128*16];
 uint16 *g_iconMap = icons;
 static uint16 *s_planarTileMasks = tileMasks;
@@ -301,20 +304,21 @@ static unsigned metadataUpdates, cursorPrepares;
 #define ST_PLANAR_LINE_BYTES 160
 static bool s_viewportBlitter;
 static uint16 g_tileCursorPen, g_tileCursorTargetPen;
-static const uint16 *s_viewportFogWritable[10][15], *s_tileCursorPattern;
-static uint16 s_viewportProtectedRows[10], s_viewportHiddenRows[10];
+static const uint16 *s_viewportFogWritable[10][VIEWPORT_MAX_COLUMNS], *s_tileCursorPattern;
+static uint32 s_viewportProtectedRows[10], s_viewportHiddenRows[10];
+static uint32 s_viewportProtectedColumns;
 static bool s_viewportProtectionActive, g_videoTileCursorRestored;
 static void (*g_videoTileCursorTail)(void);
+static void (*s_drawPreparedTileCursor)(void);
 static const uint16 s_tileCursorPatterns[6][16] = {{0}};
+static void blit_cursor(void) { assert(false); }
+static void Video_Atari_DrawTileCursorCPU(void) { assert(false); }
 static void prepare_cursor(uint16 col, uint16 row, const uint16 *pattern, uint16 pen) {
     assert(col < 15 && row < 10 && pattern != NULL && pen <= 15);
+    s_drawPreparedTileCursor = s_viewportBlitter ? blit_cursor : Video_Atari_DrawTileCursorCPU;
     cursorPrepares++;
 }
 #define Video_Atari_PrepareTileCursor prepare_cursor
-static void blit_cursor(void) { assert(false); }
-static void Video_Atari_DrawTileCursorCPU(void) { assert(false); }
-static const struct { void (*blit)(void); } cursorBackend = {blit_cursor},
-    *s_tileCursorBackend = &cursorBackend;
 void Video_Atari_EndViewportProtection(void);
 /* VIDEO STATE */
 void Video_Atari_SetViewportFog(uint16 col, uint16 row, const uint16 *writable) {
@@ -323,7 +327,7 @@ void Video_Atari_SetViewportFog(uint16 col, uint16 row, const uint16 *writable) 
 }
 static uint16 s_fogWritable[17][16];
 static uint8 s_fogType[128];
-static uint16 s_protectionDirtyRows[10];
+static uint32 s_protectionDirtyRows[10];
 static bool s_fogWritableReady, s_protectionDebug, s_protectionDirty;
 static uint16 s_protectionPosition = 0xffff;
 static unsigned decodes;
@@ -371,12 +375,14 @@ int main(void) {
     GFX_InvalidateViewportProtection(g_viewportPosition+10*64);
     GFX_PrepareViewportProtection(false);
     assert(s_viewportFogWritable[0][0] == NULL && s_viewportHiddenRows[0] == 2);
+    assert(!(s_viewportProtectedColumns & 1));
     assert(metadataUpdates == 301 && !s_protectionDirty);
     for (unsigned row = 0; row < 10; row++) assert(s_protectionDirtyRows[row] == 0);
     memset(g_viewportTerrainDamage,0,sizeof(g_viewportTerrainDamage));
     g_debugScenario = true;
     GFX_PrepareViewportProtection(false);
     for (unsigned row = 0; row < 10; row++) assert(s_viewportProtectedRows[row] == 0);
+    assert(!s_viewportProtectedColumns);
     g_debugScenario = false;
     GFX_PrepareViewportProtection(false);
     assert(s_viewportHiddenRows[0] == 2);
@@ -388,6 +394,7 @@ int main(void) {
     for (unsigned line = 0; line < 16; line++) fog[line] = 0x5a5a ^ (line * 117);
     Video_Atari_ResetViewportProtection();
     Video_Atari_SetViewportFog(4,3,fog);
+    Video_Atari_UpdateViewportFogColumns();
     for (unsigned hardware = 0; hardware < 2; hardware++)
     for (VideoAtariTileCursorShape shape = TILE_CURSOR_NORMAL;
          shape <= TILE_CURSOR_SCROLL_LEFT; shape++) {
@@ -400,6 +407,8 @@ int main(void) {
         assert(!g_videoTileCursorRestored);
         assert(Video_Atari_ViewportWritable(4,3) == fog);
         assert(Video_Atari_ViewportProtectionOverlap(64,88,16,16));
+        assert(!Video_Atari_ViewportProtectionOverlap(64,72,16,16)); /* Same column, wrong row. */
+        assert(Video_Atari_ViewportProtectionOverlap(63,87,2,2)); /* Cross both tile edges. */
         Video_Atari_BeginViewportProtection(true,3,2,shape);
         assert(!Video_Atari_ViewportProtectionOverlap(48,72,16,16));
         assert(Video_Atari_ViewportWritable(3,2) == NULL);
@@ -410,11 +419,18 @@ int main(void) {
         assert(!g_videoTileCursorTail && s_viewportProtectionActive);
     }
     Video_Atari_ResetViewportProtection();
+    assert(!s_viewportProtectedColumns);
     assert(!s_viewportProtectionActive && !g_videoTileCursorTail && !s_blitterHalftonePattern);
     for (unsigned row = 0; row < 10; row++)
         for (unsigned col = 0; col < 15; col++)
             assert(!s_viewportProtectedRows[row] && !s_viewportHiddenRows[row] &&
                 Video_Atari_ViewportWritable(col,row) == NULL);
+    g_viewportColumns = VIEWPORT_MAX_COLUMNS;
+    Video_Atari_SetViewportFog(19,9,fog);
+    Video_Atari_UpdateViewportFogColumns();
+    Video_Atari_BeginViewportProtection(false,0,0,TILE_CURSOR_NORMAL);
+    assert(Video_Atari_ViewportProtectionOverlap(304,184,16,16));
+    assert(!Video_Atari_ViewportProtectionOverlap(304,168,16,16));
     return 0;
 }
 """

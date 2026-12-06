@@ -3124,6 +3124,7 @@ static const uint8 s_tileCursorOperations[16][4] = {
 };
 static const uint16 *s_viewportFogWritable[10][VIEWPORT_MAX_COLUMNS];
 static uint32 s_viewportProtectedRows[10], s_viewportHiddenRows[10];
+static uint32 s_viewportProtectedColumns;
 static bool s_viewportProtectionActive;
 void (*g_videoTileCursorTail)(void);
 Video_Atari_TileCursorBlit g_videoTileCursorBlit;
@@ -3229,6 +3230,7 @@ void Video_Atari_ResetViewportProtection(void)
 	memset(s_viewportFogWritable, 0, sizeof(s_viewportFogWritable));
 	memset(s_viewportProtectedRows, 0, sizeof(s_viewportProtectedRows));
 	memset(s_viewportHiddenRows, 0, sizeof(s_viewportHiddenRows));
+	s_viewportProtectedColumns = 0;
 	Video_Atari_EndViewportProtection();
 	s_tileCursorPattern = NULL;
 	s_blitterHalftonePattern = NULL;
@@ -3255,6 +3257,16 @@ void Video_Atari_SetViewportFog(uint16 col, uint16 row, const uint16 *writable)
 	if (any == 0) s_viewportHiddenRows[row] |= bit;
 }
 
+void Video_Atari_UpdateViewportFogColumns(void)
+{
+	uint32 columns = s_viewportProtectedRows[0];
+	uint16 row;
+
+	for (row = 1; row < sizeof(s_viewportProtectedRows) / sizeof(s_viewportProtectedRows[0]); row++)
+		columns |= s_viewportProtectedRows[row];
+	s_viewportProtectedColumns = columns;
+}
+
 void Video_Atari_BeginViewportProtection(bool cursor, uint16 col, uint16 row, VideoAtariTileCursorShape shape)
 {
 	s_viewportProtectionActive = true;
@@ -3276,10 +3288,15 @@ void Video_Atari_EndViewportProtection(void)
 
 static bool Video_Atari_ViewportProtectionOverlap(uint16 x, uint16 y, uint16 width, uint16 height)
 {
-	uint16 row, end = (y + height - 41) >> 4;
-	uint32 columns = VIEWPORT_COLUMNS_BETWEEN(x >> 4, (x + width + 15) >> 4);
+	uint16 row, end;
+	uint32 columns, protectedColumns;
 
 	if (!s_viewportProtectionActive) return false;
+	protectedColumns = s_viewportProtectedColumns;
+	if (protectedColumns == 0) return false;
+	columns = VIEWPORT_COLUMNS_BETWEEN(x >> 4, (x + width + 15) >> 4);
+	if ((protectedColumns & columns) == 0) return false;
+	end = (y + height - 41) >> 4;
 	for (row = (y - 40) >> 4; row <= end; row++)
 		if ((s_viewportProtectedRows[row] & columns) != 0) return true;
 	return false;

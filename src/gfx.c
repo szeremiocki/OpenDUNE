@@ -307,6 +307,7 @@ void GFX_PrepareViewportProtection(bool force)
 		}
 		s_protectionDirtyRows[row] = 0;
 	}
+	Video_Atari_UpdateViewportFogColumns();
 	s_protectionDirty = false;
 	s_protectionPosition = g_viewportPosition;
 	s_protectionDebug = g_debugScenario;
