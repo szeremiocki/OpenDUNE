@@ -147,7 +147,6 @@ extern void GFX_Screen_SetDirtySuppress(bool suppress);
 	} while (0)
 extern void GFX_Screen_SetClean(Screen screenID);
 #ifdef GFX_STORE_DIRTY_AREA_BLOCKS
-/* Exposed so native publishers can discard redundant clear calls inline. */
 extern bool g_screenViewportPlanar;
 extern void GFX_Screen_SetViewportPlanar(bool active);
 
@@ -156,7 +155,10 @@ static inline bool GFX_Screen_IsNativeViewportRect(uint16 left, uint16 top, uint
 	return g_screenViewportPlanar && left < right && top < bottom &&
 	       right <= VIEWPORT_PIXEL_WIDTH && top >= 40 && bottom <= SCREEN_HEIGHT;
 }
+#endif
 
+/* Only builds with a chunky framebuffer can replay a pending conversion. */
+#if defined(GFX_STORE_DIRTY_AREA_BLOCKS) && !defined(ATARI_ST_ONLY)
 extern void GFX_Screen_ClearDirtyRect_(uint16 left, uint16 top, uint16 right, uint16 bottom);
 
 static inline void GFX_Screen_ClearDirtyRect(uint16 left, uint16 top, uint16 right, uint16 bottom)
@@ -166,7 +168,7 @@ static inline void GFX_Screen_ClearDirtyRect(uint16 left, uint16 top, uint16 rig
 	}
 }
 #else
-#define GFX_Screen_ClearDirtyRect(left, top, right, bottom)
+#define GFX_Screen_ClearDirtyRect(left, top, right, bottom) ((void)0)
 #endif
 extern bool GFX_Screen_IsDirty(Screen screenID);
 extern struct dirty_area * GFX_Screen_GetDirtyArea(Screen screenID);

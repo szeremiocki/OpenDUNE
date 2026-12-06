@@ -1009,7 +1009,7 @@ void GFX_Screen_SetViewportPlanar(bool active)
 }
 #endif
 
-#ifdef GFX_STORE_DIRTY_AREA_BLOCKS
+#if defined(GFX_STORE_DIRTY_AREA_BLOCKS) && !defined(ATARI_ST_ONLY)
 /**
  * Drop the dirty state of a rectangle that has already been put on screen.
  *
