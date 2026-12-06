@@ -460,6 +460,59 @@ int main(void) {
             self.assertNotIn("DisplayListCheck", body)
             self.assertNotIn("DisplayListFlush", body)
 
+    def test_native_fast_tile_row_addresses(self):
+        try:
+            import unicorn
+            from unicorn import m68k_const as regs
+        except ImportError:
+            self.skipTest("Optional Unicorn CPU-only instruction execution required")
+        assembler, linker, nm, objcopy = (
+            "vasmm68k_mot", "m68k-atari-mint-ld", "m68k-atari-mint-nm", "m68k-atari-mint-objcopy")
+        if any(shutil.which(tool) is None for tool in (assembler, linker, nm, objcopy)):
+            self.skipTest("Atari assembler and linker required")
+
+        with tempfile.TemporaryDirectory(prefix="fast-tile-rows-") as tmp:
+            directory = Path(tmp)
+            stub = directory / "stub.s"
+            variables = {
+                "_g_videoViewportBlitter": "dc.b 1", "_g_atariSupervisorResident": "dc.b 1",
+                "_g_videoAtariMono": "dc.w 0", "_g_videoPlanarBase": "dc.l $40000",
+                "_s_curViewportTiles": "dcb.l 10,0", "_s_placeViewportTiles": "dcb.l 10,0",
+                "_s_planarTileHouse": "dc.l indices", "_s_planarTileReady": "dc.l ready",
+                "_s_planarTiles": "dc.l $52000",
+            }
+            stub.write_text(
+                "\n".join(f" xdef {name}\n{name}: {data}" for name, data in variables.items())
+                + "\nindices: dc.w 0\nready: dc.b 3\n even\n"
+                + " xdef _Video_Atari_QueueTileBlit\n_Video_Atari_QueueTileBlit: rts\n")
+            objects = []
+            for source in (ROOT / "src/video/atari_viewport_tile.s", stub):
+                obj = directory / (source.stem + ".o")
+                subprocess.run([assembler, "-m68000", "-Faout", "-quiet", "-o", obj, source], check=True)
+                objects.append(obj)
+            elf, binary = directory / "test.elf", directory / "test.bin"
+            subprocess.run([linker, "-m", "m68kelf", "-Ttext", "0x10000", "-o", elf, *objects], check=True)
+            subprocess.run([objcopy, "-O", "binary", elf, binary], check=True)
+            table = subprocess.check_output([nm, "-n", elf], text=True)
+            symbols = {name: int(address, 16) for address, name in
+                       re.findall(r"^([0-9a-f]+) [A-Za-z] (\S+)$", table, re.M)}
+            cpu = unicorn.Uc(unicorn.UC_ARCH_M68K, unicorn.UC_MODE_BIG_ENDIAN)
+            cpu.ctl_set_cpu_model(regs.UC_CPU_M68K_M68000)
+            cpu.mem_map(0, 0x100000)
+            cpu.mem_write(0x10000, binary.read_bytes())
+            for name, source in (("_GFX_QueueViewportTileFast", 0),
+                                 ("_GFX_QueueViewportPixelsFast", 0x52000)):
+                for row in range(10):
+                    for col in (0, 14, 19):
+                        with self.subTest(path=name, row=row, col=col):
+                            cpu.mem_write(0xf0000, struct.pack(">5I", 0x1000, source, col, row, 0))
+                            cpu.reg_write(regs.UC_M68K_REG_A7, 0xf0000)
+                            cpu.emu_start(symbols[name], 0x1000, count=100)
+                            self.assertEqual(cpu.reg_read(regs.UC_M68K_REG_PC), 0x1000)
+                            self.assertEqual(cpu.reg_read(regs.UC_M68K_REG_D0), 1)
+                            self.assertEqual(cpu.reg_read(regs.UC_M68K_REG_A1),
+                                             0x40000 + (40 + 16 * row) * 160 + col * 8)
+
     def test_native_flat_stream_and_pixels(self):
         try:
             import unicorn

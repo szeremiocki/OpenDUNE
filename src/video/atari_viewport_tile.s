@@ -48,6 +48,7 @@ _GFX_QueueViewportTileFast:
 	or.l	(a0,d1.w),d0
 	btst	d2,d0
 	bne	tile_fail
+	lsr.w	#1,d1			; longword mask index -> word row-offset index
 	lea	tile_rows(pc),a0
 	move.w	(a0,d1.w),d1		; (40 + 16 * row) * 160
 	lsl.w	#3,d2
@@ -99,6 +100,7 @@ _GFX_QueueViewportPixelsFast:
 	or.l	(a0,d1.w),d0
 	btst	d2,d0
 	bne	tile_fail
+	lsr.w	#1,d1			; longword mask index -> word row-offset index
 	lea	tile_rows(pc),a0
 	move.w	(a0,d1.w),d1
 	lsl.w	#3,d2
