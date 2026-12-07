@@ -3125,7 +3125,99 @@ static const uint8 s_tileCursorOperations[16][4] = {
 static const uint16 *s_viewportFogWritable[10][VIEWPORT_MAX_COLUMNS];
 static uint32 s_viewportProtectedRows[10], s_viewportHiddenRows[10];
 static uint32 s_viewportProtectedColumns;
+#if defined(ATARI_ST_ONLY) && !defined(ATARI_NO_CPU_FOG_MASK)
+#define ATARI_CPU_FOG_MASK
+static uint16 s_viewportFogScreenMask[160][VIEWPORT_MAX_COLUMNS];
+_Static_assert(VIEWPORT_MAX_COLUMNS == 20, "CPU fog sprite mask stride");
+extern void Video_Atari_CopyFogMaskRows(uint16 *dst, const uint16 *src, uint16 lines,
+                                       int16 stride, uint16 cols);
+
+static inline bool Video_Atari_UsesScreenFogMask(void)
+{
+	return !s_viewportBlitter && !Video_Atari_Mono();
+}
+
+static void __attribute__((noinline)) Video_Atari_UpdateFogScreenCell(
+    uint16 col, uint16 row, const uint16 *writable)
+{
+	uint16 (*dst)[VIEWPORT_MAX_COLUMNS] = s_viewportFogScreenMask + (row << 4);
+	uint16 line;
+
+	if (writable != NULL) {
+		for (line = 0; line < 16; line++) dst[line][col] = writable[line];
+	} else {
+		for (line = 0; line < 16; line++) dst[line][col] = 0xffff;
+	}
+}
+#endif
 static bool s_viewportProtectionActive;
+
+bool __attribute__((noinline)) Video_Atari_ShiftViewportFog(int16 dx, int16 dy, uint32 dirty[10])
+{
+#ifdef ATARI_CPU_FOG_MASK
+	int16 srcX, dstX, srcY, dstY, cols, rows, step, i;
+	uint32 exposed, retained;
+	bool copyFog, fastCopy;
+
+	if (!Video_Atari_UsesScreenFogMask() ||
+	    dx <= -(int16)g_viewportColumns || dx >= (int16)g_viewportColumns ||
+	    dy <= -10 || dy >= 10) return false;
+	assert(!g_videoDisplayListActive);
+
+	srcX = max(dx, 0);
+	dstX = max(-dx, 0);
+	srcY = max(dy, 0);
+	dstY = max(-dy, 0);
+	cols = g_viewportColumns - srcX - dstX;
+	rows = 10 - srcY - dstY;
+	retained = VIEWPORT_COLUMNS_BETWEEN(dstX, dstX + cols);
+	exposed = VIEWPORT_COLUMN_BITS & ~retained;
+	step = dy < 0 ? -1 : 1;
+	/* Clear cells already have NULL stamps and all-one writable words. */
+	copyFog = s_viewportProtectedColumns != 0;
+	fastCopy = (dx == -1 || dx == 1) && (cols == 14 || cols == 19);
+
+	if (copyFog && dx == 0) {
+		memmove(s_viewportFogScreenMask + dstY * 16, s_viewportFogScreenMask + srcY * 16,
+		    rows * 16 * sizeof(s_viewportFogScreenMask[0]));
+	} else if (copyFog && fastCopy) {
+		int16 line = step < 0 ? rows * 16 - 1 : 0;
+		Video_Atari_CopyFogMaskRows(s_viewportFogScreenMask[dstY * 16 + line] + dstX,
+		    s_viewportFogScreenMask[srcY * 16 + line] + srcX, rows * 16, step * 40, cols);
+	}
+	for (i = step < 0 ? rows - 1 : 0; i >= 0 && i < rows; i += step) {
+		int16 src = srcY + i, dst = dstY + i;
+		uint32 pending = dirty[src];
+
+		if (copyFog) {
+			uint32 protected = s_viewportProtectedRows[src], hidden = s_viewportHiddenRows[src];
+
+			if (dx != 0 && !fastCopy) {
+				int16 line;
+				for (line = 0; line < 16; line++) {
+					memmove(s_viewportFogScreenMask[dst * 16 + line] + dstX,
+					    s_viewportFogScreenMask[src * 16 + line] + srcX, cols * sizeof(uint16));
+				}
+			}
+			memmove(s_viewportFogWritable[dst] + dstX, s_viewportFogWritable[src] + srcX,
+			    cols * sizeof(s_viewportFogWritable[0][0]));
+			s_viewportProtectedRows[dst] = (dx >= 0 ? protected >> dx : protected << -dx) & retained;
+			s_viewportHiddenRows[dst] = (dx >= 0 ? hidden >> dx : hidden << -dx) & retained;
+		}
+		dirty[dst] = ((dx >= 0 ? pending >> dx : pending << -dx) & retained) | exposed;
+	}
+	for (i = 0; i < 10; i++) {
+		if (i < dstY || i >= dstY + rows) dirty[i] = VIEWPORT_COLUMN_BITS;
+	}
+	return true;
+#else
+	(void)dx;
+	(void)dy;
+	(void)dirty;
+	return false;
+#endif
+}
+
 void (*g_videoTileCursorTail)(void);
 Video_Atari_TileCursorBlit g_videoTileCursorBlit;
 bool g_videoTileCursorRestored;
@@ -3231,6 +3323,9 @@ void Video_Atari_ResetViewportProtection(void)
 	memset(s_viewportProtectedRows, 0, sizeof(s_viewportProtectedRows));
 	memset(s_viewportHiddenRows, 0, sizeof(s_viewportHiddenRows));
 	s_viewportProtectedColumns = 0;
+#ifdef ATARI_CPU_FOG_MASK
+	memset(s_viewportFogScreenMask, 0xff, sizeof(s_viewportFogScreenMask));
+#endif
 	Video_Atari_EndViewportProtection();
 	s_tileCursorPattern = NULL;
 	s_blitterHalftonePattern = NULL;
@@ -3249,6 +3344,11 @@ void Video_Atari_SetViewportFog(uint16 col, uint16 row, const uint16 *writable)
 		}
 		if (all == 0xffff) writable = NULL;
 	}
+#ifdef ATARI_CPU_FOG_MASK
+	/* Fog preparation precedes DisplayListBegin. Shared masks are immutable until reset. */
+	if (Video_Atari_UsesScreenFogMask() && s_viewportFogWritable[row][col] != writable)
+		Video_Atari_UpdateFogScreenCell(col, row, writable);
+#endif
 	s_viewportFogWritable[row][col] = writable;
 	s_viewportProtectedRows[row] &= ~bit;
 	s_viewportHiddenRows[row] &= ~bit;
@@ -3264,7 +3364,7 @@ void Video_Atari_UpdateViewportFogColumns(void)
 
 	for (row = 1; row < sizeof(s_viewportProtectedRows) / sizeof(s_viewportProtectedRows[0]); row++)
 		columns |= s_viewportProtectedRows[row];
-	s_viewportProtectedColumns = columns;
+	s_viewportProtectedColumns = columns & VIEWPORT_COLUMN_BITS;
 }
 
 void Video_Atari_BeginViewportProtection(bool cursor, uint16 col, uint16 row, VideoAtariTileCursorShape shape)
@@ -5905,6 +6005,25 @@ void Video_Atari_PresentCachedCpuSprite(const uint16 *pixels, const uint16 *mask
 {
 	uint8 *base = Video_Atari_PlanarBase();
 
+#ifdef ATARI_CPU_FOG_MASK
+	if (g_videoDisplayListActive && s_spriteHighlightEffect == 0) {
+		bool fog = Video_Atari_ViewportProtectionOverlap(x, y, width, height);
+		if ((!fog || (!s_viewportBlitter && !Video_Atari_Mono())) &&
+		    !Video_Atari_PlanarOverlaysOverlap(base, x, y, width, height)) {
+			uint16 *dst = (uint16 *)base + (uint32)y * 80 + (x >> 4) * Video_Atari_GroupWords();
+			if (fog) {
+				Video_Atari_DisplayListCheck(VIDEO_ATARI_DISPLAY_CPU_FOG_SPRITE_BYTES);
+				Video_Atari_QueueCpuFogSprite(pixels, masks, dst, width >> 4, height,
+				    sourceWidth >> 4, &s_viewportFogScreenMask[y - 40][x >> 4]);
+			} else {
+				Video_Atari_DisplayListCheck(VIDEO_ATARI_DISPLAY_CPU_SPRITE_BYTES);
+				Video_Atari_QueueCpuSprite(pixels, masks, dst, width >> 4, height, sourceWidth >> 4,
+				    Video_Atari_Mono());
+			}
+			return;
+		}
+	}
+#else
 	if (g_videoDisplayListActive && s_spriteHighlightEffect == 0 &&
 	    !Video_Atari_ViewportProtectionOverlap(x, y, width, height) &&
 	    !Video_Atari_PlanarOverlaysOverlap(base, x, y, width, height)) {
@@ -5915,6 +6034,7 @@ void Video_Atari_PresentCachedCpuSprite(const uint16 *pixels, const uint16 *mask
 		GFX_Screen_ClearDirtyRect(x, y, x + width, y + height);
 		return;
 	}
+#endif
 	Video_Atari_PresentPlanarSpriteStrided(pixels, masks, width, height, x, y, sourceWidth);
 }
 

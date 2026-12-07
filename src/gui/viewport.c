@@ -1553,7 +1553,7 @@ void GUI_Widget_Viewport_Draw(bool forceRedraw, bool hasScrolled, bool planarShi
 		GUI_Widget_Viewport_PrepareRipples(forceRedraw);
 		GUI_Widget_Viewport_PrepareSelection();
 		GUI_Widget_Viewport_TileCursorPrepare(GUI_Widget_Viewport_PlacementPrepare());
-		GFX_PrepareViewportProtection(forceRedraw || hasScrolled);
+		GFX_PrepareViewportProtection(forceRedraw);
 		Video_Atari_BeginViewportProtection(s_tileCursorShown,
 		    s_tileCursorCol, s_tileCursorRow, s_tileCursorShape);
 	}

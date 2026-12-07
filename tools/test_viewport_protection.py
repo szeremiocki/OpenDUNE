@@ -275,7 +275,7 @@ int main(void) {
         video = (ROOT / "src/video/video_atari.c").read_text()
         state = "\n".join(function(video, name) for name in (
             "Video_Atari_ResetViewportProtection", "Video_Atari_SetViewportFog",
-            "Video_Atari_UpdateViewportFogColumns",
+            "Video_Atari_UpdateViewportFogColumns", "Video_Atari_ShiftViewportFog",
             "Video_Atari_BeginViewportProtection", "Video_Atari_EndViewportProtection",
             "Video_Atari_ViewportProtectionOverlap", "Video_Atari_ViewportWritable"))
         header = (ROOT / "src/video/video.h").read_text()
@@ -284,6 +284,8 @@ int main(void) {
                        len("} VideoAtariTileCursorShape;")] + "\n" + state
         state = state.replace("void Video_Atari_SetViewportFog(",
                               "static void SetViewportFogRaw(")
+        state = "\n".join(function(video, name) for name in (
+            "Video_Atari_UsesScreenFogMask", "Video_Atari_UpdateFogScreenCell")) + "\n" + state
         harness = r"""
 #include <assert.h>
 #include <string.h>
@@ -302,7 +304,20 @@ static bool g_debugScenario;
 static const uint16 *s_blitterHalftonePattern;
 static unsigned metadataUpdates, cursorPrepares;
 #define ST_PLANAR_LINE_BYTES 160
-static bool s_viewportBlitter;
+#define ATARI_CPU_FOG_MASK
+#define max(a,b) ((a) > (b) ? (a) : (b))
+static uint16 s_viewportFogScreenMask[160][VIEWPORT_MAX_COLUMNS];
+static bool Video_Atari_Mono(void) { return false; }
+static bool s_viewportBlitter, g_videoDisplayListActive;
+static unsigned fogCopies;
+static void Video_Atari_CopyFogMaskRows(uint16 *dst, const uint16 *src,
+                                       uint16 lines, int16 stride, uint16 cols) {
+    fogCopies++;
+    for (unsigned i = 0; i < lines; i++) {
+        int offset = (int)i * (stride / 2);
+        memmove(dst + offset, src + offset, cols * sizeof(*dst));
+    }
+}
 static uint16 g_tileCursorPen, g_tileCursorTargetPen;
 static const uint16 *s_viewportFogWritable[10][VIEWPORT_MAX_COLUMNS], *s_tileCursorPattern;
 static uint32 s_viewportProtectedRows[10], s_viewportHiddenRows[10];
@@ -330,11 +345,33 @@ static uint8 s_fogType[128];
 static uint32 s_protectionDirtyRows[10];
 static bool s_fogWritableReady, s_protectionDebug, s_protectionDirty;
 static uint16 s_protectionPosition = 0xffff;
+static uint16 s_protectionColumns;
 static unsigned decodes;
 static uint16 GFX_GetPlanarTile(uint16 id, uint8 house) {
     assert(id >= 1 && id <= 14 && house == 0); decodes++; return id;
 }
 /* PREPARE */
+static void check_viewport(void) {
+    uint32 columns = 0;
+    for (unsigned row = 0; row < 10; row++) {
+        uint32 hidden = 0, protected = 0;
+        for (unsigned col = 0; col < g_viewportColumns; col++) {
+            uint16 overlay = g_map[g_viewportPosition + row * 64 + col].overlayTileID;
+            uint8 type = s_fogType[overlay];
+            const uint16 *mask = type ? s_fogWritable[type] : NULL;
+            assert(s_viewportFogWritable[row][col] == mask);
+            if (type) protected |= 1UL << col;
+            if (type >= 15) hidden |= 1UL << col;
+            for (unsigned line = 0; line < 16; line++)
+                assert(s_viewportFogScreenMask[row * 16 + line][col] == (mask ? mask[line] : 0xffff));
+        }
+        assert((s_viewportProtectedRows[row] & VIEWPORT_COLUMN_BITS) == protected);
+        assert((s_viewportHiddenRows[row] & VIEWPORT_COLUMN_BITS) == hidden);
+        columns |= protected;
+    }
+    assert((s_viewportProtectedColumns & VIEWPORT_COLUMN_BITS) == columns);
+}
+
 int main(void) {
     (void)Video_Atari_ViewportProtectionOverlap;
     (void)Video_Atari_ViewportWritable;
@@ -351,10 +388,16 @@ int main(void) {
     g_map[g_viewportPosition].overlayTileID = 98;
     g_map[g_viewportPosition+1].overlayTileID = 15;
     g_map[g_viewportPosition+2].overlayTileID = 97; /* Crater, not fog. */
+    Video_Atari_ResetViewportProtection();
     GFX_PrepareViewportProtection(false);
     assert(decodes == 14 && metadataUpdates == 150);
     assert(s_viewportHiddenRows[0] == 3);
     assert(s_viewportFogWritable[0][2] == NULL);
+    for (unsigned y = 0; y < 160; y++)
+    for (unsigned col = 0; col < VIEWPORT_MAX_COLUMNS; col++) {
+        const uint16 *writable = s_viewportFogWritable[y / 16][col];
+        assert(s_viewportFogScreenMask[y][col] == (writable ? writable[y % 16] : 0xffff));
+    }
     for (unsigned col = 3; col < 15; col++)
     for (unsigned line = 0; line < 16; line++)
         assert((uint16)(s_viewportFogWritable[0][col][line] ^
@@ -376,6 +419,7 @@ int main(void) {
     GFX_PrepareViewportProtection(false);
     assert(s_viewportFogWritable[0][0] == NULL && s_viewportHiddenRows[0] == 2);
     assert(!(s_viewportProtectedColumns & 1));
+    for (unsigned y = 0; y < 16; y++) assert(s_viewportFogScreenMask[y][0] == 0xffff);
     assert(metadataUpdates == 301 && !s_protectionDirty);
     for (unsigned row = 0; row < 10; row++) assert(s_protectionDirtyRows[row] == 0);
     memset(g_viewportTerrainDamage,0,sizeof(g_viewportTerrainDamage));
@@ -386,9 +430,75 @@ int main(void) {
     g_debugScenario = false;
     GFX_PrepareViewportProtection(false);
     assert(s_viewportHiddenRows[0] == 2);
+    unsigned beforeScroll = metadataUpdates;
     g_viewportPosition++;
     GFX_PrepareViewportProtection(false);
+    assert(metadataUpdates - beforeScroll == 10);
     assert(s_viewportHiddenRows[0] == 1);
+    assert(s_viewportFogScreenMask[0][0] == 0 && s_viewportFogScreenMask[0][1] == 0xffff);
+    check_viewport();
+    /* Distinct rows expose copy-direction bugs; compare every retained word to the map. */
+    for (unsigned row = 17; row < 36; row++)
+    for (unsigned col = 17; col < 48; col++)
+        g_map[row * 64 + col].overlayTileID = (row * 13 + col * 7) % 16;
+    g_viewportColumns = VIEWPORT_MAX_COLUMNS;
+    beforeScroll = metadataUpdates;
+    GFX_PrepareViewportProtection(false); /* Changing width invalidates the retained mask. */
+    assert(metadataUpdates - beforeScroll == 200);
+    check_viewport();
+    const int16 offsets[][2] = {{-1, -1}, {0, 2}, {1, 1}, {0, -2}, {-1, 0}, {1, 0}, {-2, 1}};
+    for (unsigned i = 0; i < lengthof(offsets); i++) {
+        int dx = offsets[i][0], dy = offsets[i][1];
+        uint16 changed = g_viewportPosition + 5 * 64 + 8;
+        g_map[changed].overlayTileID = i & 1 ? 0 : 98;
+        GFX_InvalidateViewportProtection(changed);
+        beforeScroll = metadataUpdates;
+        unsigned beforeCopy = fogCopies;
+        g_viewportPosition += dy * 64 + dx;
+        GFX_PrepareViewportProtection(false);
+        unsigned retained = (20 - (dx < 0 ? -dx : dx)) * (10 - (dy < 0 ? -dy : dy));
+        assert(metadataUpdates - beforeScroll == 201 - retained);
+        assert(fogCopies - beforeCopy == (unsigned)(dx == -1 || dx == 1));
+        check_viewport();
+    }
+    beforeScroll = metadataUpdates;
+    g_viewportPosition += 10 * 64;
+    GFX_PrepareViewportProtection(false);
+    assert(metadataUpdates - beforeScroll == 200);
+    check_viewport();
+    g_viewportColumns = VIEWPORT_CLASSIC_COLUMNS;
+    g_viewportPosition = 2 * 64 + 2;
+    g_map[g_viewportPosition].overlayTileID = 15;
+    GFX_PrepareViewportProtection(false);
+    assert(s_viewportProtectedColumns == 1);
+    g_viewportPosition++;
+    GFX_PrepareViewportProtection(false);
+    assert(!s_viewportProtectedColumns); /* The only fogged cell scrolled out. */
+    check_viewport();
+    unsigned clearCopies = fogCopies;
+    beforeScroll = metadataUpdates;
+    g_viewportPosition++;
+    GFX_PrepareViewportProtection(false);
+    assert(fogCopies == clearCopies && metadataUpdates - beforeScroll == 10);
+    assert(!s_viewportProtectedColumns);
+    check_viewport();
+    uint16 retainedFog = g_viewportPosition + 2 * 64 + 4;
+    g_map[retainedFog].overlayTileID = 3;
+    GFX_InvalidateViewportProtection(retainedFog);
+    g_map[g_viewportPosition + 15].overlayTileID = 15; /* New right edge. */
+    beforeScroll = metadataUpdates;
+    g_viewportPosition++;
+    GFX_PrepareViewportProtection(false);
+    assert(fogCopies == clearCopies && metadataUpdates - beforeScroll == 11);
+    assert(s_viewportProtectedColumns == ((1UL << 3) | (1UL << 14)));
+    check_viewport();
+    g_map[retainedFog].overlayTileID = 0;
+    g_map[g_viewportPosition + 14].overlayTileID = 0;
+    GFX_InvalidateViewportProtection(retainedFog);
+    GFX_InvalidateViewportProtection(g_viewportPosition + 14);
+    GFX_PrepareViewportProtection(false);
+    assert(!s_viewportProtectedColumns); /* Reveals can also reach all-clear. */
+    check_viewport();
     /* Cursor preparation never changes the fog-only protection metadata. */
     uint16 fog[16];
     for (unsigned line = 0; line < 16; line++) fog[line] = 0x5a5a ^ (line * 117);
@@ -426,7 +536,9 @@ int main(void) {
             assert(!s_viewportProtectedRows[row] && !s_viewportHiddenRows[row] &&
                 Video_Atari_ViewportWritable(col,row) == NULL);
     g_viewportColumns = VIEWPORT_MAX_COLUMNS;
+    s_viewportBlitter = false;
     Video_Atari_SetViewportFog(19,9,fog);
+    for (unsigned y = 144; y < 160; y++) assert(s_viewportFogScreenMask[y][19] == fog[y - 144]);
     Video_Atari_UpdateViewportFogColumns();
     Video_Atari_BeginViewportProtection(false,0,0,TILE_CURSOR_NORMAL);
     assert(Video_Atari_ViewportProtectionOverlap(304,184,16,16));

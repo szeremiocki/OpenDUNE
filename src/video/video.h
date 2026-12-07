@@ -345,6 +345,8 @@ extern void Video_Atari_DrawRippleTile(const uint16 *pixels, const uint16 *masks
                                       const uint16 *protected);
 extern void Video_Atari_ResetViewportProtection(void);
 extern void Video_Atari_SetViewportFog(uint16 col, uint16 row, const uint16 *writable);
+/* Camera delta in tiles; rebases dirty rows and marks the newly exposed cells. */
+extern bool Video_Atari_ShiftViewportFog(int16 dx, int16 dy, uint32 dirty[10]);
 /* Refresh the column summary after a batch of SetViewportFog calls. */
 extern void Video_Atari_UpdateViewportFogColumns(void);
 extern void Video_Atari_BeginViewportProtection(bool cursor, uint16 col, uint16 row, VideoAtariTileCursorShape shape);
@@ -414,6 +416,7 @@ enum {
 	VIDEO_ATARI_DISPLAY_TINT_BYTES = 180,
 	VIDEO_ATARI_DISPLAY_TEXT_BYTES = 32,
 	VIDEO_ATARI_DISPLAY_CPU_SPRITE_BYTES = 36,
+	VIDEO_ATARI_DISPLAY_CPU_FOG_SPRITE_BYTES = 42,
 	VIDEO_ATARI_DISPLAY_CPU_BULLET_BYTES = 12,
 	VIDEO_ATARI_DISPLAY_CURSOR_BYTES = 6
 };
@@ -433,6 +436,9 @@ extern void Video_Atari_QueueMonoMaskedRect(const uint16 *pixels, const uint16 *
                                           uint16 groups, uint16 rows);
 extern void Video_Atari_QueueCpuSprite(const uint16 *pixels, const uint16 *masks, uint16 *dst,
                                      uint16 groups, uint16 rows, uint16 stride, uint16 mono);
+extern void Video_Atari_QueueCpuFogSprite(const uint16 *pixels, const uint16 *masks, uint16 *dst,
+                                        uint16 groups, uint16 rows, uint16 stride,
+                                        const uint16 *writable);
 extern void Video_Atari_QueueCpuBullet(const uint16 *code, uint16 *dst);
 /* Returns the emitted size in words; NULL output measures without emitting. */
 extern uint16 Video_Atari_CompileCpuBullet(uint16 *code, const uint16 *pixels, const uint16 *masks,

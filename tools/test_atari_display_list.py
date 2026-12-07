@@ -513,6 +513,98 @@ int main(void) {
                             self.assertEqual(cpu.reg_read(regs.UC_M68K_REG_A1),
                                              0x40000 + (40 + 16 * row) * 160 + col * 8)
 
+    def test_native_cpu_fog_kernels(self):
+        try:
+            import unicorn
+            from unicorn import m68k_const as regs
+        except ImportError:
+            self.skipTest("Optional Unicorn CPU-only instruction execution required")
+        assembler, linker, nm, objcopy = (
+            "vasmm68k_mot", "m68k-atari-mint-ld", "m68k-atari-mint-nm", "m68k-atari-mint-objcopy")
+        if any(shutil.which(tool) is None for tool in (assembler, linker, nm, objcopy)):
+            self.skipTest("Atari assembler and linker required")
+        with tempfile.TemporaryDirectory(prefix="cpu-fog-sprite-") as tmp:
+            directory = Path(tmp)
+            stub = directory / "stub.s"
+            stub.write_text("\n".join(f" xdef {name}\n{name}: dc.l 0" for name in (
+                "_g_videoDisplayListNext", "_g_videoBlitterTileSetup", "_g_videoBlitterHalftonePattern",
+                "_g_videoTileCursorBlit", "_g_videoTileCursorRestored")) + "\n")
+            objects = []
+            for source in (ROOT / "src/video/atari_display_list_runner.s", stub):
+                obj = directory / (source.stem + ".o")
+                subprocess.run([assembler, "-m68000", "-Faout", "-quiet", "-o", obj, source], check=True)
+                objects.append(obj)
+            elf, binary = directory / "test.elf", directory / "test.bin"
+            subprocess.run([linker, "-m", "m68kelf", "-Ttext", "0x10000", "-o", elf, *objects], check=True)
+            subprocess.run([objcopy, "-O", "binary", elf, binary], check=True)
+            table = subprocess.check_output([nm, "-n", elf], text=True)
+            symbols = {name: int(address, 16) for address, name in
+                       re.findall(r"^([0-9a-f]+) [A-Za-z] (\S+)$", table, re.M)}
+            cpu = unicorn.Uc(unicorn.UC_ARCH_M68K, unicorn.UC_MODE_BIG_ENDIAN)
+            cpu.ctl_set_cpu_model(regs.UC_CPU_M68K_M68000)
+            cpu.mem_map(0, 0x100000)
+            cpu.mem_write(0x10000, binary.read_bytes())
+
+            def call(name, *args):
+                cpu.mem_write(0xf0000, struct.pack(">" + "I" * (len(args) + 1), 0x1000, *args))
+                cpu.reg_write(regs.UC_M68K_REG_A7, 0xf0000)
+                cpu.emu_start(symbols[name], 0x1000, count=10000)
+                self.assertEqual(cpu.reg_read(regs.UC_M68K_REG_PC), 0x1000, name)
+
+            stream, pixels, opacity, writable, screen = 0x20000, 0x21000, 0x22000, 0x23000, 0x30000
+            next_ptr = symbols["_g_videoDisplayListNext"]
+            words = [0x1357 * (i + 1) & 0xffff for i in range(64)]
+            masks = [0xdead, 0xffff, 0x55aa, 0xbeef, 0xdead, 0, 0xffff, 0xbeef,
+                     0xdead, 0x5555, 0xffff, 0xbeef, 0x1248]
+            cpu.mem_write(pixels, struct.pack(">64H", *words))
+            cpu.mem_write(opacity, struct.pack(">13H", *masks))
+            for col in (13, 18):
+                with self.subTest(last_column=col + 1):
+                    # Start at scanline 15 of a tile and end in the next tile row.
+                    fog = [0x8765] * 60
+                    for row, pair in enumerate(((0xffff, 0x0ff0), (0xffff, 0), (0xaaaa, 0x4321))):
+                        fog[row * 20 + col:row * 20 + col + 2] = pair
+                    cpu.mem_write(writable, struct.pack(">60H", *fog))
+                    cpu.mem_write(screen, b"\xa3\x5c" * 240)
+                    expected = [0xa35c] * 240
+                    cpu.mem_write(next_ptr, struct.pack(">I", stream))
+                    # Two overlapping commands exercise stream continuation and ordering.
+                    for offset in (0, 16):
+                        call("_Video_Atari_QueueCpuFogSprite", pixels + offset + 8, opacity + offset // 4 + 2,
+                             screen + col * 8, 2, 3, 4, writable + col * 2)
+                        for row in range(3):
+                            for group in range(2):
+                                dest = row * 80 + (col + group) * 4
+                                src = row * 4 + group + 1 + offset // 8
+                                mask = masks[src] & fog[row * 20 + col + group]
+                                for plane in range(4):
+                                    before = expected[dest + plane]
+                                    expected[dest + plane] = (before & ~mask) | (words[src * 4 + plane] & mask)
+                    self.assertEqual(int.from_bytes(cpu.mem_read(next_ptr, 4), "big"), stream + 84)
+                    cpu.mem_write(stream + 84, b"\x4e\x75")
+                    call("_Video_Atari_RunDisplayList", stream)
+                    self.assertEqual(cpu.mem_read(screen, 480), struct.pack(">240H", *expected))
+
+            original = bytes((i * 53 + i // 40) & 255 for i in range(240))
+            for cols in (14, 19):
+                for dx in (-1, 1):
+                    for dy in (-1, 0, 1):
+                        with self.subTest(cols=cols, dx=dx, dy=dy):
+                            stride = -40 if dy < 0 else 40
+                            src = 40 * (1 + max(dy, 0)) + 2 * max(dx, 0)
+                            dst = 40 * (1 + max(-dy, 0)) + 2 * max(-dx, 0)
+                            if dy < 0:
+                                src += 80
+                                dst += 80
+                            expected = bytearray(original)
+                            for i in range(3):
+                                s, d = src + i * stride, dst + i * stride
+                                expected[d:d + cols * 2] = original[s:s + cols * 2]
+                            cpu.mem_write(writable, original)
+                            call("_Video_Atari_CopyFogMaskRows", writable + dst, writable + src,
+                                 3, stride & 0xffffffff, cols)
+                            self.assertEqual(bytes(cpu.mem_read(writable, len(original))), expected)
+
     def test_native_flat_stream_and_pixels(self):
         try:
             import unicorn

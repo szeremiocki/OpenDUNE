@@ -81,6 +81,7 @@ static uint8 s_fogType[128];
 static uint32 s_protectionDirtyRows[10];
 static bool s_fogWritableReady, s_protectionDebug, s_protectionDirty;
 static uint16 s_protectionPosition = 0xffff;
+static uint16 s_protectionColumns;
 /* Ground + overlay composites are pinned to the map cell: the slot is
  * (x & 15) + 16 * (y mod 10), so a 15x10 viewport window never has two cells in
  * one slot and scrolling reuses slots without moving data (the cell entering
@@ -294,7 +295,14 @@ void GFX_PrepareViewportProtection(bool force)
 		s_fogWritableReady = true;
 		force = true;
 	}
-	force |= s_protectionPosition != g_viewportPosition || s_protectionDebug != g_debugScenario;
+	force |= s_protectionPosition == 0xffff || s_protectionColumns != g_viewportColumns ||
+	    s_protectionDebug != g_debugScenario;
+	if (!force && s_protectionPosition != g_viewportPosition) {
+		int16 dx = (g_viewportPosition & 63) - (s_protectionPosition & 63);
+		int16 dy = (g_viewportPosition >> 6) - (s_protectionPosition >> 6);
+		force = !Video_Atari_ShiftViewportFog(dx, dy, s_protectionDirtyRows);
+		s_protectionDirty = true;
+	}
 	if (!force && !s_protectionDirty) return;
 	for (row = 0; row < 10; row++) {
 		uint32 pending = force ? VIEWPORT_COLUMN_BITS : s_protectionDirtyRows[row];
@@ -310,6 +318,7 @@ void GFX_PrepareViewportProtection(bool force)
 	Video_Atari_UpdateViewportFogColumns();
 	s_protectionDirty = false;
 	s_protectionPosition = g_viewportPosition;
+	s_protectionColumns = g_viewportColumns;
 	s_protectionDebug = g_debugScenario;
 }
 

@@ -9,6 +9,8 @@
 	xdef	_Video_Atari_QueueMaskedRect
 	xdef	_Video_Atari_QueueMonoMaskedRect
 	xdef	_Video_Atari_QueueCpuSprite
+	xdef	_Video_Atari_QueueCpuFogSprite
+	xdef	_Video_Atari_CopyFogMaskRows
 	xdef	_Video_Atari_QueueCpuBullet
 	xdef	_Video_Atari_MaskedRectCode
 	xdef	_Video_Atari_BlitTileCode
@@ -27,6 +29,36 @@ _Video_Atari_RunDisplayList:
 	move.l	48(sp),a0
 	jsr	(a0)
 	movem.l	(sp)+,d2-d7/a2-a6
+	rts
+
+; C ABI: dst, src, positive scanline count, signed byte stride, retained words.
+; Load the entire span before storing it: horizontal overlap can go either way.
+_Video_Atari_CopyFogMaskRows:
+	movem.l	d2-d7/a2-a5,-(sp)
+	move.l	44(sp),a1
+	move.l	48(sp),a0
+	move.w	54(sp),d7
+	subq.w	#1,d7
+	movea.w	58(sp),a4
+	cmpi.w	#14,62(sp)
+	bne.s	.wide
+.classic:
+	movem.l	(a0),d0-d6
+	movem.l	d0-d6,(a1)
+	adda.l	a4,a0
+	adda.l	a4,a1
+	dbra	d7,.classic
+	bra.s	.done
+.wide:
+	movem.l	(a0),d0-d6/a2-a3
+	movea.w	36(a0),a5
+	movem.l	d0-d6/a2-a3,(a1)
+	move.w	a5,36(a1)
+	adda.l	a4,a0
+	adda.l	a4,a1
+	dbra	d7,.wide
+.done:
+	movem.l	(sp)+,d2-d7/a2-a5
 	rts
 
 ; Same register ABI as BlitSpriteCode. The viewport has checked capacity.
@@ -227,6 +259,19 @@ queue_masked_rect:
 	move.l	(sp)+,a5
 	rts
 
+; Same ABI as QueueCpuSprite, with a fog mask pointer in place of mono.
+_Video_Atari_QueueCpuFogSprite:
+	move.l	a5,-(sp)
+	move.l	_g_videoDisplayListNext,a5
+	move.w	#$3e3c,(a5)+	; move.w #stride,d7
+	move.w	30(sp),(a5)+
+	move.w	#$267c,(a5)+	; movea.l #writable,a3
+	move.l	32(sp),(a5)+
+	move.l	a5,_g_videoDisplayListNext
+	move.l	(sp)+,a5
+	move.l	#fog_masked_rect_strided,d0
+	bra.s	queue_masked_rect
+
 ; C ABI: cached code, destination. The routine uses a2 as its only input.
 _Video_Atari_QueueCpuBullet:
 	move.l	a0,-(sp)
@@ -241,6 +286,20 @@ _Video_Atari_QueueCpuBullet:
 
 ; a0 pixels, a1 masks, a2 destination, d3 groups, d4 rows.
 ; a6 and d7 hold source padding; 160-byte screen rows, no BLITTER state.
+MERGE_CPU_SPRITE_GROUP macro
+	move.w	d0,d1
+	swap	d0
+	move.w	d1,d0
+	rept	2
+	move.l	(a2),d2
+	move.l	(a0)+,d1
+	eor.l	d2,d1
+	and.l	d0,d1
+	eor.l	d1,d2
+	move.l	d2,(a2)+
+	endr
+	endm
+
 _Video_Atari_MaskedRectCode:
 	move.w	d3,d7
 masked_rect_strided:
@@ -259,17 +318,7 @@ masked_rect_strided:
 .group:
 	move.w	(a1)+,d0
 	beq.s	.empty
-	move.w	d0,d1
-	swap	d0
-	move.w	d1,d0
-	rept	2
-	move.l	(a2),d2
-	move.l	(a0)+,d1
-	eor.l	d2,d1
-	and.l	d0,d1
-	eor.l	d1,d2
-	move.l	d2,(a2)+
-	endr
+	MERGE_CPU_SPRITE_GROUP
 	bra.s	.next
 .empty:
 	addq.l	#8,a0
@@ -279,6 +328,43 @@ masked_rect_strided:
 	adda.w	d7,a0
 	adda.l	a6,a1
 	adda.w	d6,a2
+	dbra	d4,.row
+	rts
+
+; a3 points into the viewport's 20-word-per-scanline writable mask.
+fog_masked_rect_strided:
+	move.w	d3,d0
+	add.w	d0,d0
+	neg.w	d0
+	add.w	#40,d0
+	movea.w	d0,a4
+	sub.w	d3,d7
+	add.w	d7,d7
+	movea.w	d7,a6
+	lsl.w	#2,d7
+	move.w	d3,d6
+	lsl.w	#3,d6
+	neg.w	d6
+	add.w	#160,d6
+	subq.w	#1,d3
+	subq.w	#1,d4
+.row:
+	move.w	d3,d5
+.group:
+	move.w	(a1)+,d0
+	and.w	(a3)+,d0
+	beq.s	.empty
+	MERGE_CPU_SPRITE_GROUP
+	bra.s	.next
+.empty:
+	addq.l	#8,a0
+	addq.l	#8,a2
+.next:
+	dbra	d5,.group
+	adda.w	d7,a0
+	adda.l	a6,a1
+	adda.w	d6,a2
+	adda.l	a4,a3
 	dbra	d4,.row
 	rts
 
