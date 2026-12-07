@@ -231,10 +231,12 @@ void GUI_Widget_Viewport_InvalidateMinimap(void)
 	s_minimapUpdateStarted = false;
 }
 
+#ifndef ATARI_ST_ONLY
 bool GUI_Widget_Viewport_IsPlanar(void)
 {
 	return s_viewportWasPlanar;
 }
+#endif
 
 static bool GUI_Widget_Viewport_MinimapUpdateDue(void)
 {

@@ -254,7 +254,9 @@ extern bool GUI_Widget_Viewport_TileCursorActive(void);
 extern void GUI_Widget_Viewport_ReleaseCursor(void);
 #endif
 #ifdef TOS
+#ifndef ATARI_ST_ONLY
 extern bool GUI_Widget_Viewport_IsPlanar(void);
+#endif
 extern void GUI_Widget_Viewport_InvalidateMinimap(void);
 extern void GUI_Widget_Viewport_ShowMinimap(void);
 extern void GUI_Widget_Viewport_FinishRadar(void);

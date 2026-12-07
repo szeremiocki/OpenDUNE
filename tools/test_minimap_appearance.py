@@ -21,7 +21,8 @@ class MinimapAppearanceTest(unittest.TestCase):
     def test_rendering_and_invalidation(self):
         source = (ROOT / "src/gui/viewport.c").read_text()
         start = source.index("static uint8 s_minimapAppearance[")
-        end = source.index("\nbool GUI_Widget_Viewport_IsPlanar(", start)
+        invalidate = function(source, "GUI_Widget_Viewport_InvalidateMinimap")
+        end = source.index(invalidate, start) + len(invalidate)
         cache = "#ifdef TOS\n" + source[start:end] + "\n#endif\n"
         patterns = source[source.index("typedef enum MinimapMonoPattern"):
                           source.index("static void Minimap_PaintMono")]

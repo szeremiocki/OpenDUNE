@@ -8937,6 +8937,7 @@ void GUI_DrawScreen(Screen screenID)
 
 			GUI_Mouse_Hide_InWidget(2);
 
+#ifndef ATARI_ST_ONLY
 			/* Legacy composition keeps SCREEN_1 authoritative. A direct
 			 * planar scene has no logical shadow to shift; a later switch
 			 * back to legacy reconstructs it from the map and actors. */
@@ -8944,6 +8945,7 @@ void GUI_DrawScreen(Screen screenID)
 			if (!GUI_Widget_Viewport_IsPlanar())
 #endif
 			GUI_Screen_CopyOverlap(max(-xOffset << 1, 0), 40 + max(-yOffset << 4, 0), max(0, xOffset << 1), 40 + max(0, yOffset << 4), xOverlap << 1, yOverlap << 4, SCREEN_1);
+#endif
 
 #ifdef TOS
 			/* Mirror the same shift directly in the planar screen: those
