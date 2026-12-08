@@ -3,11 +3,12 @@
 #ifndef UNIT_H
 #define UNIT_H
 
+#include "gfx.h"
+#ifdef TOS
+#include "gui/gui.h"
+#endif
 #include "object.h"
 #include "tile.h"
-#ifdef TOS
-#include "gui/viewport_key.h"
-#endif
 
 /**
  * Types of Units available in the game.
@@ -171,8 +172,8 @@ typedef struct Unit {
 	uint8  team;                                            /*!< If non-zero, unit is part of team. Value 1 means team 0, etc. */
 	uint16 timer;                                           /*!< Timer used in animation, to count down when to do the next step. */
 	uint8  route[14];                                       /*!< The current route the Unit is following. */
+	void *renderState;                                      /*!< Renderer-owned runtime state; not saved. */
 #ifdef TOS
-	ViewportCompositeKey viewportKey;
 	uint16 packedTile;                                      /*!< Cached Tile_PackTile(o.position); written only by Unit_SetPos(). */
 	tile32 rotateFrom;                                      /*!< Unit position of the memoized Script_Unit_Rotate direction. */
 	tile32 rotateTo;                                        /*!< Target position of the memoized direction. */
@@ -182,17 +183,15 @@ typedef struct Unit {
 	uint16 distanceEncoded;                                 /*!< Encoded structure of the memoized distance, 0 if unset. */
 	uint16 distanceValue;                                   /*!< Memoized Object_GetDistanceToEncoded result. */
 	int8 viewportBoundsLeft, viewportBoundsTop;
-	uint8 viewportBoundsWidth, viewportBoundsHeight;         /*!< Zero width invalidates the centre-relative sprite footprint. */
+	uint8 viewportBoundsWidth, viewportBoundsHeight;         /*!< Centre-relative sprite footprint owned by the viewport GUI. */
 #endif
 } Unit;
 
-static inline void Unit_ClearViewportKey(Unit *unit)
+static inline void Unit_InvalidateSpriteAppearance(Unit *unit)
 {
+	GFX_InvalidateUnitSprite(unit->renderState);
 #ifdef TOS
-	ViewportCompositeKey_Clear(&unit->viewportKey);
-	unit->viewportBoundsWidth = 0;
-#else
-	(void)unit;
+	GUI_Widget_Viewport_InvalidateUnitBounds(unit);
 #endif
 }
 

@@ -136,7 +136,7 @@ static void Unit_MovementTick(Unit *unit)
 void Unit_PrepareSpriteChange(Unit *unit, uint16 parts)
 {
 	if (unit == NULL) return;
-	unit->viewportBoundsWidth = 0;
+	GUI_Widget_Viewport_InvalidateUnitBounds(unit);
 	if (!unit->o.flags.s.used || unit->o.flags.s.isNotOnMap) return;
 	if (unit->o.position.x == 0 && unit->o.position.y == 0) return;
 	if (Video_Atari_CursorDirect()) GUI_Widget_Viewport_DamageUnit(unit, parts);
@@ -150,7 +150,7 @@ static void Unit_UpdateSmokeDamage(Unit *unit)
 		uint16 packed;
 		int16 x, y, left, top, right, bottom, column, row;
 
-		Unit_ClearViewportKey(unit);
+		Unit_InvalidateSpriteAppearance(unit);
 		if (unit->o.flags.s.isNotOnMap || !unit->o.flags.s.used) return;
 
 		packed = Tile_PackTile(unit->o.position);
@@ -622,7 +622,7 @@ void Unit_SetAction(Unit *u, ActionType action)
 	if (u == NULL) return;
 	if (u->actionID == ACTION_DESTRUCT || u->actionID == ACTION_DIE || action == ACTION_INVALID) return;
 
-	Unit_ClearViewportKey(u);
+	Unit_InvalidateSpriteAppearance(u);
 	ai = &g_table_actionInfo[action];
 
 	switch (ai->switchType) {
@@ -1781,7 +1781,7 @@ bool Unit_Damage(Unit *unit, uint16 damage, uint16 range)
 	unit->o.flags.s.isSmoking = true;
 	unit->spriteOffset = 0;
 	unit->timer = 0;
-	Unit_ClearViewportKey(unit);
+	Unit_InvalidateSpriteAppearance(unit);
 #ifdef TOS
 	if (Video_Atari_CursorDirect()) Unit_UpdateMap(UNIT_UPDATE_MAP_REPAINT, unit);
 #endif
@@ -1889,7 +1889,7 @@ void Unit_SetOrientation(Unit *unit, int8 orientation, bool rotateInstantly, uin
 			Unit_UpdateMap(UNIT_UPDATE_MAP_REPAINT, unit);
 		}
 #endif
-		Unit_ClearViewportKey(unit);
+		Unit_InvalidateSpriteAppearance(unit);
 		unit->orientation[level].current = orientation;
 		return;
 	}
@@ -1945,7 +1945,7 @@ void Unit_Select(Unit *unit)
 		GUI_DisplayHint(ui->o.hintStringID, ui->o.spriteID);
 	}
 
-	Unit_ClearViewportKey(unit);
+	Unit_InvalidateSpriteAppearance(unit);
 	if (g_unitSelected != NULL) {
 		if (g_unitSelected != unit) Unit_DisplayStatusText(unit);
 
@@ -2451,7 +2451,7 @@ void Unit_EnterStructure(Unit *unit, Structure *s)
 			unit->o.hitpoints = ui->o.hitpoints;
 			unit->o.flags.s.isSmoking = false;
 			unit->spriteOffset = 0;
-			Unit_ClearViewportKey(unit);
+			Unit_InvalidateSpriteAppearance(unit);
 		}
 		unit->o.linkedID = s->o.linkedID;
 		s->o.linkedID = unit->o.index & 0xFF;
@@ -2485,7 +2485,7 @@ void Unit_EnterStructure(Unit *unit, Structure *s)
 			Unit *u = Unit_Get_ByIndex(s->o.linkedID);
 			if (u != NULL) {
 				u->o.houseID = Unit_GetHouseID(unit);
-				Unit_ClearViewportKey(u);
+				Unit_InvalidateSpriteAppearance(u);
 			}
 		}
 
@@ -2715,10 +2715,8 @@ void Unit_UpdateMap(uint16 type, Unit *unit)
 	bool markViewport;
 
 	if (unit == NULL) return;
-#ifdef TOS
-	/* Movement changes the image key, not the centre-relative footprint. */
-	ViewportCompositeKey_Clear(&unit->viewportKey);
-#endif
+	/* Invalidate the sprite lookup without discarding the relative footprint. */
+	GFX_InvalidateUnitSprite(unit->renderState);
 	if (unit->o.flags.s.isNotOnMap || !unit->o.flags.s.used) return;
 
 	assert(type <= UNIT_UPDATE_MAP_REMOVE_PREPARED);

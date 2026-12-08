@@ -17,6 +17,7 @@
 #include "../os/error.h"
 
 #include "gui.h"
+#include "sprite_internal.h"
 
 #include "font.h"
 #include "mentat.h"
@@ -24,6 +25,7 @@
 #include "sidebar.h"
 #ifdef TOS
 #include "glyph.h"
+#include "viewport_key.h"
 #endif
 #include "../animation.h"
 #include "../audio/driver.h"
@@ -1858,76 +1860,48 @@ void GUI_DrawSprite_EndBatch(void)
 }
 #endif
 
-static void GUI_DrawSpriteInternal(Screen screenID, const uint8 *sprite, int16 posX, int16 posY,
-                                  uint16 windowID, int flags, va_list *ap,
-                                  uint8 *target, uint16 targetWidth, uint16 targetHeight);
-
-#ifdef TOS
-static void GUI_ViewportPlanarSprite(const uint8 *sprite, uint16 spriteID, uint8 colourHouse,
-                                    int16 x, int16 y, int flags, va_list *ap,
-                                    const GUI_SpriteLayers *layers, ViewportCompositeKey *key);
-#endif
-
+#ifndef TOS
 void GUI_DrawSprite(Screen screenID, const uint8 *sprite, uint16 spriteID, uint8 colourHouse,
                     int16 posX, int16 posY, uint16 windowID, int flags, ...)
 {
 	va_list ap;
-	const GUI_SpriteLayers *layers = NULL;
-	uint16 i;
-#ifdef TOS
-	ViewportCompositeKey *key = NULL;
-#endif
 
-	va_start(ap, flags);
-#ifdef TOS
-	if (GUI_Sidebar_Active()) {
-		const uint8 *remap = NULL;
-		uint16 count = 0;
-		assert(windowID == 0);
-		if (flags & DRAWSPRITE_FLAG_REMAP) {
-			remap = va_arg(ap, uint8 *);
-			count = (uint16)va_arg(ap, int);
-		}
-		GUI_Sidebar_Sprite(sprite, spriteID, posX, posY, flags, remap, count);
-		va_end(ap);
-		return;
-	}
-#endif
-	if (flags & DRAWSPRITE_FLAG_LAYERS) {
-		layers = va_arg(ap, const GUI_SpriteLayers *);
-		assert(layers != NULL);
-		flags &= ~DRAWSPRITE_FLAG_LAYERS;
-	}
-#ifdef TOS
-	if (flags & DRAWSPRITE_FLAG_VIEWPORT_KEY) {
-		key = va_arg(ap, ViewportCompositeKey *);
-		flags &= ~DRAWSPRITE_FLAG_VIEWPORT_KEY;
-	}
-	if (windowID == 2 && Video_Atari_CursorDirect()) {
-		assert(GFX_Screen_Resolve(screenID) == SCREEN_0);
-		GUI_ViewportPlanarSprite(sprite, spriteID, colourHouse, posX, posY, flags, &ap, layers, key);
-		va_end(ap);
-		return;
-	}
-#endif
-#ifdef TOS
-	assert((flags & DRAWSPRITE_FLAG_PAL_DEFERRED) == 0);
-#endif
-#ifndef TOS
 	VARIABLE_NOT_USED(spriteID);
 	VARIABLE_NOT_USED(colourHouse);
-#endif
+	va_start(ap, flags);
 	GUI_DrawSpriteInternal(screenID, sprite, posX, posY, windowID, flags, &ap, NULL, 0, 0);
 	va_end(ap);
+}
+
+void GUI_DrawViewportSprite(uint16 spriteID, uint8 colourHouse, int16 x, int16 y,
+    int flags, const GUI_SpriteLayers *layers, struct Unit *unit, ...)
+{
+	va_list ap;
+
+	VARIABLE_NOT_USED(colourHouse);
+	va_start(ap, unit);
+	GUI_DrawViewportSpriteChunky(spriteID, x, y, flags, layers, &ap);
+	va_end(ap);
+}
+#endif
+
+#ifndef ATARI_ST_ONLY
+void GUI_DrawViewportSpriteChunky(uint16 spriteID, int16 x, int16 y,
+    int flags, const GUI_SpriteLayers *layers, va_list *ap)
+{
+	uint16 i;
+
+	GUI_DrawSpriteInternal(SCREEN_ACTIVE, g_sprites[spriteID], x, y, 2, flags, ap, NULL, 0, 0);
 	if (layers == NULL) return;
 	for (i = 0; i < layers->count; i++) {
 		const GUI_SpriteLayer *layer = &layers->layer[i];
-		GUI_DrawSprite(screenID, g_sprites[layer->spriteID], layer->spriteID, layer->colourHouse,
-		               posX + layer->offsetX, posY + layer->offsetY, windowID,
+		GUI_DrawSprite(SCREEN_ACTIVE, g_sprites[layer->spriteID], layer->spriteID, layer->colourHouse,
+		               x + layer->offsetX, y + layer->offsetY, 2,
 		               layer->flags | DRAWSPRITE_FLAG_CENTER | (flags & DRAWSPRITE_FLAG_WIDGETPOS),
 		               layer->palette);
 	}
 }
+#endif
 
 #ifdef TOS
 void GUI_DrawSpriteToBuffer(uint8 *buffer, uint16 width, uint16 height,
@@ -2141,7 +2115,7 @@ void GUI_FreeViewportSpriteCache(void)
 	GUI_Sidebar_Free();
 	free(s_creditsCaptionPlanar.pixels);
 	s_creditsCaptionPlanar.pixels = NULL;
-	for (i = 0; i < UNIT_INDEX_MAX; i++) Unit_ClearViewportKey(Unit_Get_ByIndex(i));
+	for (i = 0; i < UNIT_INDEX_MAX; i++) Unit_InvalidateSpriteAppearance(Unit_Get_ByIndex(i));
 	free(s_viewportResidentStorage);
 	s_viewportResidentStorage = NULL;
 	free(s_viewportCpuResidentStorage);
@@ -2987,7 +2961,7 @@ static void GUI_ViewportPresentPlanarSprite(const ViewportPlanarImage *entry,
 	Video_Atari_SetSpriteHighlight(0);
 }
 
-static void GUI_ViewportPlanarSprite(const uint8 *sprite, uint16 spriteID, uint8 colourHouse,
+void GUI_ViewportPlanarSprite(const uint8 *sprite, uint16 spriteID, uint8 colourHouse,
                                     int16 x, int16 y, int flags, va_list *ap,
                                     const GUI_SpriteLayers *layers, ViewportCompositeKey *key)
 {
@@ -3236,7 +3210,7 @@ present:
 }
 #endif
 
-static void GUI_DrawSpriteInternal(Screen screenID, const uint8 *sprite, int16 posX, int16 posY,
+void GUI_DrawSpriteInternal(Screen screenID, const uint8 *sprite, int16 posX, int16 posY,
                                   uint16 windowID, int flags, va_list *ap,
                                   uint8 *target, uint16 targetWidth, uint16 targetHeight)
 {
@@ -3303,7 +3277,7 @@ static void GUI_DrawSpriteInternal(Screen screenID, const uint8 *sprite, int16 p
 	if (sprite == NULL) return;
 
 #ifdef TOS
-	assert(target != NULL || windowID != 2 || !Video_Atari_CursorDirect());
+	assert((flags & DRAWSPRITE_FLAG_PAL_DEFERRED) == 0);
 #endif
 #ifdef GUI_SPRITE_PREDECODE_STATS
 	spriteOrigin = sprite;
@@ -5580,7 +5554,7 @@ void GUI_ChangeSelectionType(uint16 selectionType)
 	}
 
 	if (selectionType == SELECTIONTYPE_STRUCTURE && g_unitSelected != NULL) {
-		Unit_ClearViewportKey(g_unitSelected);
+		Unit_InvalidateSpriteAppearance(g_unitSelected);
 		g_unitSelected = NULL;
 	}
 

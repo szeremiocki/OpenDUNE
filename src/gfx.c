@@ -693,10 +693,6 @@ static struct dirty_area s_screen0_dirty_area = { 0, 0, 0, 0 };
 #ifdef GFX_STORE_DIRTY_AREA_BLOCKS
 uint32 g_dirty_blocks[200];
 static bool s_screen0_battlefield_dirty = false;
-static bool s_screen1_is_dirty = false;
-static bool s_screen1_battlefield_dirty = false;
-static struct dirty_area s_screen1_dirty_area = { 0, 0, 0, 0 };
-uint32 g_dirty_blocks_viewport[200];
 bool g_screenViewportPlanar = false;
 #endif
 #endif
@@ -930,83 +926,13 @@ void GFX_Screen_SetClean(Screen screenID)
 }
 
 #ifdef GFX_STORE_DIRTY_AREA_BLOCKS
-/**
- * Mark a rectangle dirty that is already final/ready in SCREEN_1, so it gets
- * c2p'd straight from there instead of via SCREEN_0 -- see the ST/STE
- * dirty-mark-only branch in GUI_Widget_Viewport_Draw() and the minimap
- * rectangle update in Map_UpdateMinimapPosition(). Deliberately its own
- * function/state (not a screenID case folded into GFX_Screen_SetDirty_()/
- * g_dirty_blocks above): SCREEN_1 is also used throughout the UI (dialogs,
- * mentat, factory window, ...) as a plain off-screen compositing buffer that
- * is later explicitly copied into SCREEN_0, and none of that incidental
- * SCREEN_1 traffic must ever be mistaken for "new content, safe to c2p
- * straight from SCREEN_1". Only call this once the rectangle's SCREEN_1
- * pixels are final.
- */
-void GFX_Screen_SetDirtyViewport(uint16 left, uint16 top, uint16 right, uint16 bottom)
-{
-	uint32 mask;
-
-	if (GFX_Screen_IsNativeViewportRect(left, top, right, bottom)) return;
-
-	s_screen1_is_dirty = true;
-	if (left < s_screen1_dirty_area.left) s_screen1_dirty_area.left = left;
-	if (top < s_screen1_dirty_area.top) s_screen1_dirty_area.top = top;
-	if (right > s_screen1_dirty_area.right) s_screen1_dirty_area.right = right;
-	if (bottom > s_screen1_dirty_area.bottom) s_screen1_dirty_area.bottom = bottom;
-
-	mask = (1 << ((right + 15) >> 4)) - 1;
-	mask -= (1 << (left >> 4)) - 1;
-	if (!g_screenViewportPlanar && GFX_Screen_DirtyIntersectsBattlefield(mask, top, bottom)) s_screen1_battlefield_dirty = true;
-	GFX_Screen_SetDirtyBlocks(g_dirty_blocks_viewport, mask, top, bottom);
-}
-
-bool GFX_Screen_IsDirtyViewport(void)
-{
-	return s_screen1_is_dirty;
-}
-
-struct dirty_area * GFX_Screen_GetDirtyAreaViewport(void)
-{
-	return &s_screen1_dirty_area;
-}
-
-void GFX_Screen_SetCleanViewport(void)
-{
-	s_screen1_is_dirty = false;
-	s_screen1_dirty_area.left = 0xffff;
-	s_screen1_dirty_area.top = 0xffff;
-	s_screen1_dirty_area.right = 0;
-	s_screen1_dirty_area.bottom = 0;
-	memset(g_dirty_blocks_viewport, 0, sizeof(g_dirty_blocks_viewport));
-	s_screen1_battlefield_dirty = false;
-}
-
-void GFX_Screen_ClearDirtyViewportRect(uint16 left, uint16 top, uint16 right, uint16 bottom)
-{
-	uint32 mask = ((1UL << (right >> 4)) - 1) & ~((1UL << ((left + 15) >> 4)) - 1);
-	uint16 y;
-	for (y = top; y < bottom; y++) g_dirty_blocks_viewport[y] &= ~mask;
-}
-
 void GFX_Screen_ClearDirtyBattlefield(void)
 {
 	uint16 y;
 
-	/* Partial clears leave these summaries set conservatively. */
-	if (s_screen0_battlefield_dirty && s_screen1_battlefield_dirty) {
-		for (y = 40; y < SCREEN_HEIGHT; y++) {
-			g_dirty_blocks[y] &= ~VIEWPORT_COLUMN_BITS;
-			g_dirty_blocks_viewport[y] &= ~VIEWPORT_COLUMN_BITS;
-		}
-		s_screen0_battlefield_dirty = s_screen1_battlefield_dirty = false;
-	} else if (s_screen0_battlefield_dirty) {
-		for (y = 40; y < SCREEN_HEIGHT; y++) g_dirty_blocks[y] &= ~VIEWPORT_COLUMN_BITS;
-		s_screen0_battlefield_dirty = false;
-	} else if (s_screen1_battlefield_dirty) {
-		for (y = 40; y < SCREEN_HEIGHT; y++) g_dirty_blocks_viewport[y] &= ~VIEWPORT_COLUMN_BITS;
-		s_screen1_battlefield_dirty = false;
-	}
+	if (!s_screen0_battlefield_dirty) return;
+	for (y = 40; y < SCREEN_HEIGHT; y++) g_dirty_blocks[y] &= ~VIEWPORT_COLUMN_BITS;
+	s_screen0_battlefield_dirty = false;
 }
 
 void GFX_Screen_SetViewportPlanar(bool active)

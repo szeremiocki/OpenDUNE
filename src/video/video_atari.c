@@ -234,7 +234,6 @@ static volatile bool s_fpsReset = true;
 
 typedef enum DirtySweepKind {
 	DIRTY_SWEEP_LEGACY,
-	DIRTY_SWEEP_VIEWPORT,
 	DIRTY_SWEEP_REPAINT,
 	DIRTY_SWEEP_COUNT
 } DirtySweepKind;
@@ -320,7 +319,6 @@ static void Video_Atari_DirtySweepEndTick(void)
 	uint32 now, elapsed, total = 0, pixels = 0, average, coverage;
 	int kind;
 	const DirtySweepStats *legacy = &s_sweepPeriod[DIRTY_SWEEP_LEGACY];
-	const DirtySweepStats *viewport = &s_sweepPeriod[DIRTY_SWEEP_VIEWPORT];
 	const DirtySweepStats *repaint = &s_sweepPeriod[DIRTY_SWEEP_REPAINT];
 
 	if (!s_curDirect) return;
@@ -344,7 +342,6 @@ static void Video_Atari_DirtySweepEndTick(void)
 	coverage = average * 1000 / (SCREEN_WIDTH * SCREEN_HEIGHT);
 	Warning("dirty-c2p %lums: ticks=%lu active=%lu idle=%lu px=%lu avg/tick=%lu frame=%lu.%lu%% peak=%lu\n"
 	        "  legacy: ticks=%lu calls=%lu px=%lu avg/active=%lu peak=%lu\n"
-	        "  viewport: ticks=%lu calls=%lu px=%lu avg/active=%lu peak=%lu\n"
 	        "  repaint: ticks=%lu calls=%lu px=%lu avg/active=%lu peak=%lu\n",
 	        (unsigned long)elapsed, (unsigned long)s_sweepTicks,
 	        (unsigned long)s_sweepActive, (unsigned long)(s_sweepTicks - s_sweepActive),
@@ -352,15 +349,13 @@ static void Video_Atari_DirtySweepEndTick(void)
 	        (unsigned long)(coverage / 10), (unsigned long)(coverage % 10), (unsigned long)s_sweepPeak,
 	        (unsigned long)legacy->ticks, (unsigned long)legacy->calls, (unsigned long)legacy->pixels,
 	        (unsigned long)(legacy->ticks != 0 ? legacy->pixels / legacy->ticks : 0), (unsigned long)legacy->peak,
-	        (unsigned long)viewport->ticks, (unsigned long)viewport->calls, (unsigned long)viewport->pixels,
-	        (unsigned long)(viewport->ticks != 0 ? viewport->pixels / viewport->ticks : 0), (unsigned long)viewport->peak,
 	        (unsigned long)repaint->ticks, (unsigned long)repaint->calls, (unsigned long)repaint->pixels,
 	        (unsigned long)(repaint->ticks != 0 ? repaint->pixels / repaint->ticks : 0), (unsigned long)repaint->peak);
-	if (viewport->pixels != 0) {
-		Warning("  vp-area: field=%lu minimap=%lu other=%lu\n"
-		        "  vp-field row-px: %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu\n"
-		        "  vp-field mask-union: %05lx %05lx %05lx %05lx %05lx %05lx %05lx %05lx %05lx %05lx\n"
-		        "  vp-field widest-mask: %05lx %05lx %05lx %05lx %05lx %05lx %05lx %05lx %05lx %05lx\n",
+	if (legacy->pixels != 0) {
+		Warning("  legacy bands: field=%lu minimap=%lu other=%lu\n"
+		        "  field row-px: %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu\n"
+		        "  field mask-union: %05lx %05lx %05lx %05lx %05lx %05lx %05lx %05lx %05lx %05lx\n"
+		        "  field widest-mask: %05lx %05lx %05lx %05lx %05lx %05lx %05lx %05lx %05lx %05lx\n",
 		        (unsigned long)s_sweepFieldPixels, (unsigned long)s_sweepMinimapPixels, (unsigned long)s_sweepOtherPixels,
 		        (unsigned long)s_sweepRowPixels[0], (unsigned long)s_sweepRowPixels[1], (unsigned long)s_sweepRowPixels[2],
 		        (unsigned long)s_sweepRowPixels[3], (unsigned long)s_sweepRowPixels[4], (unsigned long)s_sweepRowPixels[5],
@@ -3726,9 +3721,6 @@ void Video_Atari_EndModalPage(void)
 {
 	Video_Atari_SelectModalTarget(s_modalGameplayPage);
 	GFX_Screen_SetClean(SCREEN_0);
-#ifdef GFX_STORE_DIRTY_AREA_BLOCKS
-	GFX_Screen_SetCleanViewport();
-#endif
 #ifndef ATARI_ST_ONLY
 	s_screen_needrepaint = false;
 #endif
@@ -6761,13 +6753,9 @@ bool Video_Atari_ShiftPlanar(int16 x, int16 y, uint16 width, uint16 height, int1
 #if defined(GFX_STORE_DIRTY_AREA_BLOCKS) && !defined(ATARI_ST_ONLY)
 /**
  * Convert a set of 16px-block dirty masks (one word per scanline, indexed
- * from row 0 like g_dirty_blocks[]/g_dirty_blocks_viewport[]) to the planar
+ * from row 0 like g_dirty_blocks[]) to the planar
  * screen, for rows [top, bottom). screen/data must already point at row
- * top. This is the same band-batching + run-splitting c2p sweep
- * Video_Tick() runs over SCREEN_0's dirty blocks, factored out so the
- * viewport's independent SCREEN_1-sourced sweep (see g_dirty_blocks_viewport
- * in gfx.h) gets it -- and any future tuning of it -- unchanged, with no
- * awareness of which screen it is converting from needed on either side.
+ * top.
  */
 static void Video_Atari_C2P_ConvertBlocks(uint8 *screen, uint8 *data, const uint32 *blocks,
 	uint16 top, uint16 bottom, DirtySweepKind kind)
@@ -6934,12 +6922,6 @@ void Video_Tick(void)
 #endif
 		GFX_Screen_SetClean(SCREEN_0);
 	}
-#ifdef GFX_STORE_DIRTY_AREA_BLOCKS
-	if (GFX_Screen_IsDirtyViewport()) {
-		Video_Atari_ReportUnpublishedRows("viewport", g_dirty_blocks_viewport, GFX_Screen_GetDirtyAreaViewport());
-		GFX_Screen_SetCleanViewport();
-	}
-#endif
 #else
 	if (GFX_Screen_IsDirty(SCREEN_0) || s_screen_needrepaint) {
 		struct dirty_area * area;
@@ -7119,29 +7101,6 @@ void Video_Tick(void)
 #endif
 		s_screen_needrepaint = false;
 	}
-
-#ifdef GFX_STORE_DIRTY_AREA_BLOCKS
-	/* Independent of the SCREEN_0 sweep above: the viewport rectangle's
-	 * tiles/sprites are drawn straight into SCREEN_1 and only raise their
-	 * own g_dirty_blocks_viewport bits (see GUI_Widget_Viewport_Draw() and
-	 * GFX_Screen_SetDirtyViewport()), so this can and does fire on ticks
-	 * where SCREEN_0 has nothing new (e.g. scrolling into already-explored,
-	 * unchanging terrain touches no sidebar/topbar pixel). Only reachable
-	 * with Video_Atari_CursorDirect(), i.e. ST/STE -- TT/Falcon still copy
-	 * the viewport into SCREEN_0 the old way and never dirty this. */
-	if (GFX_Screen_IsDirtyViewport()) {
-		struct dirty_area *vpArea = GFX_Screen_GetDirtyAreaViewport();
-
-		if (vpArea->top < vpArea->bottom) {
-			uint8 *vpData = (uint8 *)GFX_Screen_Get_ByIndex(SCREEN_1) + vpArea->top * SCREEN_WIDTH;
-			uint8 *vpScreen = Video_Atari_PlanarBase() + vpArea->top * (SCREEN_WIDTH >> 1);
-
-			Video_Atari_C2P_ConvertBlocks(vpScreen, vpData, g_dirty_blocks_viewport,
-				vpArea->top, vpArea->bottom, DIRTY_SWEEP_VIEWPORT);
-		}
-		GFX_Screen_SetCleanViewport();
-	}
-#endif
 
 l_overlays:
 #endif /* ATARI_ST_ONLY */

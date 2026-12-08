@@ -524,7 +524,7 @@ typedef uint32_t uint32;
 #define max(a,b) ((a) > (b) ? (a) : (b))
 #define UNIT_INDEX_MAX 1
 #define Unit_Get_ByIndex(i) (i)
-#define Unit_ClearViewportKey(unit) ((void)(unit))
+#define Unit_InvalidateSpriteAppearance(unit) ((void)(unit))
 #define GUI_Sidebar_Free() ((void)0)
 /* TYPES */
 typedef struct ViewportSpriteMask {
@@ -654,15 +654,15 @@ int main(int argc, char **argv) {
         script = (ROOT / "src/script/unit.c").read_text()
         save = (ROOT / "src/saveload/unit.c").read_text()
         for name in ("Unit_SetOrientation", "Unit_SetAction", "Unit_Damage", "Unit_EnterStructure"):
-            self.assertIn("Unit_ClearViewportKey(", function(unit, name), name)
+            self.assertIn("Unit_InvalidateSpriteAppearance(", function(unit, name), name)
         update = function(unit, "Unit_UpdateMap")
-        self.assertIn("ViewportCompositeKey_Clear(&unit->viewportKey)", update)
-        self.assertNotIn("Unit_ClearViewportKey(", update)
+        self.assertIn("GFX_InvalidateUnitSprite(unit->renderState)", update)
+        self.assertNotIn("Unit_InvalidateSpriteAppearance(", update)
         for name in ("GameLoop_Unit", "Unit_Rotate", "Unit_SetPosition", "Unit_StartMovement",
                      "Unit_Deviate", "Unit_Deviation_Decrease"):
             self.assertIn("Unit_UpdateMap(", function(unit, name), name)
         for name in ("Unit_Load", "UnitNew_Load"):
-            self.assertIn("Unit_ClearViewportKey(u)", function(save, name))
+            self.assertIn("Unit_InvalidateSpriteAppearance(u)", function(save, name))
         for name in ("Script_Unit_SetSprite", "Script_Unit_IdleAction"):
             self.assertIn("Unit_PrepareSpriteChange(", function(script, name))
             self.assertIn("Unit_UpdateMap(update, u)", function(script, name))
@@ -678,6 +678,8 @@ int main(int argc, char **argv) {
 #include "src/pool/unit.h"
 #include "src/pool/house.h"
 #include "src/gui/gui.h"
+#include "src/gui/viewport_key.h"
+/* RENDER STATE */
 UnitInfo g_table_unitInfo[UNIT_MAX];
 const ActionInfo g_table_actionInfo[ACTION_MAX] = {
     [ACTION_GUARD] = {.switchType = 1},
@@ -733,10 +735,16 @@ void Map_UpdateAround(uint16 radius, tile32 position, Unit *unit, uint8 operatio
 /* PRODUCTION */
 static void warm(Unit *unit) {
     assert(unit->o.index < UNIT_INDEX_MAX);
-    unit->viewportKey.main = 111;
+    ViewportCompositeKey *key = unit->renderState;
+    if (key == NULL) key = GFX_UnitSpriteKey(unit);
+    assert(key != NULL);
+    key->main = 111;
     unit->viewportBoundsWidth = 16;
 }
-static bool valid(Unit *unit) { return unit->viewportKey.main != 0; }
+static bool valid(Unit *unit) {
+    const ViewportCompositeKey *key = unit->renderState;
+    return key != NULL && key->main != 0;
+}
 int main(void) {
     g_table_unitInfo[UNIT_TANK].indexStart = 20;
     g_table_unitInfo[UNIT_TANK].indexEnd = 101;
@@ -840,7 +848,11 @@ int main(void) {
 }
 """
         tile = (ROOT / "src/tile.c").read_text()
+        atari = (ROOT / "src/gui/sprite_atari.c").read_text()
+        harness = harness.replace("/* RENDER STATE */", function(atari, "GFX_UnitSpriteKey"))
         implementations = [
+            function((ROOT / "src/gui/sprite_atari.c").read_text(), "GFX_InvalidateUnitSprite"),
+            function((ROOT / "src/gui/viewport.c").read_text(), "GUI_Widget_Viewport_InvalidateUnitBounds"),
             function(pool, "Unit_Init"),
             function(pool, "Unit_Allocate"), function(pool, "Unit_Free"),
             function(tile, "Orientation_Orientation256ToOrientation8"),
@@ -909,9 +921,9 @@ int main(void) {
                             str(source), "-o", str(binary)], check=True)
             subprocess.run([str(binary)], check=True)
 
-    def test_viewport_bypasses_harvester_keys(self):
+    def test_viewport_passes_sprite_owner(self):
         viewport = (ROOT / "src/gui/viewport.c").read_text()
-        start = viewport.index("\t\t\tspriteFlags |= DRAWSPRITE_FLAG_LAYERS;")
+        start = viewport.index("\t\t\tif (spriteFlags & DRAWSPRITE_FLAG_PAL) {")
         end = viewport.index("\n\t\t}\n\n\t\tg_dirtyUnitCount", start)
         flags = "\n".join(line for line in (ROOT / "src/gui/gui.h").read_text().splitlines()
                           if line.startswith("#define DRAWSPRITE_FLAG_"))
@@ -921,26 +933,21 @@ int main(void) {
 #include <stdint.h>
 #include <stddef.h>
 #include <stdarg.h>
+typedef uint8_t uint8;
 typedef uint32_t uint32;
 /* KEY TYPE */
 /* FLAGS */
-enum { UNIT_HARVESTER = 16, SCREEN_ACTIVE = 0 };
+enum { UNIT_HARVESTER = 16 };
 typedef struct { struct { unsigned type; } o; ViewportCompositeKey viewportKey; } Unit;
-static uint8_t sprite, *g_sprites[] = {&sprite}, paletteHouse[16], g_paletteMapping2[256];
-static ViewportCompositeKey *expectedKey;
+static uint8_t paletteHouse[16], g_paletteMapping2[256];
+static Unit *expectedOwner;
 static unsigned calls;
-static void GUI_DrawSprite(int screen, const uint8_t *body, unsigned index, unsigned house,
-                           int x, int y, int window, int flags, ...) {
-    assert(screen == SCREEN_ACTIVE && body == &sprite && !index && !house);
-    assert(x == 64 && y == 60 && window == 2);
-    assert(flags & DRAWSPRITE_FLAG_LAYERS);
+static void GUI_DrawViewportSprite(unsigned index, unsigned house, int x, int y,
+                                  int flags, const unsigned *layers, Unit *owner, ...) {
+    assert(!index && !house && x == 64 && y == 60 && layers != NULL);
     va_list ap;
-    va_start(ap, flags);
-    assert(va_arg(ap, const unsigned *) != NULL);
-#ifdef TOS
-    assert(flags & DRAWSPRITE_FLAG_VIEWPORT_KEY);
-    assert(va_arg(ap, ViewportCompositeKey *) == expectedKey);
-#endif
+    va_start(ap, owner);
+    assert(owner == expectedOwner);
     if (flags & DRAWSPRITE_FLAG_PAL) assert(va_arg(ap, uint8_t *) == paletteHouse);
     assert(va_arg(ap, uint8_t *) == g_paletteMapping2);
     assert(va_arg(ap, int) == 1);
@@ -958,7 +965,7 @@ int main(void) {
     for (unsigned type = 0; type < 2; type++) {
         unit.o.type = type ? UNIT_HARVESTER : 9;
         unit.viewportKey.main = 111;
-        expectedKey = type ? NULL : &unit.viewportKey;
+        expectedOwner = &unit;
         submit(&unit, 0);
         submit(&unit, DRAWSPRITE_FLAG_PAL);
         assert(unit.viewportKey.main == 111);
@@ -1094,13 +1101,14 @@ typedef struct {
     int8 spriteOffset;
     struct { int8 speed, target, current; } orientation[2];
     ViewportCompositeKey viewportKey;
+    void *renderState;
 } Unit;
 static Unit *g_unitSelected, *drawUnit;
 static Unit pool[UNIT_INDEX_MAX];
 static Unit *Unit_Get_ByIndex(uint16 index) {
     assert(index < UNIT_INDEX_MAX); return &pool[index];
 }
-static void Unit_ClearViewportKey(Unit *unit) {
+static void Unit_InvalidateSpriteAppearance(Unit *unit) {
     ViewportCompositeKey_Clear(&unit->viewportKey);
 }
 /* FLAGS */
@@ -1290,10 +1298,9 @@ static void Video_Atari_EncodePlanar(const uint8 *src, uint16 *dst, uint16 width
 /* BLITTER */
 /* LOOKUP */
 static ViewportCompositeKey *draw_key(void) {
-    if (drawUnit == NULL) return NULL;
-    Unit *u = drawUnit;
-    /* KEY POLICY */
-    return viewportKey;
+    Unit *unit = drawUnit;
+    if (unit != NULL) unit->renderState = &unit->viewportKey;
+    return GFX_UnitSpriteKey(unit);
 }
 static bool draw(const uint8 *sprite, int16 x, int16 y, int flags, ...) {
     va_list ap;
@@ -1616,7 +1623,7 @@ static void check_unit_keys(void) {
     unit.o.index = 20;
     other.o.index = 21;
     int flags = DRAWSPRITE_FLAG_CENTER | DRAWSPRITE_FLAG_WIDGETPOS;
-    Unit_ClearViewportKey(&unit);
+    Unit_InvalidateSpriteAppearance(&unit);
     check_unit_key(&unit, 111, 0, flags, false, 0, false, NULL, 1);
     for (unsigned blitter = 0; blitter < 2; blitter++)
         for (int x = -48; x < 48; x++) {
@@ -1632,7 +1639,7 @@ static void check_unit_keys(void) {
         layers.layer[i].offsetX = -14 + i;
         layers.layer[i].offsetY = 7 - i;
     }
-    Unit_ClearViewportKey(&unit);
+    Unit_InvalidateSpriteAppearance(&unit);
     check_unit_key(&unit, 112, 2, flags | 3, true, -17, false, &layers, 1);
     for (unsigned blitter = 0; blitter < 2; blitter++)
         for (int x = -32; x < 32; x++)
@@ -1643,12 +1650,12 @@ static void check_unit_keys(void) {
         layers.layer[i].flags ^= 3;
         layers.layer[i].offsetX++;
         layers.layer[i].offsetY--;
-        Unit_ClearViewportKey(&unit);
+        Unit_InvalidateSpriteAppearance(&unit);
         check_unit_key(&unit, 112, 2, flags | 3, true, 10, false, &layers, 1);
     }
     /* External appearance events clear keys; preparation does not rediscover them. */
     layers.count = 0;
-    Unit_ClearViewportKey(&unit);
+    Unit_InvalidateSpriteAppearance(&unit);
     check_unit_key(&unit, 111, 0, flags, false, 1, false, &layers, 1);
     layers.count = 1;
     layers.layer[0].spriteID = 6;
@@ -1656,38 +1663,38 @@ static void check_unit_keys(void) {
     layers.layer[0].flags = 0;
     layers.layer[0].offsetX = layers.layer[0].offsetY = 0;
     g_unitSelected = &unit;
-    Unit_ClearViewportKey(&unit);
+    Unit_InvalidateSpriteAppearance(&unit);
     check_unit_key(&unit, 111, 0, flags, false, 1, false, &layers, 1);
     check_unit_key(&unit, 111, 0, flags, false, 2, false, &layers, 0);
     g_unitSelected = &other;
-    Unit_ClearViewportKey(&unit);
-    Unit_ClearViewportKey(&other);
+    Unit_InvalidateSpriteAppearance(&unit);
+    Unit_InvalidateSpriteAppearance(&other);
     check_unit_key(&other, 111, 0, flags, false, 1, false, &layers, 1);
     layers.count = 0;
     check_unit_key(&unit, 111, 0, flags, false, 1, false, &layers, 1);
     g_unitSelected = NULL;
-    Unit_ClearViewportKey(&other);
+    Unit_InvalidateSpriteAppearance(&other);
     check_unit_key(&other, 111, 0, flags, false, 1, false, &layers, 1);
     assert(unit.viewportKey.main == other.viewportKey.main);
     /* Explicit invalidation rebuilds changed layer identities. */
     unit.actionID = ACTION_HARVEST;
     unit.o.position.x = unit.o.position.y = 0;
-    Unit_ClearViewportKey(&unit);
+    Unit_InvalidateSpriteAppearance(&unit);
     check_unit_key(&unit, 111, 0, flags, false, 1, false, &layers, 1);
-    Unit_ClearViewportKey(&unit);
+    Unit_InvalidateSpriteAppearance(&unit);
     layers.count = 1;
     layers.layer[0].spriteID = 223;
     check_unit_key(&unit, 111, 0, flags, false, 1, false, &layers, 1);
-    Unit_ClearViewportKey(&unit);
+    Unit_InvalidateSpriteAppearance(&unit);
     check_unit_key(&unit, 111, 0, flags, false, 1, false, &layers, 1);
     unit.o.position.x = 256;
-    Unit_ClearViewportKey(&unit);
+    Unit_InvalidateSpriteAppearance(&unit);
     check_unit_key(&unit, 111, 0, flags, false, 1, false, &layers, 1);
-    Unit_ClearViewportKey(&unit);
+    Unit_InvalidateSpriteAppearance(&unit);
     layers.count = 0;
     check_unit_key(&unit, 111, 0, flags, false, 1, false, &layers, 1);
     unit.spriteOffset = -1;
-    Unit_ClearViewportKey(&unit);
+    Unit_InvalidateSpriteAppearance(&unit);
     check_unit_key(&unit, 111, 0, flags, false, 1, false, &layers, 1);
     /* Switching render paths patches phase without rebuilding or moving tails. */
     for (unsigned i = 0; i < 32; i++) {
@@ -2314,19 +2321,19 @@ int main(int argc, char **argv) {
     unit.o.index = 20;
     twin.o.index = 21;
     drawUnit = &unit;
-    Unit_ClearViewportKey(drawUnit);
+    Unit_InvalidateSpriteAppearance(drawUnit);
     before = keyBuilds;
     for (int phase = 0; phase < 16; phase++)
         check(1, 64 + phase, 60, DRAWSPRITE_FLAG_CENTER | DRAWSPRITE_FLAG_WIDGETPOS, false);
     assert(keyBuilds == before + 1);
-    Unit_ClearViewportKey(drawUnit);
+    Unit_InvalidateSpriteAppearance(drawUnit);
     layers.count = 1;
     layers.layer[0].spriteID = 6;
     layers.layer[0].colourHouse = GUI_SPRITE_COLOUR_EMBEDDED;
     layers.layer[0].flags = 0;
     layers.layer[0].offsetX = layers.layer[0].offsetY = 0;
     g_unitSelected = &unit;
-    Unit_ClearViewportKey(&unit);
+    Unit_InvalidateSpriteAppearance(&unit);
     check_layers(&layers, 64, 50, 0);
     before = keyBuilds;
     for (int phase = 0; phase < 16; phase++) check_layers(&layers, 64 + phase, 50, 0);
@@ -2376,9 +2383,8 @@ int main(int argc, char **argv) {
 """
         harness = harness.replace("/* FLAGS */", flags).replace("/* LAYER TYPES */", layer_types + "\n" + sprite_bounds_type())
         harness = harness.replace("/* KEY TYPE */", (ROOT / "src/gui/viewport_key.h").read_text())
-        key_policy = next(line.strip() for line in (ROOT / "src/gui/viewport.c").read_text().splitlines()
-                          if "ViewportCompositeKey *viewportKey =" in line)
-        harness = harness.replace("/* KEY POLICY */", key_policy)
+        key_policy = function((ROOT / "src/gui/sprite_atari.c").read_text(), "GFX_UnitSpriteKey")
+        harness = harness.replace("static ViewportCompositeKey *draw_key", key_policy + "\nstatic ViewportCompositeKey *draw_key")
         harness = harness.replace("/* CACHE */", blit_plan_type() + cache)
         harness = harness.replace("/* FREE */", inactive_display_list() + function(gui, "GUI_FreeViewportSpriteCache"))
         harness = harness.replace("/* PLANAR SCOPE */", function(gui, "GUI_SetViewportPlanar"))
@@ -2459,8 +2465,7 @@ int main(int argc, char **argv) {
 
     def test_layered_dispatch_and_mandatory_planar(self):
         gui = (ROOT / "src/gui/gui.c").read_text()
-        viewport = (ROOT / "src/gui/viewport.c").read_text()
-        viewport_flags = re.search(r"(?:int|uint16) spriteFlags = 0;", viewport).group()
+        atari = (ROOT / "src/gui/sprite_atari.c").read_text()
         header = (ROOT / "src/gui/gui.h").read_text()
         flags = "\n".join(line for line in header.splitlines()
                           if line.startswith(("#define DRAWSPRITE_FLAG_", "#define GUI_SPRITE_")))
@@ -2477,20 +2482,31 @@ typedef int16_t int16;
 typedef uint32_t uint32;
 typedef int Screen;
 /* KEY TYPE */
-typedef struct { uint16 index; ViewportCompositeKey viewportKey; } Unit;
+enum { UNIT_HARVESTER = 16, UNIT_INDEX_MAX = 2 };
+typedef struct Unit {
+    struct { uint16 type, index; } o;
+    void *renderState;
+    uint8 viewportBoundsWidth;
+} Unit;
 #define SCREEN_0 0
+#define SCREEN_ACTIVE activeScreen
+#define GFX_Screen_IsActive(screen) ((screen) == activeScreen)
+#define VIDEO_ATARI_DISPLAY_SPRITE_BYTES 1
 #define VARIABLE_NOT_USED(x) ((void)(x))
 /* FLAGS */
 /* LAYER TYPES */
-static uint8 assets[4], *g_sprites[4], screen[2], bodyPalette[16], remap[256];
+static uint8 assets[4], *g_sprites[4], bodyPalette[16], remap[256];
 static GUI_SpriteLayers layers;
+static Screen activeScreen;
 static bool cached;
-static unsigned attempts, draws;
+static unsigned attempts, draws, checks;
 static Unit unit;
-static bool withUnit, withKeyArg;
-static void GUI_Widget_Viewport_InvalidateSpriteDamage(void) {}
-static uint8 *GFX_Screen_Get_ByIndex(Screen id) { return screen + id; }
+static bool withUnit;
 static bool Video_Atari_CursorDirect(void) { return cached; }
+static void Video_Atari_DisplayListCheck(int bytes) {
+    assert(bytes == VIDEO_ATARI_DISPLAY_SPRITE_BYTES);
+    checks++;
+}
 #ifdef TOS
 static bool GUI_Sidebar_Active(void) { return false; }
 static void GUI_Sidebar_Sprite(const uint8 *sprite, uint16 id, int16 x, int16 y,
@@ -2505,10 +2521,12 @@ static void GUI_ViewportPlanarSprite(const uint8 *sprite, uint16 id, uint8 house
                                     const GUI_SpriteLayers *composition, ViewportCompositeKey *key) {
     attempts++;
     assert(sprite == g_sprites[0] && id == 0 && house == 1);
-    assert(x == 50 && y == 60 && !(flags & DRAWSPRITE_FLAG_LAYERS));
+    assert(x == 50 && y == 60 && (flags & DRAWSPRITE_FLAG_REMAP));
     assert(composition == &layers);
-    assert(key == (withUnit ? &unit.viewportKey : NULL));
-    assert(!(flags & DRAWSPRITE_FLAG_VIEWPORT_KEY));
+    if (withUnit && unit.o.type != UNIT_HARVESTER)
+        assert(key != NULL && key == unit.renderState);
+    else
+        assert(key == NULL);
     assert(va_arg(*ap, uint8 *) == bodyPalette);
     assert(va_arg(*ap, uint8 *) == remap && va_arg(*ap, int) == 1);
 }
@@ -2518,8 +2536,7 @@ static void GUI_DrawSpriteInternal(Screen screenID, const uint8 *sprite, int16 x
     unsigned id = draws++;
     assert(id < 4 && sprite == g_sprites[id] && windowID == 2);
     assert(screenID == 0 || screenID == 1);
-    assert(!target && !width && !height &&
-           !(flags & (DRAWSPRITE_FLAG_LAYERS | DRAWSPRITE_FLAG_VIEWPORT_KEY)));
+    assert(!target && !width && !height);
     if (id == 0) {
         assert(x == 50 && y == 60);
         assert(va_arg(*ap, uint8 *) == bodyPalette);
@@ -2533,17 +2550,9 @@ static void GUI_DrawSpriteInternal(Screen screenID, const uint8 *sprite, int16 x
 }
 /* DRAW */
 static void draw_body(Screen screenID, int flags) {
-#ifdef TOS
-    if (withKeyArg) {
-        GUI_DrawSprite(screenID, g_sprites[0], 0, 1, 50, 60, 2,
-                       flags | DRAWSPRITE_FLAG_VIEWPORT_KEY, &layers,
-                       withUnit ? &unit.viewportKey : (ViewportCompositeKey *)NULL,
-                       bodyPalette, remap, 1);
-        return;
-    }
-#endif
-    GUI_DrawSprite(screenID, g_sprites[0], 0, 1, 50, 60, 2,
-                   flags, &layers, bodyPalette, remap, 1);
+    activeScreen = screenID;
+    GUI_DrawViewportSprite(0, 1, 50, 60, flags, &layers,
+                           withUnit ? &unit : NULL, bodyPalette, remap, 1);
 }
 int main(void) {
     for (unsigned i = 0; i < 4; i++) g_sprites[i] = assets + i;
@@ -2555,44 +2564,64 @@ int main(void) {
         layers.layer[i].offsetY = -14 + i * 3;
         layers.layer[i].flags = i == 1 ? DRAWSPRITE_FLAG_PAL | DRAWSPRITE_FLAG_RTL : 0;
     }
-    /* VIEWPORT FLAGS */
-    spriteFlags |= DRAWSPRITE_FLAG_CENTER | DRAWSPRITE_FLAG_WIDGETPOS |
+    int flags = DRAWSPRITE_FLAG_CENTER | DRAWSPRITE_FLAG_WIDGETPOS |
                    DRAWSPRITE_FLAG_PAL | DRAWSPRITE_FLAG_REMAP;
-    spriteFlags |= DRAWSPRITE_FLAG_LAYERS;
-    assert(spriteFlags & DRAWSPRITE_FLAG_LAYERS);
-    int flags = spriteFlags;
     for (unsigned variant = 0; variant < 3; variant++) {
-        withUnit = variant == 1;
-        withKeyArg = variant != 0;
-        draws = attempts = 0;
+        withUnit = variant != 0;
+        unit.o.type = variant == 2 ? UNIT_HARVESTER : 0;
+        draws = attempts = checks = 0;
         cached = true;
         draw_body(0, flags);
 #ifdef TOS
-        assert(attempts == 1 && draws == 0);
+        assert(attempts == 1 && draws == 0 && checks == 1);
 #else
-        assert(attempts == 0 && draws == 4);
+        assert(attempts == 0 && draws == 4 && checks == 0);
 #endif
-        draws = attempts = 0;
+        draws = attempts = checks = 0;
         cached = false;
+#ifdef ATARI_ST_ONLY
         draw_body(0, flags);
-        assert(draws == 4);
-        draws = attempts = 0;
+        assert(attempts == 1 && draws == 0 && checks == 1);
+#else
         draw_body(1, flags);
-        assert(attempts == 0 && draws == 4);
+        assert(attempts == 0 && draws == 4 && checks == 0);
+#endif
     }
+#ifdef TOS
+    ViewportCompositeKey *key = GFX_UnitSpriteKey(&(Unit){0});
+    key->main = 123;
+    key->slotHint = 2;
+    unit = (Unit){0};
+    assert(GFX_UnitSpriteKey(&unit) == key);
+    assert(!key->main && !key->slotHint);
+    key->main = 123;
+    key->slotHint = 2;
+    unit.viewportBoundsWidth = 8;
+    GFX_InvalidateUnitSprite(unit.renderState);
+    assert(!key->main && !key->slotHint && unit.renderState == key);
+    assert(unit.viewportBoundsWidth == 8);
+#endif
     return 0;
 }
 """
         harness = harness.replace("/* FLAGS */", flags).replace("/* LAYER TYPES */", layer_types)
-        harness = harness.replace("/* VIEWPORT FLAGS */", viewport_flags)
         harness = harness.replace("/* KEY TYPE */", (ROOT / "src/gui/viewport_key.h").read_text())
-        harness = harness.replace("/* DRAW */", function(gui, "GUI_DrawSprite"))
+        draw = "\n".join([
+            "#ifdef TOS", function(atari, "GUI_DrawSprite"),
+            function(atari, "GFX_InvalidateUnitSprite"),
+            function(atari, "GFX_UnitSpriteKey"),
+            "#else", function(gui, "GUI_DrawSprite"), "#endif",
+            "#ifndef ATARI_ST_ONLY", function(gui, "GUI_DrawViewportSpriteChunky"), "#endif",
+            "#ifdef TOS", function(atari, "GUI_DrawViewportSprite"),
+            "#else", function(gui, "GUI_DrawViewportSprite"), "#endif",
+        ])
+        harness = harness.replace("/* DRAW */", draw)
         with tempfile.TemporaryDirectory(prefix="viewport-layer-dispatch-") as directory:
             source = Path(directory) / "test.c"
             binary = Path(directory) / "test"
             source.write_text(harness)
             compiler = shlex.split(os.environ.get("CC", "cc"))
-            for defines in ([], ["-DTOS"]):
+            for defines in ([], ["-DTOS"], ["-DTOS", "-DATARI_ST_ONLY"]):
                 subprocess.run([*compiler, "-std=c99", "-O2", "-Wall", "-Wextra",
                                 "-Werror", "-Wno-unused-function", *defines,
                                 str(source), "-o", str(binary)], check=True)

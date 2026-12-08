@@ -326,6 +326,12 @@ static bool GUI_Widget_Viewport_SpriteDamageFree(int16 left, int16 top, int16 ri
 	return true;
 }
 
+void GUI_Widget_Viewport_InvalidateUnitBounds(Unit *unit)
+{
+	/* Zero width marks the entire cached rectangle as unusable. */
+	unit->viewportBoundsWidth = 0;
+}
+
 /* Same bounds GUI_ViewportPlanarSprite() hands to ShouldDrawSprite() for a
  * centred, widget-positioned unit with layers. */
 static void GUI_Widget_Viewport_UpdateUnitBounds(Unit *unit, uint16 index, int flags,
@@ -1277,29 +1283,6 @@ void Viewport_EagerReport(void)
 #define Viewport_CountEager(a,b) do { (void)(a); (void)(b); } while (0)
 #endif
 
-#ifdef GFX_STORE_DIRTY_AREA_BLOCKS
-static void GUI_Widget_Viewport_SetDirtyColumns(uint16 columns, uint16 y)
-{
-	uint16 column = 0;
-
-	while (columns != 0) {
-		uint16 first;
-
-		while ((columns & 1) == 0) {
-			columns >>= 1;
-			column++;
-		}
-		first = column;
-		do {
-			columns >>= 1;
-			column++;
-		} while ((columns & 1) != 0);
-
-		GFX_Screen_SetDirtyViewport(first << 4, y, column << 4, y + 16);
-	}
-}
-#endif
-
 #ifdef TOS
 /* Placement tint state: the footprint last drawn, in viewport pixels. */
 static bool s_placeTintShown, s_placeTintInvalid;
@@ -1511,10 +1494,8 @@ void GUI_Widget_Viewport_Draw(bool forceRedraw, bool hasScrolled, bool planarShi
 	uint16 oldWidgetID;
 	static int16 minX[10];
 	static int16 maxX[10];
-#ifdef GFX_STORE_DIRTY_AREA_BLOCKS
-	static uint16 dirtyColumns[10];
-	bool directViewport = Video_Atari_CursorDirect();
-	bool planarViewport = directViewport;
+#ifdef TOS
+	bool planarViewport = Video_Atari_CursorDirect();
 	assert(!planarViewport || (!drawToMainScreen && GFX_PlanarTilesReady() && GUI_ViewportSpriteCacheReady()));
 	trackCopyDamage = !planarViewport;
 	if (planarViewport != s_viewportWasPlanar || (planarViewport && hasScrolled && !planarShifted)) {
@@ -1532,9 +1513,6 @@ void GUI_Widget_Viewport_Draw(bool forceRedraw, bool hasScrolled, bool planarShi
 	if (trackCopyDamage) {
 		memset(minX, 0xF, sizeof(minX));
 		memset(maxX, 0, sizeof(maxX));
-#ifdef GFX_STORE_DIRTY_AREA_BLOCKS
-		memset(dirtyColumns, 0, sizeof(dirtyColumns));
-#endif
 	}
 
 #ifdef TOS
@@ -1585,9 +1563,6 @@ void GUI_Widget_Viewport_Draw(bool forceRedraw, bool hasScrolled, bool planarShi
 					if (trackCopyDamage) {
 						if (maxX[y] < x) maxX[y] = x;
 						if (minX[y] > x) minX[y] = x;
-#ifdef GFX_STORE_DIRTY_AREA_BLOCKS
-						dirtyColumns[y] |= 1u << x;
-#endif
 					}
 					updateDisplay = true;
 				}
@@ -1601,9 +1576,6 @@ void GUI_Widget_Viewport_Draw(bool forceRedraw, bool hasScrolled, bool planarShi
 					if (trackCopyDamage) {
 						if (maxX[y] < x) maxX[y] = x;
 						if (minX[y] > x) minX[y] = x;
-#ifdef GFX_STORE_DIRTY_AREA_BLOCKS
-						dirtyColumns[y] |= 1u << x;
-#endif
 					}
 				}
 
@@ -1645,7 +1617,6 @@ void GUI_Widget_Viewport_Draw(bool forceRedraw, bool hasScrolled, bool planarShi
 	while (true) {
 #endif
 		Unit *u;
-		uint8 *sprite;
 
 #ifdef TOS
 		u = Unit_Get_ByIndex(i);
@@ -1674,18 +1645,15 @@ void GUI_Widget_Viewport_Draw(bool forceRedraw, bool hasScrolled, bool planarShi
 			uint16 id = g_table_unitInfo[u->o.type].groundSpriteID;
 			const tile32 positions[] = {u->o.position, u->targetLast, u->targetPreLast};
 			uint16 j;
-			sprite = g_sprites[id];
 			for (j = 0; j < lengthof(positions); j++) {
 				if (Map_IsPositionInViewport(positions[j], &x, &y))
-					GUI_DrawSprite(SCREEN_ACTIVE, sprite, id, GUI_SPRITE_COLOUR_EMBEDDED, x, y, 2,
-					    DRAWSPRITE_FLAG_BLUR | DRAWSPRITE_FLAG_WIDGETPOS | DRAWSPRITE_FLAG_CENTER);
+					GUI_DrawViewportSprite(id, GUI_SPRITE_COLOUR_EMBEDDED, x, y,
+					    DRAWSPRITE_FLAG_BLUR | DRAWSPRITE_FLAG_WIDGETPOS | DRAWSPRITE_FLAG_CENTER, NULL, NULL);
 			}
 		}
 		if (u == g_unitSelected && Map_IsPositionInViewport(u->o.position, &x, &y)) {
-#ifdef TOS
-			if (planarViewport) Video_Atari_DisplayListCheck(VIDEO_ATARI_DISPLAY_SPRITE_BYTES);
-#endif
-			GUI_DrawSprite(SCREEN_ACTIVE, g_sprites[6], 6, GUI_SPRITE_COLOUR_EMBEDDED, x, y, 2, DRAWSPRITE_FLAG_WIDGETPOS | DRAWSPRITE_FLAG_CENTER);
+			GUI_DrawViewportSprite(6, GUI_SPRITE_COLOUR_EMBEDDED, x, y,
+			    DRAWSPRITE_FLAG_WIDGETPOS | DRAWSPRITE_FLAG_CENTER, NULL, NULL);
 		}
 	}
 
@@ -1792,26 +1760,11 @@ void GUI_Widget_Viewport_Draw(bool forceRedraw, bool hasScrolled, bool planarShi
 				bodyHouse = GUI_SPRITE_COLOUR_EMBEDDED;
 			}
 
-			spriteFlags |= DRAWSPRITE_FLAG_LAYERS;
-#ifdef TOS
-			/* Harvesting layers depend on terrain outside the unit's state. */
-			ViewportCompositeKey *viewportKey = u->o.type == UNIT_HARVESTER ? NULL : &u->viewportKey;
-			spriteFlags |= DRAWSPRITE_FLAG_VIEWPORT_KEY;
-			if (planarViewport) Video_Atari_DisplayListCheck(VIDEO_ATARI_DISPLAY_SPRITE_BYTES);
-#endif
 			if (spriteFlags & DRAWSPRITE_FLAG_PAL) {
-				GUI_DrawSprite(SCREEN_ACTIVE, g_sprites[index], index, bodyHouse, x, y, 2,
-				               spriteFlags, &layers,
-#ifdef TOS
-				               viewportKey,
-#endif
+				GUI_DrawViewportSprite(index, bodyHouse, x, y, spriteFlags, &layers, u,
 				               paletteHouse, g_paletteMapping2, 1);
 			} else {
-				GUI_DrawSprite(SCREEN_ACTIVE, g_sprites[index], index, bodyHouse, x, y, 2,
-				               spriteFlags, &layers,
-#ifdef TOS
-				               viewportKey,
-#endif
+				GUI_DrawViewportSprite(index, bodyHouse, x, y, spriteFlags, &layers, u,
 				               g_paletteMapping2, 1);
 			}
 		}
@@ -1848,10 +1801,8 @@ void GUI_Widget_Viewport_Draw(bool forceRedraw, bool hasScrolled, bool planarShi
 		if (!g_map[curPos].isUnveiled && !g_debugScenario) continue;
 		if (!Map_IsPositionInViewport(e->position, &x, &y)) continue;
 
-#ifdef TOS
-		if (planarViewport) Video_Atari_DisplayListCheck(VIDEO_ATARI_DISPLAY_SPRITE_BYTES);
-#endif
-		GUI_DrawSprite(SCREEN_ACTIVE, g_sprites[e->spriteID], e->spriteID, GUI_SPRITE_COLOUR_EMBEDDED, x, y, 2, DRAWSPRITE_FLAG_WIDGETPOS | DRAWSPRITE_FLAG_CENTER);
+		GUI_DrawViewportSprite(e->spriteID, GUI_SPRITE_COLOUR_EMBEDDED, x, y,
+		    DRAWSPRITE_FLAG_WIDGETPOS | DRAWSPRITE_FLAG_CENTER, NULL, NULL);
 	}
 	}
 
@@ -1876,7 +1827,6 @@ void GUI_Widget_Viewport_Draw(bool forceRedraw, bool hasScrolled, bool planarShi
 #endif
 			Unit *u;
 			UnitInfo *ui;
-			uint8 *sprite;
 			uint16 index;
 			int spriteFlags;
 
@@ -1916,25 +1866,23 @@ void GUI_Widget_Viewport_Draw(bool forceRedraw, bool hasScrolled, bool planarShi
 
 			index = GUI_Widget_Viewport_AirSprite(u, &spriteFlags);
 
-			sprite = g_sprites[index];
-
 			if (ui->o.flags.hasShadow
 #ifdef TOS
-			    && !directViewport
+			    && !planarViewport
 #endif
 			   ) {
-				GUI_DrawSprite(SCREEN_ACTIVE, sprite, index, GUI_SPRITE_COLOUR_EMBEDDED, x + 1, y + 3, 2, (spriteFlags & ~DRAWSPRITE_FLAG_PAL) | DRAWSPRITE_FLAG_REMAP | DRAWSPRITE_FLAG_BLUR, g_paletteMapping1, 1);
+				GUI_DrawViewportSprite(index, GUI_SPRITE_COLOUR_EMBEDDED, x + 1, y + 3,
+				    (spriteFlags & ~DRAWSPRITE_FLAG_PAL) | DRAWSPRITE_FLAG_REMAP | DRAWSPRITE_FLAG_BLUR,
+				    NULL, NULL, g_paletteMapping1, 1);
 			}
 			if (ui->o.flags.blurTile) spriteFlags |= DRAWSPRITE_FLAG_BLUR;
 
 			int paletteFlags = GUI_Widget_Viewport_HousePaletteFlags(index, Unit_GetHouseID(u), paletteHouse);
-#ifdef TOS
-			if (planarViewport) Video_Atari_DisplayListCheck(VIDEO_ATARI_DISPLAY_SPRITE_BYTES);
-#endif
 			if (paletteFlags != 0) {
-				GUI_DrawSprite(SCREEN_ACTIVE, sprite, index, Unit_GetHouseID(u), x, y, 2, spriteFlags | paletteFlags, paletteHouse);
+				GUI_DrawViewportSprite(index, Unit_GetHouseID(u), x, y, spriteFlags | paletteFlags,
+				    NULL, NULL, paletteHouse);
 			} else {
-				GUI_DrawSprite(SCREEN_ACTIVE, sprite, index, GUI_SPRITE_COLOUR_EMBEDDED, x, y, 2, spriteFlags);
+				GUI_DrawViewportSprite(index, GUI_SPRITE_COLOUR_EMBEDDED, x, y, spriteFlags, NULL, NULL);
 			}
 		}
 
@@ -2090,9 +2038,6 @@ void GUI_Widget_Viewport_Draw(bool forceRedraw, bool hasScrolled, bool planarShi
 		if (trackCopyDamage) {
 			minX[6] = -1;
 			maxX[6] = 14;
-#ifdef GFX_STORE_DIRTY_AREA_BLOCKS
-			dirtyColumns[6] = 0x7fff;
-#endif
 		}
 	}
 
@@ -2121,11 +2066,6 @@ void GUI_Widget_Viewport_Draw(bool forceRedraw, bool hasScrolled, bool planarShi
 				uint16 height;
 				int16 realMin = minX[i];
 				int16 realMax = maxX[i];
-#ifdef GFX_STORE_DIRTY_AREA_BLOCKS
-				uint16 columns = dirtyColumns[i];
-				if (hasScrolled && !planarShifted) columns = 0x7fff;
-#endif
-
 				if (hasScrolled && !planarShifted) {
 					/* Without a matching planar-side shift, every pixel in
 					 * the row moved to a new screen position even though
@@ -2139,17 +2079,9 @@ void GUI_Widget_Viewport_Draw(bool forceRedraw, bool hasScrolled, bool planarShi
 					maxX[i] = 14;
 				}
 
-#ifdef GFX_STORE_DIRTY_AREA_BLOCKS
-				if (directViewport) {
-					if (columns == 0) continue;
-					Viewport_CountEager(__builtin_popcount(dirtyColumns[i]), __builtin_popcount(columns));
-				} else
-#endif
-				{
-					if (maxX[i] < minX[i]) continue;
-					Viewport_CountEager(realMax >= realMin ? realMax - realMin + 1 : 0,
-					                    maxX[i] - minX[i] + 1);
-				}
+				if (maxX[i] < minX[i]) continue;
+				Viewport_CountEager(realMax >= realMin ? realMax - realMin + 1 : 0,
+				                    maxX[i] - minX[i] + 1);
 
 				x = minX[i] * 2;
 				y = (i << 4) + 0x28;
@@ -2163,16 +2095,7 @@ void GUI_Widget_Viewport_Draw(bool forceRedraw, bool hasScrolled, bool planarShi
 				}
 
 				GFX_Screen_SetDirtySource(DIRTY_SRC_VIEWPORT);
-#ifdef GFX_STORE_DIRTY_AREA_BLOCKS
-				if (directViewport) {
-					/* Preserve clean gaps; Video_Tick still batches adjacent
-					 * equal row masks into multi-line c2p runs. */
-					GUI_Widget_Viewport_SetDirtyColumns(columns, y);
-				} else
-#endif
-				{
-					GUI_Screen_Copy(x, y, x, y, width, height, SCREEN_ACTIVE, SCREEN_0);
-				}
+				GUI_Screen_Copy(x, y, x, y, width, height, SCREEN_ACTIVE, SCREEN_0);
 				GFX_Screen_SetDirtySource(DIRTY_SRC_SCREENCOPY);
 			}
 

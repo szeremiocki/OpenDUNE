@@ -992,12 +992,12 @@ typedef struct Widget {
     struct { bool invisible; } flags;
 } Widget;
 typedef struct { uint16 position; bool keyValid; } Unit;
-static void Unit_ClearViewportKey(Unit *u) { assert(u != NULL); u->keyValid = false; }
+static void Unit_InvalidateSpriteAppearance(Unit *u) { assert(u != NULL); u->keyValid = false; }
 static Unit unit;
 static Unit *g_unitSelected;
 static void Unit_PrepareSpriteChange(Unit *u, unsigned kind) {
     assert(u == &unit && kind == UNIT_SPRITE_SELECTION);
-    Unit_ClearViewportKey(u);
+    Unit_InvalidateSpriteAppearance(u);
 }
 static Widget widgets[18], *g_widgetLinkedListHead;
 static uint16 g_selectionType, g_selectionTypeNew, g_cursorDefaultSpriteID;
@@ -1062,7 +1062,7 @@ static void GUI_DisplayText(const char *text, int priority) {
 }
 static void Unit_UpdateMap(unsigned kind, Unit *u) {
     assert(kind == UNIT_UPDATE_MAP_REPAINT && u == &unit);
-    Unit_ClearViewportKey(u);
+    Unit_InvalidateSpriteAppearance(u);
     unitUpdates++;
 }
 static void GUI_DrawInterfaceAndRadar(Screen screen) {

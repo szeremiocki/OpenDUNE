@@ -599,12 +599,12 @@ int main(void)
 """
         run_harness(harness.replace("/* COPIES */", copies).replace("/* PRODUCTION */", production))
 
-    def test_tick_uses_shared_scheduler_for_both_damage_sources(self):
+    def test_tick_uses_scheduler_for_legacy_damage(self):
         tick = function(VIDEO, "Video_Tick")
         self.assertNotIn("Video_Atari_Mono()", tick)
         self.assertNotIn("Video_Atari_MonoDirty", VIDEO)
         self.assertIn("area->top, area->bottom, DIRTY_SWEEP_LEGACY", tick)
-        self.assertIn("vpArea->top, vpArea->bottom, DIRTY_SWEEP_VIEWPORT", tick)
+        self.assertNotIn("g_dirty_blocks_viewport", tick)
 
     def test_native_text_target_and_individual_glyph_fallback(self):
         gui = (ROOT / "src/gui/gui.c").read_text()

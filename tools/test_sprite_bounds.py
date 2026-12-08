@@ -156,6 +156,7 @@ int main(void) {
             function(viewport, "GUI_Widget_Viewport_GroundSprites"),
             function(viewport, "GUI_Widget_Viewport_AirSprite"),
             function(viewport, "GUI_Widget_Viewport_DamageUnit"),
+            function(viewport, "GUI_Widget_Viewport_InvalidateUnitBounds"),
             function(unit, "Unit_PrepareSpriteChange"),
             function(unit, "Unit_Rotate"),
             function(unit, "Unit_SetOrientation"),
@@ -165,6 +166,7 @@ int main(void) {
             "const UnitInfo *ui = &g_table_unitInfo[u->o.type]; bool tickUnknown5 = true;\n" + \
             animation + "\n}"
         harness = COMMON + r"""
+void GFX_InvalidateUnitSprite(void *state) { assert(state == NULL); }
 #include <stdlib.h>
 static uint16 landscape = LST_SPICE;
 static unsigned paints, states, observedAngle;

@@ -76,7 +76,7 @@ class ViewportProjectileTest(unittest.TestCase):
 #define max(a,b) ((a) > (b) ? (a) : (b))
 #define UNIT_INDEX_MAX 1
 #define Unit_Get_ByIndex(i) (i)
-#define Unit_ClearViewportKey(unit) ((void)(unit))
+#define Unit_InvalidateSpriteAppearance(unit) ((void)(unit))
 #define GUI_Sidebar_Free() ((void)0)
 #define GFX_Screen_SetViewportPlanar(active) ((void)(active))
 #define ST_PLANAR_LINE_BYTES 160

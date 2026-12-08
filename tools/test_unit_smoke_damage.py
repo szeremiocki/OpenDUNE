@@ -57,12 +57,15 @@ class UnitSmokeDamageTest(unittest.TestCase):
             world_damage_production(map_source, "Map_UpdateAround"),
             function(unit, "Unit_UpdateMap"),
             function(unit, "Unit_UpdateSmokeDamage"),
+            function((ROOT / "src/gui/sprite_atari.c").read_text(), "GFX_InvalidateUnitSprite"),
+            function((ROOT / "src/gui/viewport.c").read_text(), "GUI_Widget_Viewport_InvalidateUnitBounds"),
         ])
         harness = r"""
 #include <assert.h>
 #include <string.h>
 #include "types.h"
 #include "src/unit.h"
+#include "src/gui/viewport_key.h"
 #include "src/map.h"
 #include "src/tile.h"
 #include "src/house.h"
@@ -109,11 +112,13 @@ static void clear(void) {
 }
 static void check(Unit *u) {
     clear();
-    u->viewportKey.main = 123;
+    ViewportCompositeKey key = {.main = 123};
+    u->renderState = &key;
     u->viewportBoundsWidth = 16;
     u->o.flags.s.isDirty = false;
     Unit_UpdateSmokeDamage(u);
-    assert(!u->viewportKey.main && u->o.flags.s.isDirty && g_dirtyUnitCount == 1);
+    assert(!key.main && u->o.flags.s.isDirty && g_dirtyUnitCount == 1);
+    u->renderState = NULL;
     assert(!u->viewportBoundsWidth);
     assert(!occupancy);
     int cx = (u->o.position.x >> 4) + (int16)g_table_tilediff[0][u->wobbleIndex].x;

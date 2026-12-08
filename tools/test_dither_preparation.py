@@ -325,7 +325,7 @@ int main(void)
 #define ST_PLANAR_LINE_BYTES 160
 #define min(a,b) ((a) < (b) ? (a) : (b))
 #define max(a,b) ((a) > (b) ? (a) : (b))
-typedef enum { DIRTY_SWEEP_LEGACY, DIRTY_SWEEP_VIEWPORT, DIRTY_SWEEP_REPAINT } DirtySweepKind;
+typedef enum { DIRTY_SWEEP_LEGACY, DIRTY_SWEEP_REPAINT } DirtySweepKind;
 static const uint8 s_nibbleFirstSet[16] = {4,0,1,0,2,0,1,0,3,0,1,0,2,0,1,0};
 #ifdef VIDEO_C2P_STATS
 #define VIDEO_C2P_TOPBAR_HEIGHT 40
@@ -773,10 +773,10 @@ static void check_sweeps(void)
                 s_statTopBarPixels = s_statBattlefieldPixels = s_statSidebarPixels = 0;
 #endif
                 Video_Atari_C2P_ConvertBlocks((uint8 *)screen + top * 160, src + top * 320,
-                    blocks, top, 200, variant ? DIRTY_SWEEP_LEGACY : DIRTY_SWEEP_VIEWPORT);
+                    blocks, top, 200, DIRTY_SWEEP_LEGACY);
                 assert(nativeCalls == (variant ? 13 : 1));
                 assert(sweepCalls == nativeCalls && sweepPixels == (variant ? 58544 : 4096));
-                assert(sweepKind == (variant ? DIRTY_SWEEP_LEGACY : DIRTY_SWEEP_VIEWPORT));
+                assert(sweepKind == DIRTY_SWEEP_LEGACY);
                 assert(!memcmp(before, blocks, sizeof(before)));
                 assert(guarded[0] == 0xa39fu && guarded[16001] == 0xa39fu);
 #ifdef VIDEO_C2P_STATS
@@ -793,16 +793,16 @@ static void check_sweeps(void)
                         }
                     if (last) { wantRows++; wantSpan += (last - first) * 16; }
                 }
-                assert(s_statLineCalls == (variant ? sweepCalls : 0));
+                assert(s_statLineCalls == sweepCalls);
                 assert(s_statTickCalls == s_statLineCalls);
-                assert(s_statTickRows == (variant ? wantRows : 0));
-                assert(s_statSpanPixels == (variant ? wantSpan : 0));
-                assert(s_statLinePixels == (variant ? sweepPixels : 0));
+                assert(s_statTickRows == wantRows);
+                assert(s_statSpanPixels == wantSpan);
+                assert(s_statLinePixels == sweepPixels);
                 assert(s_statDirtyPixels == s_statLinePixels && s_statTickPixels == s_statLinePixels);
                 assert(s_statTickDirty == s_statLinePixels);
-                assert(s_statTopBarPixels == (variant ? wantTop : 0));
-                assert(s_statBattlefieldPixels == (variant ? wantBattle : 0));
-                assert(s_statSidebarPixels == (variant ? wantSide : 0));
+                assert(s_statTopBarPixels == wantTop);
+                assert(s_statBattlefieldPixels == wantBattle);
+                assert(s_statSidebarPixels == wantSide);
 #endif
                 for (unsigned y = 0; y < 200; y++)
                     for (unsigned x = 0; x < 320; x++) {

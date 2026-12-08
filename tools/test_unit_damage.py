@@ -12,6 +12,8 @@ class UnitDamageTest(unittest.TestCase):
         map_source = (ROOT / "src/map.c").read_text()
         tile = (ROOT / "src/tile.c").read_text()
         production = "\n".join([
+            "#ifdef TOS\n" + function(
+                (ROOT / "src/gui/sprite_atari.c").read_text(), "GFX_InvalidateUnitSprite") + "\n#endif",
             function(tile, "Tile_AddTileDiff"),
             world_damage_production(map_source, "Map_Update"),
             world_damage_production(map_source, "Map_UpdateAround").replace(
@@ -23,6 +25,7 @@ class UnitDamageTest(unittest.TestCase):
 #include <string.h>
 #include "types.h"
 #include "src/unit.h"
+#include "src/gui/viewport_key.h"
 #include "src/map.h"
 #include "src/tile.h"
 #include "src/house.h"
@@ -87,7 +90,7 @@ void Map_UpdateAround(uint16 radius, tile32 position, Unit *unit, uint8 callback
 static void original(uint16 type, Unit *unit, bool history) {
     if (unit == NULL) return;
 #ifdef TOS
-    ViewportCompositeKey_Clear(&unit->viewportKey);
+    GFX_InvalidateUnitSprite(unit->renderState);
 #endif
     if (unit->o.flags.s.isNotOnMap || !unit->o.flags.s.used) return;
     const UnitInfo *ui = &g_table_unitInfo[unit->o.type];
@@ -200,7 +203,8 @@ int main(void) {
         u.targetLast = (tile32){0x2080,0x2080};
         u.targetPreLast = (tile32){0x2880,0x2880};
 #ifdef TOS
-        u.viewportKey.main = 123;
+        ViewportCompositeKey key = {.main = 123};
+        u.renderState = &key;
         bool local = direct;
 #else
         bool local = false;
@@ -235,7 +239,7 @@ int main(void) {
             assert(g_dirtyUnitCount == 7 + (unsigned)(t != 3 && mode == UNIT_UPDATE_MAP_REPAINT));
             assert(g_dirtyAirUnitCount == 3 + (unsigned)(t == 3 && mode == UNIT_UPDATE_MAP_REPAINT));
 #ifdef TOS
-            assert(!u.viewportKey.main);
+            assert(!key.main);
 #endif
         }
     }
@@ -479,6 +483,8 @@ int main(void) {
             function(unit, "Unit_RemoveFromTile"),
             function(unit, "Unit_AddToTile"),
             function(unit, "Unit_UpdateMap"),
+            '#include "src/gui/viewport_key.h"\n' + function(
+                (ROOT / "src/gui/sprite_atari.c").read_text(), "GFX_InvalidateUnitSprite"),
         ])
         harness = COMMON + r"""
 uint8 g_functions[3][3] = {{0,1,0},{2,3,0},{0,1,0}};

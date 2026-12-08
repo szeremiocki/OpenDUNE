@@ -4,6 +4,16 @@
 #define GFX_H
 #include "viewport_layout.h"
 
+/* Clear the sprite lookup in the renderer's state. NULL means no state yet. */
+#ifdef TOS
+extern void GFX_InvalidateUnitSprite(void *renderState);
+#else
+static inline void GFX_InvalidateUnitSprite(void *renderState)
+{
+	(void)renderState;
+}
+#endif
+
 extern uint8 g_paletteActive[256 * 3];
 extern uint8 *g_palette1;
 extern uint8 *g_palette2;
@@ -175,16 +185,6 @@ extern struct dirty_area * GFX_Screen_GetDirtyArea(Screen screenID);
 #ifdef GFX_STORE_DIRTY_AREA_BLOCKS
 extern uint32 g_dirty_blocks[200];
 
-/* Explicit publication from final SCREEN_1 pixels: chunky viewport fallback
- * and minimap updates. Ordinary off-screen SCREEN_1 composition is not tracked.
- * Native viewport composition excludes only its battlefield groups; the
- * sidebar/minimap still uses this independent c2p source. */
-extern uint32 g_dirty_blocks_viewport[200];
-extern void GFX_Screen_SetDirtyViewport(uint16 left, uint16 top, uint16 right, uint16 bottom);
-extern bool GFX_Screen_IsDirtyViewport(void);
-extern struct dirty_area * GFX_Screen_GetDirtyAreaViewport(void);
-extern void GFX_Screen_SetCleanViewport(void);
-extern void GFX_Screen_ClearDirtyViewportRect(uint16 left, uint16 top, uint16 right, uint16 bottom);
 extern void GFX_Screen_ClearDirtyBattlefield(void);
 #endif
 

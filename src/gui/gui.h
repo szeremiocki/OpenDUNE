@@ -7,6 +7,7 @@
 
 struct Unit;
 #ifdef TOS
+extern void GUI_Widget_Viewport_InvalidateUnitBounds(struct Unit *unit);
 struct Font;
 typedef struct GUITextState {
 	struct Font *font;
@@ -159,12 +160,7 @@ extern bool g_var_37B8;
  * without a direct-planar cursor. Cursor preparation uses private memory
  * instead, through GUI_DrawSpriteToBuffer(). */
 #define DRAWSPRITE_FLAG_NO_PLANAR_DIRECT 0x10000
-/* First vararg: const GUI_SpriteLayers *, followed by the usual varargs.
- * Layers are centered at offsets from the body's caller-supplied position. */
-#define DRAWSPRITE_FLAG_LAYERS 0x20000
 #ifdef TOS
-/* Mutable ViewportCompositeKey * (NULL for temporary) after layers, before palette/remap. */
-#define DRAWSPRITE_FLAG_VIEWPORT_KEY 0x40000
 /* Native viewport PAL: defer its canonical house table until a component miss.
  * The usual PAL argument is present but unused. */
 #define DRAWSPRITE_FLAG_PAL_DEFERRED 0x80000
@@ -224,6 +220,10 @@ typedef struct GUI_SpriteLayers {
  * set, otherwise EMBEDDED. Arbitrary palettes must use UNKNOWN. */
 extern void GUI_DrawSprite(Screen screenID, const uint8 *sprite, uint16 spriteID, uint8 colourHouse,
                            int16 posX, int16 posY, uint16 windowID, int flags, ...);
+/* Battlefield destination. Layers are centered at offsets from (x, y).
+ * The owning unit is optional. Palette/remap varargs are selected by flags. */
+extern void GUI_DrawViewportSprite(uint16 spriteID, uint8 colourHouse, int16 x, int16 y,
+    int flags, const GUI_SpriteLayers *layers, struct Unit *unit, ...);
 extern bool GUI_GetSpriteHousePalette(uint16 spriteID, uint8 houseID, uint8 *paletteHouse);
 #ifdef TOS
 /* Plain sprite draw, clipped to a tightly packed private buffer. No present

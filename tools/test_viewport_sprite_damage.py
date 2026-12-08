@@ -21,6 +21,7 @@ class ViewportSpriteDamageTest(unittest.TestCase):
             "Viewport_ColumnMask",
             "GUI_Widget_Viewport_SpriteDamageRect",
             "GUI_Widget_Viewport_SpriteDamageFree",
+            "GUI_Widget_Viewport_InvalidateUnitBounds",
         )]
         reference = "\n".join(functions[1:]).replace(
             "Viewport_ColumnMask(first, end)",
@@ -316,7 +317,7 @@ int main(void) {
     g_widgetProperties[2].xBase = 0;
     dimensions(0,16,16); currentLayers.count = 0;
     memset(s_viewportSpriteDamage,0,sizeof(s_viewportSpriteDamage));
-    Unit_ClearViewportKey(&u);
+    Unit_InvalidateSpriteAppearance(&u);
     assert(!u.viewportBoundsWidth);
     assert(!candidate(&u,24,8) && builds == 1 && u.viewportBoundsWidth == 16);
     /* A cached rejection skips layer construction, including after movement. */
@@ -387,7 +388,7 @@ int main(void) {
     for (unsigned harvester = 0; harvester < 2; harvester++)
     for (unsigned visible = 0; visible < 2; visible++) {
         u.o.type = harvester ? UNIT_HARVESTER : UNIT_TANK;
-        Unit_ClearViewportKey(&u);
+        Unit_InvalidateSpriteAppearance(&u);
         dimensions(0,16,16);
         if (!visible) memset(g_viewportSpriteBounds[0],0,sizeof(g_viewportSpriteBounds[0]));
         checksBefore = damageChecks;
@@ -523,7 +524,7 @@ int main(void) {
         self.assertLess(begin, draw.index("/* Draw Sandworm */"))
         self.assertIn("planarViewport && !forceRedraw && !hasScrolled", draw)
         self.assertEqual(draw.count(
-            "s_viewportSpriteNeedsRedraw = u->o.flags.s.isDirty || forceRedraw"), 2)
+            "s_viewportSpriteNeedsRedraw = u->o.flags.s.isDirty || forceRedraw"), 3)
         explosion = draw[draw.index("/* draw explosions */"):draw.index("/* draw air units */")]
         self.assertLess(explosion.index("s_viewportSpriteNeedsRedraw = e->isDirty"),
                         explosion.index("e->isDirty = true"))
@@ -533,7 +534,7 @@ int main(void) {
         publication = function(gui, "GUI_ViewportPresentPlanarSprite")
         self.assertLess(publication.index("GUI_Widget_Viewport_ShouldDrawSprite"),
                         publication.index("GUI_Widget_Viewport_RepairTiles"))
-        dispatch = function(gui, "GUI_DrawSprite")
+        dispatch = function((ROOT / "src/gui/sprite_atari.c").read_text(), "GUI_DrawViewportSprite")
         self.assertNotIn("GUI_Widget_Viewport_InvalidateSpriteDamage", dispatch)
         self.assertNotIn("va_copy", dispatch)
         self.assertNotIn("return false", cached)
