@@ -1,6 +1,10 @@
 #include <stdio.h>
 #include <string.h>
+#ifdef ATARI_ST_ONLY
+#include <mint/osbind.h>
+#else
 #include <time.h>
+#endif
 #include "types.h"
 #include "crashlog.h"
 #include "../rev.h"
@@ -49,9 +53,20 @@ static void CrashLog_LogVersion(char *buffer)
 
 void CrashLog_Fill(char *buffer)
 {
+#ifdef ATARI_ST_ONLY
+	uint16 date = Tgetdate();
+	uint16 clock = Tgettime();
+#else
 	time_t cur_time = time(NULL);
+#endif
 	strcat(buffer, "*** OpenDUNE Crash Report ***\n\n");
+#ifdef ATARI_ST_ONLY
+	sprintf(buffer + strlen(buffer), "Crash at: %04u-%02u-%02u %02u:%02u:%02u (local)\n",
+	    1980u + (date >> 9), (date >> 5) & 15u, date & 31u,
+	    (clock >> 11) & 31u, (clock >> 5) & 63u, (clock & 31u) * 2u);
+#else
 	sprintf(buffer + strlen(buffer), "Crash at: %s", asctime(gmtime(&cur_time)));
+#endif
 
 	CrashLog_LogError(buffer);
 	CrashLog_LogVersion(buffer);

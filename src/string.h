@@ -27,5 +27,6 @@ extern void String_Uninit(void);
 extern uint8 *String_NextString(uint8 *ptr);
 extern uint8 *String_PrevString(uint8 *ptr);
 extern void String_Trim(char *string);
+extern uint16 String_ParseDecimalList(const char *text, long *values, uint16 count, long min, long max);
 
 #endif /* STRING_H */

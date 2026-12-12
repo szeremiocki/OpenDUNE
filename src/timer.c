@@ -13,7 +13,9 @@
 	#include <mint/sysbind.h>
 	#include <mint/osbind.h>
 	#include <mint/ostruct.h>
+	#ifndef ATARI_ST_ONLY
 	#include <mint/sysvars.h>
+	#endif
 #elif defined(__WATCOMC__)
 	#include <time.h>
 #elif defined(__HAIKU__)
@@ -66,6 +68,18 @@ static uint32 s_timerLastTime;
 
 static const uint32 s_timerSpeed = 1000000 / 120; /* Our timer runs at 120Hz */
 
+#ifdef ATARI_ST_ONLY
+static long Timer_ReadAtariTicks(void)
+{
+	return *(volatile long *)0x4ba;
+}
+
+/* Keep the trap's register saves out of the resident fast path. */
+static __attribute__((noinline)) uint32 Timer_ReadAtariTimeUser(void)
+{
+	return (uint32)Supexec(Timer_ReadAtariTicks) * 5;
+}
+#endif
 
 uint32 Timer_GetTime(void)
 {
@@ -75,11 +89,18 @@ uint32 Timer_GetTime(void)
 	return t;
 #elif defined(TOS)
 	/* use the 200 HZ system timer which has a 5ms granularity */
+#ifdef ATARI_ST_ONLY
+#if ATARI_SUPERVISOR_RESIDENT
+	if (g_atariSupervisorResident) return (uint32)Timer_ReadAtariTicks() * 5;
+#endif
+	return Timer_ReadAtariTimeUser();
+#else
 #if ATARI_SUPERVISOR_RESIDENT
 	/* get_sysvar() would still issue a Super(1) GEMDOS trap on every call. */
 	if (g_atariSupervisorResident) return *(volatile uint32 *)0x4ba * 5;
 #endif
 	return get_sysvar(_hz_200) * 5;
+#endif
 #elif defined(__WATCOMC__)
 	return clock() * 1000 / CLOCKS_PER_SEC;
 #else

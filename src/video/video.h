@@ -16,7 +16,9 @@ extern void Video_SetPalette(void *palette, int from, int length);
 extern void Video_Mouse_SetPosition(uint16 x, uint16 y);
 extern void Video_Mouse_SetRegion(uint16 minX, uint16 maxX, uint16 minY, uint16 maxY);
 extern void Video_SetOffset(uint16 offset);
+#ifndef ATARI_ST_ONLY
 extern void * Video_GetFrameBuffer(uint16 size);
+#endif
 
 #ifdef TOS
 #include "atari_dither.h"
@@ -204,8 +206,10 @@ extern void Video_Atari_PresentLeave(void);
 extern bool Video_Atari_PresentActive(void);
 extern void Video_Atari_PresentPalette(const uint8 *palette);
 extern void Video_Atari_PresentPaletteRange(const uint8 *palette, int from, int length);
+#ifndef ATARI_ST_ONLY
 extern bool Video_Atari_PresentChunky(const void *src, uint16 srcStride,
                                       int16 x, int16 y, uint16 width, uint16 height);
+#endif
 extern bool Video_Atari_PresentFill(int16 x, int16 y, uint16 width, uint16 height, uint8 colour);
 extern bool Video_Atari_PresentMonoDither(uint16 x, uint16 y, uint16 width, uint16 height, uint8 colour);
 extern bool Video_Atari_BeginModalPage(void);
@@ -228,11 +232,13 @@ extern bool Video_Atari_BeginPageFlip(void);
 extern void Video_Atari_FlipPage(void);
 extern void Video_Atari_DrawFactoryOutline(uint16 y);
 enum { ATARI_PLANAR_PAGE_BYTES = 32000, ATARI_PLANAR_RLE_MAX_BYTES = ATARI_PLANAR_PAGE_BYTES + 2 };
-extern uint16 Video_Atari_PackPlanarRlePage(const uint16 *page, uint16 *stream);
+#if !defined(ATARI_ST_ONLY) || defined(ATARI_WSA_INSTALLER)
 extern uint16 Video_Atari_PackPlanarRle(const uint16 *page, uint16 *stream, uint16 groups);
+#endif
 extern bool Video_Atari_UnpackPlanarRle(uint16 *dst, const uint16 *src, uint16 bytes, uint16 groups);
-extern bool Video_Atari_PresentPlanarRlePage(const uint16 *stream, uint16 bytes);
 #ifndef ATARI_ST_ONLY
+extern uint16 Video_Atari_PackPlanarRlePage(const uint16 *page, uint16 *stream);
+extern bool Video_Atari_PresentPlanarRlePage(const uint16 *stream, uint16 bytes);
 /* Like Video_Atari_PresentChunky(), but a source byte of 0 leaves the
  * corresponding planar pixel untouched instead of drawing it -- i.e. 0 is
  * "transparent", not "colour 0". Used for glyph rendering, where the
@@ -274,8 +280,10 @@ typedef struct VideoAtariPlanarCacheInfo {
 /* Stable disk identity; hardware brightness does not affect prepared pixels.
  * The mapping hash covers all phases of the original slots in colours[32]. */
 extern void Video_Atari_GetPlanarCacheInfo(VideoAtariPlanarCacheInfo *info);
-/* Installer only: initialise conversion tables without touching video hardware. */
+#ifdef ATARI_WSA_INSTALLER
+/* Initialise conversion tables without touching video hardware. */
 extern void Video_Atari_SetOfflinePlanarPalette(const uint8 *palette, bool mono, bool monoWhiteIsOne);
+#endif
 extern uint32 Video_Atari_PlanarMappingHash(const uint8 colours[32]);
 /* Native transitions use logical group skip/count pairs, four opaque words
  * per changed group, and a zero/zero terminator. Runs never cross a logical
@@ -354,9 +362,11 @@ extern bool Video_Atari_ShiftViewportFog(int16 dx, int16 dy, uint32 dirty[10]);
 extern void Video_Atari_UpdateViewportFogColumns(void);
 extern void Video_Atari_BeginViewportProtection(bool cursor, uint16 col, uint16 row, VideoAtariTileCursorShape shape);
 extern void Video_Atari_EndViewportProtection(void);
+#ifndef ATARI_ST_ONLY
 extern void Video_Atari_PresentSprite(const uint8 *src, uint16 stride,
                                      uint16 x, uint16 y, uint16 width, uint16 height,
                                      const uint16 *masks);
+#endif
 /* Initialize an entire ST-Low composite from its base, including transparent margins. */
 extern void Video_Atari_CopyPlanarSpriteBase(uint16 *dstPixels, uint16 *dstMasks,
                                              uint16 dstWidth, uint16 dstHeight,
@@ -381,10 +391,12 @@ extern void Video_Atari_BlitPlanarSprite(uint16 *dst, uint16 dstStride, uint16 d
 #define VIDEO_ATARI_LIVE_STRIDE 80
 extern uint16 *Video_Atari_LiveBegin(uint16 x, uint16 y, uint16 width, uint16 height);
 extern void Video_Atari_LiveEnd(uint16 x, uint16 y, uint16 width, uint16 height);
+#ifndef ATARI_ST_ONLY
 /* Prealigned/flipped frames or layered units, up to 80x64; width and X
  * are multiples of 16. Clipping preserves cursor/placement backgrounds. */
 extern void Video_Atari_PresentPlanarSprite(const uint16 *pixels, const uint16 *masks,
                                           uint16 width, uint16 height, int16 x, int16 y);
+#endif
 /* Aligned UI text or sprites, using only their own packed masks, not battlefield fog.
  * Referenced pixels/masks must stay unchanged until the next display-list drain. */
 extern void Video_Atari_PresentPlanarText(const uint16 *pixels, const uint16 *masks,
@@ -416,7 +428,6 @@ enum {
 	VIDEO_ATARI_DISPLAY_LIST_BYTES = 16384,
 	VIDEO_ATARI_DISPLAY_SPRITE_BYTES = 16 * (390 + 24),
 	VIDEO_ATARI_DISPLAY_TILE_ROW_BYTES = 20 * 24,
-	VIDEO_ATARI_DISPLAY_TINT_BYTES = 180,
 	VIDEO_ATARI_DISPLAY_TEXT_BYTES = 32,
 	VIDEO_ATARI_DISPLAY_CPU_SPRITE_BYTES = 36,
 	VIDEO_ATARI_DISPLAY_CPU_FOG_SPRITE_BYTES = 42,
@@ -463,11 +474,13 @@ typedef struct Video_Atari_SpriteBlitPlan {
 	uint16 words;
 	uint8 skew;
 } Video_Atari_SpriteBlitPlan;
+#ifndef ATARI_ST_ONLY
 /* Sixteen destination phases of the full, horizontally unclipped image.
  * sourceWidth retains the group-aligned canvas stride; sourceX/width
  * delimit the opaque horizontal bounds within that canvas. */
 extern void Video_Atari_BuildSpriteBlitPlans(Video_Atari_SpriteBlitPlan plans[16],
                                            uint16 sourceWidth, uint16 sourceX, uint16 width);
+#endif
 /* Bits 0-3 enable opacity clears; bits 4-7 enable colour ORs.
  * Classify the final image with one compact opacity word per four plane words. */
 extern uint8 Video_Atari_BuildSpriteBlitRecipe(const uint16 *pixels, const uint16 *masks,
@@ -503,9 +516,11 @@ extern void Video_Atari_PresentPlanarSpriteUnshifted(const uint16 *pixels, const
 #define VIDEO_ATARI_HIGHLIGHT_EFFECTS 9
 /* Applies to the following Video_Atari_PresentPlanarSprite*() calls; 0 resets. */
 extern void Video_Atari_SetSpriteHighlight(uint16 effect);
+#ifndef ATARI_ST_ONLY
 /* Recolours `groups` native 16-logical-pixel groups without changing opacity. */
 extern void Video_Atari_HighlightPixels(uint16 *dst, const uint16 *pixels, const uint16 *masks,
                                         uint16 groups, uint16 effect);
+#endif
 #endif /* TOS */
 
 #endif /* VIDEO_VIDEO_H */

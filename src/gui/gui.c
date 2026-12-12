@@ -6511,6 +6511,7 @@ static void GCC_OPTIMIZE_SIZE GUI_StrategicMap_AnimateSelected(uint16 selected, 
 	uint8 arrowRemap[256];
 	char key[4];
 	char buffer[81];
+	long coords[2];
 	int16 x;
 	int16 y;
 	uint8 *sprite;
@@ -6540,8 +6541,13 @@ static void GCC_OPTIMIZE_SIZE GUI_StrategicMap_AnimateSelected(uint16 selected, 
 
 	sprintf(key, "%d", selected);
 
-	Ini_GetString("PIECES", key, NULL, buffer, sizeof(buffer) - 1, g_fileRegionINI);
-	sscanf(buffer, "%hd,%hd", &x, &y);
+	if (Ini_GetString("PIECES", key, NULL, buffer, sizeof(buffer) - 1, g_fileRegionINI) == NULL ||
+	    String_ParseDecimalList(buffer, coords, lengthof(coords), -32768L, 32767L) != lengthof(coords)) {
+		Warning("Invalid strategic map PIECES entry: %s\n", key);
+		return;
+	}
+	x = coords[0];
+	y = coords[1];
 
 	sprite = g_sprites[477 + selected];
 	width  = Sprite_GetWidth(sprite);
@@ -6550,6 +6556,9 @@ static void GCC_OPTIMIZE_SIZE GUI_StrategicMap_AnimateSelected(uint16 selected, 
 	x += 8;
 	y += 24;
 
+#ifdef ATARI_ST_ONLY
+	GUI_StrategicMap_FlashPlanar(page, selected, data, sprite, x, y, width, height, arrowRemap);
+#else
 #ifdef TOS
 	if (page != NULL) {
 		GUI_StrategicMap_FlashPlanar(page, selected, data, sprite, x, y, width, height, arrowRemap);
@@ -6591,6 +6600,7 @@ static void GCC_OPTIMIZE_SIZE GUI_StrategicMap_AnimateSelected(uint16 selected, 
 			GUI_StrategicMap_AnimateArrows();
 		}
 	}
+#endif
 }
 
 /**
@@ -6752,12 +6762,20 @@ static uint16 GCC_OPTIMIZE_SIZE GUI_StrategicMap_ScenarioSelection(uint16 campai
 
 	for (i = 0; i < 20; i++) {
 		char buffer[81];
+		long fields[4];
 
 		sprintf(key, "REG%hu", (uint16)(i + 1));
 
 		if (Ini_GetString(category, key, NULL, buffer, sizeof(buffer) - 1, g_fileRegionINI) == NULL) break;
 
-		sscanf(buffer, "%hd,%hd,%hd,%hd", &data[i].index, &data[i].arrow, &data[i].offsetX, &data[i].offsetY);
+		if (String_ParseDecimalList(buffer, fields, lengthof(fields), -32768L, 32767L) != lengthof(fields)) {
+			Warning("Invalid strategic map %s entry: %s\n", category, key);
+			continue;
+		}
+		data[i].index = fields[0];
+		data[i].arrow = fields[1];
+		data[i].offsetX = fields[2];
+		data[i].offsetY = fields[3];
 
 		if (!GUI_StrategicMap_IsRegionDone(data[i].index)) hasRegions = true;
 
@@ -6859,6 +6877,7 @@ static void GCC_OPTIMIZE_SIZE GUI_StrategicMap_DrawRegion(uint8 houseId, uint16 
 {
 	char key[4];
 	char buffer[81];
+	long coords[2];
 	int16 x;
 	int16 y;
 	uint8 *sprite;
@@ -6867,8 +6886,13 @@ static void GCC_OPTIMIZE_SIZE GUI_StrategicMap_DrawRegion(uint8 houseId, uint16 
 
 	sprintf(key, "%hu", region);
 
-	Ini_GetString("PIECES", key, NULL, buffer, sizeof(buffer), g_fileRegionINI);
-	sscanf(buffer, "%hd,%hd", &x, &y);
+	if (Ini_GetString("PIECES", key, NULL, buffer, sizeof(buffer), g_fileRegionINI) == NULL ||
+	    String_ParseDecimalList(buffer, coords, lengthof(coords), -32768L, 32767L) != lengthof(coords)) {
+		Warning("Invalid strategic map PIECES entry: %s\n", key);
+		return;
+	}
+	x = coords[0];
+	y = coords[1];
 
 	sprite = g_sprites[477 + region];
 

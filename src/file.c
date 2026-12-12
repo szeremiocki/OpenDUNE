@@ -7,6 +7,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#ifdef ATARI_LIBCMINI
+#include <mint/osbind.h>
+#endif
 #ifdef __WATCOMC__
 #include <dos.h>
 #include <direct.h>
@@ -249,7 +252,7 @@ static FileInfo *FileInfo_Find_ByName(const char *filename, FileInfo **pakInfo)
 	return NULL;
 }
 
-#ifdef TOS
+#ifdef ATARI_WSA_INSTALLER
 bool File_ForEachGlobalAsset(bool (*visit)(const char *name, void *context), void *context)
 {
 	FileInfoLinkedElem *loose;
@@ -517,6 +520,8 @@ static bool File_MakeDirectory(char *dir)
 		if (stat(dir, &st) < 0) {
 #ifdef __WATCOMC__
 			success = (_mkdir(dir) == 0);
+#elif defined(ATARI_LIBCMINI)
+			success = (Dcreate(dir) == 0);
 #else
 			success = (mkdir(dir, S_IRWXU) == 0);
 #endif
@@ -784,6 +789,7 @@ uint16 File_Read_LE16(uint8 index)
 	return READ_LE_UINT16(buffer);
 }
 
+#if !defined(ATARI_ST_ONLY) || defined(ATARI_WSA_INSTALLER)
 /**
  * Read a 32bit unsigned from the file (written on disk in Little endian)
  *
@@ -796,6 +802,7 @@ uint32 File_Read_LE32(uint8 index)
 	File_Read(index, buffer, sizeof(buffer));
 	return READ_LE_UINT32(buffer);
 }
+#endif
 
 /**
  * Write bytes from a buffer to a file.

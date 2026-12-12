@@ -28,6 +28,18 @@ For the dedicated ST/STE build, use
 This selects the stock 68000 and excludes TT/Falcon video support. The same
 executable supports ST-Low colour, ST-High mono, optional BLiTTER, and STE DMA
 audio. Without this option, TOS builds retain TT/Falcon support.
+
+The ST/STE game uses libcmini for startup, file I/O, and integer-only
+formatting. Build and install the 68000 a.out version from
+https://github.com/freemint/libcmini using the same cross toolchain:
+
+    make ONLY_68K=yes PREFIX=/path/to/libcmini install
+
+Then build OpenDUNE with `make LIBCMINI=/path/to/libcmini` (the default
+prefix is `/opt/libcmini`). The prefix must contain `include/` and
+`lib/{crt0.o,libiiomini.a,libcmini.a}`. `INSTALL.TOS` and generic TOS builds
+continue to use MiNTlib.
+
 The dedicated game plays installed planar WSA recordings only; its build omits
 the original WSA decoder and the recording encoder. `INSTALL.TOS` still
 contains both.
@@ -164,7 +176,7 @@ Candidate halos outside the visible 15x10 tiles are not displayed. Accepted
 sprite bounds can extend outside candidate-centre tiles; red outside green is
 not itself evidence of a filtering error.
 
-The overlays reuse the placement blit (including its CPU implementation), but
+The overlays reuse the CPU placement tint, but
 XOR rather than OR the checkerboard. Repeating the same XOR removes each
 overlay exactly, without a framebuffer backup, damage-mask changes or extra
 repairs. Both game and GUI timers retain their previous enable states across
@@ -320,7 +332,7 @@ cold-cache work. Other screen transitions are unchanged. Invalid values warn
 and use the platform default.
 
 Building placement on ST/STE tints the footprint tiles with a checkerboard
-OR-ed into one bitplane (blitter halftone, no source reads) instead of drawing
+OR-ed into one bitplane by the CPU in both viewport modes instead of drawing
 an outline. The software cursor is hidden over the viewport while placing:
 
 [opendune]

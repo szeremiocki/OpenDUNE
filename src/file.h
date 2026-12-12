@@ -37,7 +37,7 @@ typedef struct FileInfo {
 
 extern bool File_Init(void);
 extern void File_Uninit(void);
-#ifdef TOS
+#ifdef ATARI_WSA_INSTALLER
 /* Returns false if the visitor stops enumeration. */
 extern bool File_ForEachGlobalAsset(bool (*visit)(const char *name, void *context), void *context);
 #endif
@@ -46,7 +46,9 @@ extern uint8 File_Open_Ex(enum SearchDirectory dir, const char *filename, uint8 
 extern void File_Close(uint8 index);
 extern uint32 File_Read(uint8 index, void *buffer, uint32 length);
 extern uint16 File_Read_LE16(uint8 index);
+#if !defined(ATARI_ST_ONLY) || defined(ATARI_WSA_INSTALLER)
 extern uint32 File_Read_LE32(uint8 index);
+#endif
 extern uint32 File_Write(uint8 index, void *buffer, uint32 length);
 extern bool File_Write_LE16(uint8 index, uint16 value);
 extern uint32 File_Seek(uint8 index, uint32 position, uint8 mode);

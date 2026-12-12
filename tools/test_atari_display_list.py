@@ -454,11 +454,9 @@ int main(void) {
             self.assertLess(body.index("Video_Atari_DisplayListFlush"), body.index("free("))
         self.assertNotRegex(backend + runner, r"pinCount|s_pins|s_bottom|s_previous")
         self.assertNotIn("DisplayListFlush", runner)
-        for name in ("Video_Atari_QueueMaskedBlit", "Video_Atari_QueueTintBlit",
-                     "Video_Atari_PlacementTintBlit"):
-            body = function(video, name)
-            self.assertNotIn("DisplayListCheck", body)
-            self.assertNotIn("DisplayListFlush", body)
+        body = function(video, "Video_Atari_QueueMaskedBlit")
+        self.assertNotIn("DisplayListCheck", body)
+        self.assertNotIn("DisplayListFlush", body)
 
     def test_native_fast_tile_row_addresses(self):
         try:
@@ -631,9 +629,7 @@ int main(void) {
             "Video_Atari_BlitCompiledSprite", "Video_Atari_BlitterSetup", "Video_Atari_BlitterStart",
             "Video_Atari_BlitMaskedHighlight", "Video_Atari_SpriteWordOffset",
             "Video_Atari_PresentPlanarSpriteUnshifted",
-            "Video_Atari_SetHalftonePattern",
-            "Video_Atari_QueueTintBlit", "Video_Atari_PlacementTintBlit",
-            "Video_Atari_PlacementTint"))
+            "Video_Atari_SetHalftonePattern"))
         mono_source = (ROOT / "src/video/atari_mono.c").read_text()
         production += "\n" + "\n".join(function(mono_source, name) for name in (
             "Mono_ExpandOpacity", "Video_Atari_MonoMaskWords"))
@@ -684,12 +680,6 @@ static const uint16 *s_displayStream;
 #define Video_Atari_PlacementRectOverlap(...) false
 #define Video_Atari_PlanarOverlaysOverlap(...) false
 static unsigned unexpectedFallback;
-static bool s_monoWhiteIsOne, tintOverlap;
-static uint16 g_placementInvalidPlane, g_placementValidPlane;
-#undef Video_Atari_PlanarOverlaysOverlap
-#define Video_Atari_PlanarOverlaysOverlap(...) tintOverlap
-#define Video_Atari_MonoPenWords(...) (unexpectedFallback++)
-#define Video_Atari_PlanarMergeGroup(...) (unexpectedFallback++)
 void Video_Atari_DisplayListCheck(uint16 bytes) {
     if (g_videoDisplayListLimit - g_videoDisplayListNext < bytes / 2) unexpectedFallback++;
 }
@@ -701,10 +691,6 @@ void Video_Atari_DisplayListFlush(void) { unexpectedFallback++; }
 extern void Video_Atari_RunDisplayList(const uint16 *stream);
 void Video_Atari_FinishScroll(void) { assert(false); }
 extern void Video_Atari_BlitPlaneCode(void);
-typedef struct PlacementTint {
-    uint8 *dst; const uint16 *pattern; uint16 words,height,pen;
-} PlacementTint;
-static PlacementTint s_placeTint;
 Video_Atari_TileCursorBlit g_videoTileCursorBlit;
 bool g_videoTileCursorRestored;
 /* MACROS */
@@ -727,15 +713,6 @@ void TestMasked(const uint16 *pixels, const uint16 *masks, uint16 *dst,
     s_planarBlit.writable=pattern; s_planarBlit.firstLine=line;
     s_spriteHighlightEffect=effect;
     Video_Atari_QueueMaskedBlit(protected);
-}
-void TestTint(uint16 *dst, const uint16 *pattern) {
-    Video_Atari_SpriteBlitPlan plan = {8,8,0xffff,0xffff,0xffff,8,152,2,0};
-    Video_Atari_QueueTintBlit(&plan, pattern, 0x0107, dst, 4);
-}
-void TestMonoTint(uint32 x, uint32 y, uint32 width, uint32 height, uint32 flags) {
-    s_monoWhiteIsOne = (flags & 2) != 0;
-    tintOverlap = (flags & 4) != 0;
-    Video_Atari_PlacementTint(x, y, width, height, flags & 1);
 }
 void TestQueueSprite(const Video_Atari_SpriteBlitCode *code,
     const uint16 *pixels, const uint16 *masks, uint16 *dst, uint16 height,
@@ -1004,14 +981,6 @@ void TestCursorFrame(uint8 *dst, const uint16 *pattern, uint16 pen) {
                         self.assertEqual(read(symbols["_g_videoDisplayListNext"],4)-before,
                                          48+(102 if protected else 0)+launches*30)
                         reference(effect,protected)
-                        before = read(symbols["_g_videoDisplayListNext"],4)
-                        call("_TestTint", (0x40282,0x30020))
-                        self.assertEqual(read(symbols["_g_videoDisplayListNext"],4)-before,180)
-                        for y in range(4):
-                            for group in range(2):
-                                dst=(y+4)*160+group*8+2
-                                old=struct.unpack_from(">H",expected,dst)[0]
-                                struct.pack_into(">H",expected,dst,old|pattern[y])
                         cpu.mem_write(0x30000, bytes(18)); cpu.mem_write(0x30020, bytes(32))
                         cursor = read(symbols["_g_videoDisplayListNext"],4)
                         cpu.mem_write(cursor, struct.pack(">HIHI",0x247c,0x40000,0x4eb9,symbols["_TestCPUCode"]))
@@ -1299,20 +1268,16 @@ void TestCursorFrame(uint8 *dst, const uint16 *pattern, uint16 pen) {
             begin_residency_list()
             finish_residency_list(0)
 
-            # Queuing does not change residency; actual fog/tint playback invalidates it.
+            # Queuing does not change residency; actual fog playback invalidates it.
             cpu.mem_write(0x30020, bytes(cpu.mem_read(0x56020, 32)))
-            for tint in (False, True):
-                begin_residency_list()
-                before = len(halftone_writes)
-                if tint:
-                    call("_TestTint", (0x40282, 0x30020))
-                else:
-                    call("_TestMasked", (0x50000, 0x60000, 0x40000, 0x30000,
-                                         0x20000, 0, 1, 0, 0x30020))
-                self.assertEqual(len(halftone_writes), before)
-                self.assertEqual(read(symbols["_g_videoBlitterHalftonePattern"], 4), 0x56000)
-                finish_residency_list(64)
-                cursor_residency(0x56000, 4, 0x40000, 0)
+            begin_residency_list()
+            before = len(halftone_writes)
+            call("_TestMasked", (0x50000, 0x60000, 0x40000, 0x30000,
+                                 0x20000, 0, 1, 0, 0x30020))
+            self.assertEqual(len(halftone_writes), before)
+            self.assertEqual(read(symbols["_g_videoBlitterHalftonePattern"], 4), 0x56000)
+            finish_residency_list(64)
+            cursor_residency(0x56000, 4, 0x40000, 0)
 
             # Immediate C halftone writes share the native residency state.
             before = len(halftone_writes)
@@ -1364,38 +1329,6 @@ void TestCursorFrame(uint8 *dst, const uint16 *pattern, uint16 pen) {
                         self.assertEqual(bytes(cpu.mem_read(0x62002,len(packed))),packed)
                         for name,value in saved.items():
                             self.assertEqual(cpu.reg_read(reg(name)),value,name)
-
-            write(symbols["_g_videoAtariMono"], 1, 1)
-            write(symbols["_g_videoPlanarBase"], 0x40000, 4)
-            write(symbols["_g_videoDisplayListActive"], 1, 1)
-            write(symbols["_g_videoDisplayListLimit"], 0x70200, 4)
-            for x, y, w, h in ((3, 45, 3, 3), (7, 45, 19, 3), (232, 38, 16, 5)):
-                for flags in range(4):
-                    start_x, end_x = max(0, x) * 2, min(240, x + w) * 2
-                    start_y, end_y = max(40, y) * 2, (y + h) * 2
-                    address = 0x40000 + (start_y - 1) * 80
-                    original = bytes((i * 111 + 37) & 255 for i in range((end_y - start_y + 2) * 80))
-                    expected = bytearray(original)
-                    value = bool(flags & 1) != bool(flags & 2)
-                    for py in range(start_y, end_y):
-                        for px in range(start_x, end_x):
-                            if ((px // 2) ^ ((py - start_y) // 2)) & 1:
-                                continue
-                            index = (py - start_y + 1) * 80 + px // 8
-                            bit = 0x80 >> (px & 7)
-                            expected[index] = expected[index] | bit if value else expected[index] & ~bit
-                    cpu.mem_write(address, original)
-                    write(symbols["_g_videoDisplayListNext"], 0x70000, 4)
-                    call("_TestMonoTint", (x, y, w, h, flags))
-                    end = read(symbols["_g_videoDisplayListNext"], 4)
-                    self.assertEqual(end - 0x70000, 180)
-                    self.assertEqual(bytes(cpu.mem_read(address, len(original))), original)
-                    write(end, 0x4e75, 2)
-                    cpu.ctl_remove_cache(0x70000, end + 2)
-                    hardware_launches.clear()
-                    call("_Video_Atari_RunDisplayList", (0x70000,))
-                    self.assertEqual(len(hardware_launches), 1)
-                    self.assertEqual(bytes(cpu.mem_read(address, len(original))), expected)
 
             # Mono uses two physical rows and distinct left/right opacity words.
             for groups, rows in ((1, 1), (3, 6), (5, 16), (15, 16)):

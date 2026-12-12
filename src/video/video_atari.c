@@ -761,11 +761,6 @@ bool Video_Atari_MonoWhiteIsOne(void)
 	return s_monoWhiteIsOne;
 }
 
-uint8 Video_Atari_MonoPaletteCoverage(uint8 colour)
-{
-	return s_paletteMonoCoverage[colour];
-}
-
 void Video_Atari_MonoColourWords(uint8 colour, uint16 y, uint16 words[4])
 {
 	uint32 even = s_paletteMonoPacked.cells[y & 1][0][colour];
@@ -1138,6 +1133,7 @@ static inline uint8 Palette_FindClosestColor(uint8 r, uint8 g, uint8 b)
 	return bestItem;
 }
 
+#ifdef ATARI_WSA_INSTALLER
 void Video_Atari_SetOfflinePlanarPalette(const uint8 *palette, bool mono, bool monoWhiteIsOne)
 {
 	uint16 i;
@@ -1155,6 +1151,7 @@ void Video_Atari_SetOfflinePlanarPalette(const uint8 *palette, bool mono, bool m
 	}
 	Video_Atari_UpdatePaletteLookups(0, 256);
 }
+#endif
 
 /* Current hw register brightness for each of the 16 fixed pens, in the
  * same 3-bit-per-channel 0-7 format Setcolor() uses (see the init loop in
@@ -2829,15 +2826,6 @@ static void Video_Atari_PlanarFinishRun(uint8 *base, uint16 x, uint16 y, uint16 
 static void Video_Atari_BlitterStart(void);
 static uint8 *Video_Atari_PlanarBase(void);
 
-typedef struct PlacementTint {
-	uint8 *dst;
-	const uint16 *pattern;	/* 16 line words, or NULL for the checkerboard */
-	uint16 words, height;
-	uint16 pen;	/* tile cursor only: colour forced on every plane */
-} PlacementTint;
-
-static PlacementTint s_placeTint;
-
 extern void Video_Atari_RunDisplayList(const uint16 *stream);
 extern void Video_Atari_BlitPlaneCode(void);
 static const uint16 *s_displayStream;
@@ -2928,40 +2916,6 @@ static void Video_Atari_SetHalftonePattern(const uint16 *pattern)
 	s_blitterHalftonePattern = pattern;
 }
 
-static void Video_Atari_QueueTintBlit(const Video_Atari_SpriteBlitPlan *plan,
-                                    const uint16 *pattern, uint16 operation,
-                                    uint16 *dst, uint16 height)
-{
-	uint16 *out = g_videoDisplayListNext;
-	assert(g_videoDisplayListLimit - out >= VIDEO_ATARI_DISPLAY_TINT_BYTES / 2);
-	out = Video_Atari_DisplayGeometry(out, plan);
-	out = Video_Atari_DisplayPattern(out, pattern);
-	out = Video_Atari_DisplayPlane(out, NULL, dst, height, operation, 0xc0);
-	g_videoDisplayListNext = out;
-}
-
-static void Video_Atari_PlacementTintBlit(void)
-{
-	while ((*BLITTER_CTRL & 0x80) != 0) {}
-	Video_Atari_SetHalftonePattern(s_placeTint.pattern);
-	*BLITTER_ENDMASK1 = 0xffff;
-	*BLITTER_ENDMASK2 = 0xffff;
-	*BLITTER_ENDMASK3 = 0xffff;
-	*BLITTER_DST_XINC = 8;
-	*BLITTER_DST_YINC = (int16)(ST_PLANAR_LINE_BYTES - (s_placeTint.words - 1) * 8);
-	*BLITTER_XCOUNT = s_placeTint.words;
-	*BLITTER_HOP = 1;
-	*BLITTER_OP = 7;
-#ifdef VIEWPORT_DEBUG_DAMAGE
-	if (s_damageDebugOverlay) *BLITTER_OP = 6;
-#endif
-	*BLITTER_SKEW = 0;
-	*BLITTER_DST_ADDR = (uint32)(size_t)s_placeTint.dst;
-	*BLITTER_YCOUNT = s_placeTint.height;
-	Video_Atari_BlitterStart();
-	*BLITTER_HOP = 2;
-}
-
 /* Tint a checkerboard in the footprint (viewport coordinates, clipped to
  * the viewport). Idempotent, so it may be repeated. */
 void Video_Atari_PlacementTint(int16 x, int16 y, uint16 width, uint16 height, bool invalid)
@@ -2988,70 +2942,25 @@ void Video_Atari_PlacementTint(int16 x, int16 y, uint16 width, uint16 height, bo
 			    bottom - max(y, VIEWPORT_RADAR_Y), invalid);
 		return;
 	}
+	/* Publish terrain and sprites (and finish any pending scroll) before tinting. */
+	Video_Atari_DisplayListFlush();
 	if (Video_Atari_Mono()) {
 		uint16 row, col;
 		uint8 *base = Video_Atari_PlanarBase();
-		if (s_viewportBlitter && g_videoDisplayListActive &&
-		    !Video_Atari_PlanarOverlaysOverlap(base, x, y, right - x, bottom - y)) {
-			static const uint16 monoSet[16] = {
-				0xcccc, 0xcccc, 0x3333, 0x3333, 0xcccc, 0xcccc, 0x3333, 0x3333,
-				0xcccc, 0xcccc, 0x3333, 0x3333, 0xcccc, 0xcccc, 0x3333, 0x3333
-			};
-			static const uint16 monoKeep[16] = {
-				0x3333, 0x3333, 0xcccc, 0xcccc, 0x3333, 0x3333, 0xcccc, 0xcccc,
-				0x3333, 0x3333, 0xcccc, 0xcccc, 0x3333, 0x3333, 0xcccc, 0xcccc
-			};
-			bool set = invalid != s_monoWhiteIsOne;
-			uint16 first = 0xffffu >> ((x & 7) * 2);
-			uint16 last = (uint16)(0xffffu << (((-right) & 7) * 2));
-			uint16 count = (right + 7) / 8 - x / 8;
-			Video_Atari_SpriteBlitPlan plan = {
-				2, 2, count == 1 ? first & last : first, 0xffff, last, 2,
-				80 - (count - 1) * 2, count, 0
-			};
-			Video_Atari_DisplayListCheck(VIDEO_ATARI_DISPLAY_TINT_BYTES);
-			Video_Atari_QueueTintBlit(&plan, set ? monoSet : monoKeep, set ? 0x0107 : 0x0101,
-			    (uint16 *)base + (uint32)y * 80 + x / 8, (bottom - y) * 2);
-			return;
-		}
-		Video_Atari_DisplayListFlush();
 		for (row = y; row < bottom; row++) {
 			for (col = x / 16; col < (right + 15) / 16; col++) {
 				uint16 fill[4], mask = checkerboard[(row - y) & 15];
 				Video_Atari_MonoPenWords(invalid ? 0 : 4, 0, row - y, fill);
 				if (col * 16 < x) mask &= 0xffffu >> (x & 15);
 				if ((col + 1) * 16 > right) mask &= 0xffffu << (16 - (right & 15));
-				Video_Atari_PlanarMergeGroup(Video_Atari_PlanarBase(), row, col, mask, fill);
+				Video_Atari_PlanarMergeGroup(base, row, col, mask, fill);
 			}
 		}
 		return;
 	}
-	if (!g_videoDisplayListActive && g_videoScrollPending) Video_Atari_FinishScroll();
 	words = (uint16)((right - x) >> 4);
 	lines = (uint16)(bottom - y);
 	dst = Video_Atari_PlanarBase() + (uint32)y * ST_PLANAR_LINE_BYTES + (x >> 1) + plane * 2;
-	if (s_viewportBlitter) {
-		s_placeTint.dst = dst;
-		s_placeTint.pattern = checkerboard;
-		s_placeTint.words = words;
-		s_placeTint.height = lines;
-		s_blitterTileSetup = false;
-		if (g_videoDisplayListActive) {
-			Video_Atari_SpriteBlitPlan plan = {
-				8, 8, 0xffff, 0xffff, 0xffff, 8,
-				ST_PLANAR_LINE_BYTES - (words - 1) * 8, words, 0
-			};
-			uint16 operation = 0x0107;
-#ifdef VIEWPORT_DEBUG_DAMAGE
-			if (s_damageDebugOverlay) operation = 0x0106;
-#endif
-			Video_Atari_QueueTintBlit(&plan, checkerboard, operation, (uint16 *)dst, lines);
-		} else {
-			Atari_SupervisorExec(Video_Atari_PlacementTintBlit);
-		}
-		return;
-	}
-	Video_Atari_DisplayListFlush();
 	for (line = 0; line < lines; line++) {
 		uint16 *p = (uint16 *)(dst + (uint32)line * ST_PLANAR_LINE_BYTES);
 		uint16 pattern = (line & 1) ? 0x5555 : 0xaaaa;
@@ -3096,7 +3005,6 @@ void Video_Atari_DebugDamageEnd(void)
 {
 	assert(s_damageDebugOverlay);
 	Video_Atari_DebugDamageTint();
-	if (s_viewportBlitter) while ((*BLITTER_CTRL & 0x80) != 0) {}
 	s_damageDebugOverlay = false;
 	GUI_Mouse_Show();
 	Video_Atari_CursorSync(Video_Atari_PlanarBase());
@@ -3762,6 +3670,7 @@ void Video_Atari_LiveEnd(uint16 x, uint16 y, uint16 width, uint16 height)
 	if (s_viewportBlitter) Video_Atari_CursorSync(Video_Atari_PlanarBase());
 }
 
+#if !defined(ATARI_ST_ONLY) || defined(ATARI_WSA_INSTALLER)
 uint16 Video_Atari_PackPlanarRle(const uint16 *page, uint16 *stream, uint16 groups)
 {
 	const uint16 *end = page + groups * 4;
@@ -3788,11 +3697,14 @@ uint16 Video_Atari_PackPlanarRle(const uint16 *page, uint16 *stream, uint16 grou
 	/* A repeat of at least two groups saves more than a new literal header costs. */
 	return (out - stream) * 2;
 }
+#endif
 
+#ifndef ATARI_ST_ONLY
 uint16 Video_Atari_PackPlanarRlePage(const uint16 *page, uint16 *stream)
 {
 	return Video_Atari_PackPlanarRle(page, stream, ATARI_PLANAR_PAGE_BYTES / 8);
 }
+#endif
 
 /* A command counts eight-byte groups. Bit 15 repeats one group; otherwise
  * the groups are literal. A NULL destination validates before any writes. */
@@ -3825,6 +3737,7 @@ bool Video_Atari_UnpackPlanarRle(uint16 *dst, const uint16 *src, uint16 bytes, u
 	return remaining == 0;
 }
 
+#ifndef ATARI_ST_ONLY
 static bool Video_Atari_DecodePlanarRle(uint16 *dst, const uint16 *src, uint16 bytes)
 {
 	return Video_Atari_UnpackPlanarRle(dst, src, bytes, ATARI_PLANAR_PAGE_BYTES / 8);
@@ -3843,6 +3756,7 @@ bool Video_Atari_PresentPlanarRlePage(const uint16 *stream, uint16 bytes)
 	Video_Atari_LiveEnd(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT);
 	return true;
 }
+#endif
 
 static void Video_Atari_PublishSpriteRows(uint8 *, const uint16 *, const uint16 *,
 	uint16, uint16, uint16, uint16, uint16, uint16, bool, bool, const uint16 *, uint16);
@@ -4101,6 +4015,7 @@ static void Video_Atari_PublishPlanarRect(const uint8 *pixels, uint16 srcStride,
 	GFX_Screen_ClearDirtyRect(first * 16, y, (last + 1) * 16, y + height);
 }
 
+#ifndef ATARI_ST_ONLY
 static void Video_Atari_ConvertRun(uint8 *base, const uint8 *src, uint16 srcStride,
 	uint16 x, uint16 y, uint16 w, uint16 h, int16 originX, int16 originY)
 {
@@ -4198,7 +4113,6 @@ static void Video_Atari_PresentRunMasked(const uint8 *src, uint16 srcStride,
 	}
 }
 
-#ifndef ATARI_ST_ONLY
 /* Like Video_Atari_PresentGroupMasked(), but a source byte of 0 means
  * "transparent" (skip this pixel, leave the existing planar bit alone)
  * instead of being a real colour to draw. Unlike the alignment-only mask
@@ -4949,6 +4863,7 @@ void Video_Atari_SetSpriteHighlight(uint16 effect)
 	s_spriteHighlightEffect = effect <= VIDEO_ATARI_HIGHLIGHT_EFFECTS ? effect : 0;
 }
 
+#ifndef ATARI_ST_ONLY
 void Video_Atari_HighlightPixels(uint16 *dst, const uint16 *pixels, const uint16 *masks,
                                  uint16 groups, uint16 effect)
 {
@@ -4968,6 +4883,8 @@ void Video_Atari_HighlightPixels(uint16 *dst, const uint16 *pixels, const uint16
 		}
 	}
 }
+
+#endif
 
 static const uint16 s_blitterLeftMasks[16] = {
 	0xffff, 0x7fff, 0x3fff, 0x1fff, 0x0fff, 0x07ff, 0x03ff, 0x01ff,
@@ -5034,6 +4951,7 @@ static void Video_Atari_BuildSpriteBlitPlan(Video_Atari_SpriteBlitPlan *plan,
 	    (extra ? 0x80 : 0) | (suppress ? 0x40 : 0);
 }
 
+#ifndef ATARI_ST_ONLY
 void Video_Atari_BuildSpriteBlitPlans(Video_Atari_SpriteBlitPlan plans[16],
                                     uint16 sourceWidth, uint16 sourceX, uint16 width)
 {
@@ -5044,6 +4962,8 @@ void Video_Atari_BuildSpriteBlitPlans(Video_Atari_SpriteBlitPlan plans[16],
 	for (phase = 0; phase < 16; phase++)
 		Video_Atari_BuildSpriteBlitPlan(&plans[phase], sourceWidth, sourceX, width, phase);
 }
+
+#endif
 
 void Video_Atari_BuildSpriteBlitGeometry(Video_Atari_SpriteBlitGeometry geometry[16],
                                        uint16 sourceWidth, uint16 sourceX, uint16 width)
@@ -5545,6 +5465,7 @@ void Video_Atari_DrawPlanarTile(const uint16 *pixels, const uint16 *masks, uint1
 	    copyPixels != NULL ? NULL : masks, 1, x >> 4, (x >> 4) + 1, y, y + 16, overlays);
 }
 
+#ifndef ATARI_ST_ONLY
 void Video_Atari_PresentSprite(const uint8 *src, uint16 stride,
                               uint16 x, uint16 y, uint16 width, uint16 height,
                               const uint16 *masks)
@@ -5560,6 +5481,8 @@ void Video_Atari_PresentSprite(const uint8 *src, uint16 stride,
 		    width, lines, x, y + row, width);
 	}
 }
+
+#endif
 
 static inline void Video_Atari_StoreShiftedBasePlane(uint16 *dst, const uint16 *src,
                                                     uint16 mask, uint16 next, uint16 shift,
@@ -5938,11 +5861,14 @@ void Video_Atari_PresentPlanarSpriteStrided(const uint16 *pixels, const uint16 *
 	GFX_Screen_ClearDirtyRect(first * 16, top, end * 16, bottom);
 }
 
+#ifndef ATARI_ST_ONLY
 void Video_Atari_PresentPlanarSprite(const uint16 *pixels, const uint16 *masks,
                                    uint16 width, uint16 height, int16 x, int16 y)
 {
 	Video_Atari_PresentPlanarSpriteStrided(pixels, masks, width, height, x, y, width);
 }
+
+#endif
 
 uint16 Video_Atari_CompileCpuBullet(uint16 *code, const uint16 *pixels, const uint16 *masks,
                                  uint16 width, uint16 height, bool mono)
@@ -6531,6 +6457,7 @@ void Video_Atari_PresentLeave(void)
 	 * the next screen explicitly before returning to ordinary rendering. */
 }
 
+#ifndef ATARI_ST_ONLY
 bool Video_Atari_PresentChunky(const void *src, uint16 srcStride,
                                int16 x, int16 y, uint16 width, uint16 height)
 {
@@ -6577,6 +6504,8 @@ bool Video_Atari_PresentChunky(const void *src, uint16 srcStride,
 	                          (uint16)(x + width), (uint16)(y + height));
 	return true;
 }
+
+#endif
 
 static bool Video_Atari_PresentFillInternal(int16 x, int16 y, uint16 width, uint16 height, uint8 colour, bool fine)
 {
@@ -7359,12 +7288,10 @@ void Video_SetOffset(uint16 offset)
 #endif
 }
 
+#ifndef ATARI_ST_ONLY
 void * Video_GetFrameBuffer(uint16 size)
 {
 	(void)size;
-#ifdef ATARI_ST_ONLY
-	return GFX_RejectChunkyScreen(SCREEN_0, __func__);
-#else
 	return s_framebuffer;
-#endif
 }
+#endif

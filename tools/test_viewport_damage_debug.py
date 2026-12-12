@@ -286,16 +286,10 @@ int main(void) {
 """
         run_harness(harness.replace("/* PRODUCTION */", production))
 
-    def test_xor_overlays_cpu_and_blitter(self):
+    def test_xor_overlays_and_cpu_placement_order(self):
         video = (ROOT / "src/video/video_atari.c").read_text()
-        start = video.index("typedef struct PlacementTint {")
-        end = video.index("static PlacementTint s_placeTint;", start)
-        production = inactive_display_list() + video[start:end + len("static PlacementTint s_placeTint;")]
-        helper = function(video, "Video_Atari_SetHalftonePattern").replace(
-            "(volatile uint16 *)0xFFFF8A00UL", "halftoneRAM")
-        production += "\n" + helper
-        production += "\n" + "\n".join(function(video, name) for name in (
-            "Video_Atari_PlacementTintBlit", "Video_Atari_PlacementTint",
+        production = "\n".join(function(video, name) for name in (
+            "Video_Atari_PlacementTint",
             "Video_Atari_DebugDamageTint", "Video_Atari_DebugDamageBegin",
             "Video_Atari_DebugDamageEnd"))
         harness = r"""
@@ -305,30 +299,26 @@ int main(void) {
 #include "types.h"
 #define VIEWPORT_DEBUG_DAMAGE
 #define ST_PLANAR_LINE_BYTES 160
-#define Atari_SupervisorExec(callback) (callback)()
-static bool s_curDirect = true, s_viewportBlitter, s_blitterTileSetup;
+static bool s_curDirect = true;
 static bool s_damageDebugOverlay, s_damageDebugAccepted;
-static uint16 s_damageDebugRows[10], screen[16000], before[16000];
-static const uint16 *s_blitterHalftonePattern;
-static uint16 halftoneRAM[16];
+static uint32 s_damageDebugRows[10];
+static uint16 screen[16000], before[16000], g_viewportColumns = 15;
+#define VIEWPORT_PIXEL_WIDTH (16 * g_viewportColumns)
+#define VIEWPORT_WIDE (g_viewportColumns == 20)
+#define VIEWPORT_RADAR_X 256
+#define VIEWPORT_RADAR_Y 136
+#define Video_Atari_Mono() false
+#define max(a,b) ((a) > (b) ? (a) : (b))
+#define Video_Atari_MonoPenWords(p,x,y,fill) ((void)(fill), assert(false))
+#define Video_Atari_PlanarMergeGroup(base,...) ((void)(base), assert(false))
 static uint16 g_placementValidPlane = 1, g_placementInvalidPlane = 3;
-static uint16 mask1, mask2, mask3, xcount, ycount;
-static int16 xinc, yinc;
-static uint32 destination;
-static uint8 ctrl, hop, op, skew;
-static unsigned hidden, erases, syncs, launches;
-#define BLITTER_CTRL (&ctrl)
-#define BLITTER_ENDMASK1 (&mask1)
-#define BLITTER_ENDMASK2 (&mask2)
-#define BLITTER_ENDMASK3 (&mask3)
-#define BLITTER_DST_XINC (&xinc)
-#define BLITTER_DST_YINC (&yinc)
-#define BLITTER_XCOUNT (&xcount)
-#define BLITTER_YCOUNT (&ycount)
-#define BLITTER_HOP (&hop)
-#define BLITTER_OP (&op)
-#define BLITTER_SKEW (&skew)
-#define BLITTER_DST_ADDR (&destination)
+static unsigned hidden, erases, syncs;
+static bool pendingWrite;
+static void Video_Atari_DisplayListFlush(void) {
+    if (!pendingWrite) return;
+    screen[40 * 80 + 1] = 0x0055;
+    pendingWrite = false;
+}
 static uint8 *Video_Atari_PlanarBase(void) { return (uint8 *)screen; }
 static void GUI_Mouse_Hide(void) { hidden++; }
 static void GUI_Mouse_Show(void) { assert(hidden); hidden--; }
@@ -336,21 +326,8 @@ static void Video_Atari_CursorEraseFull(void) { assert(hidden); erases++; }
 static void Video_Atari_CursorSync(uint8 *base) {
     assert(!s_damageDebugOverlay && base == (uint8 *)screen); syncs++;
 }
-static void Video_Atari_BlitterStart(void) {
-    assert(hop == 1 && skew == 0 && (op == 6 || op == 7));
-    assert(mask1 == 0xffff && mask2 == 0xffff && mask3 == 0xffff);
-    unsigned index = (destination - (uint32)(uintptr_t)screen) / 2;
-    for (unsigned row = 0; row < ycount; row++)
-    for (unsigned word = 0; word < xcount; word++) {
-        assert(index < 16000);
-        if (op == 6) screen[index] ^= halftoneRAM[row & 15];
-        else screen[index] |= halftoneRAM[row & 15];
-        index += (word + 1 == xcount ? yinc : xinc) / 2;
-    }
-    launches++;
-}
 /* PRODUCTION */
-static void check(const uint16 rows[10], bool accepted, bool marked) {
+static void check(const uint32 rows[10], bool accepted, bool marked) {
     unsigned plane = accepted ? g_placementInvalidPlane : g_placementValidPlane;
     for (unsigned y = 0; y < 200; y++)
     for (unsigned x = 0; x < 20; x++)
@@ -366,30 +343,29 @@ static void check(const uint16 rows[10], bool accepted, bool marked) {
 int main(void) {
     for (unsigned i = 0; i < 16000; i++) screen[i] = i * 139 + 73;
     memcpy(before, screen, sizeof(screen));
-    for (unsigned blitter = 0; blitter < 2; blitter++) {
-        s_viewportBlitter = blitter != 0;
-        for (unsigned accepted = 0; accepted < 2; accepted++)
-        for (unsigned tile = 0; tile <= 150; tile++) {
-            uint16 rows[10] = {0};
-            if (tile < 150) rows[tile / 15] = 1u << (tile % 15);
-            else for (unsigned y = 0; y < 10; y++) rows[y] = 0xffff;
-            Video_Atari_DebugDamageBegin(rows, accepted != 0);
-            assert(s_damageDebugOverlay && hidden == 1);
-            check(rows, accepted != 0, true);
-            /* End must use the recorded mask, not a mutable caller array. */
-            uint16 original[10]; memcpy(original, rows, sizeof(rows));
-            memset(rows, 0, sizeof(rows));
-            Video_Atari_DebugDamageEnd();
-            assert(!s_damageDebugOverlay && hidden == 0);
-            check(original, accepted != 0, false);
-        }
+    for (unsigned accepted = 0; accepted < 2; accepted++)
+    for (unsigned tile = 0; tile <= 150; tile++) {
+        uint32 rows[10] = {0};
+        if (tile < 150) rows[tile / 15] = 1u << (tile % 15);
+        else for (unsigned y = 0; y < 10; y++) rows[y] = 0xffff;
+        Video_Atari_DebugDamageBegin(rows, accepted != 0);
+        assert(s_damageDebugOverlay && hidden == 1);
+        check(rows, accepted != 0, true);
+        /* End must use the recorded mask, not a mutable caller array. */
+        uint32 original[10]; memcpy(original, rows, sizeof(rows));
+        memset(rows, 0, sizeof(rows));
+        Video_Atari_DebugDamageEnd();
+        assert(!s_damageDebugOverlay && hidden == 0);
+        check(original, accepted != 0, false);
     }
-    assert(erases == syncs && launches != 0);
+    assert(erases == syncs && syncs != 0);
     /* Normal placement remains OR/idempotent in a diagnostic build. */
+    pendingWrite = true;
     Video_Atari_PlacementTint(0,40,16,16,false);
+    assert(!pendingWrite && screen[40 * 80 + 1] == 0xaaff);
     uint16 once[16000]; memcpy(once, screen, sizeof(screen));
     Video_Atari_PlacementTint(0,40,16,16,false);
-    assert(memcmp(once, screen, sizeof(screen)) == 0 && op == 7);
+    assert(memcmp(once, screen, sizeof(screen)) == 0);
     return 0;
 }
 """

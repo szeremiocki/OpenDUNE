@@ -52,7 +52,12 @@ static bool s_creditsPSGStarted;
 
 static void Driver_CreditsPSG_Update(void)
 {
+#ifdef ATARI_LIBCMINI
+	/* libcmini's Dosound macro discards the current command pointer. */
+	const uint8 *current = (const uint8 *)trap_14_wl(0x20, -1L);
+#else
 	const uint8 *current = (const uint8 *)Dosound((const uint8 *)-1L);
+#endif
 	uint16 i;
 
 	if (s_creditsPSGPeriod == 0) {

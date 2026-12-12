@@ -19,9 +19,6 @@ class TileCursorTailTest(unittest.TestCase):
                       video.index("/* Battlefield tile cursor:")]
         placement = video[video.index("typedef struct PlacementBlock"):
                           video.index("} PlacementBlock;") + len("} PlacementBlock;")]
-        tint = video[video.index("typedef struct PlacementTint"):
-                     video.index("static PlacementTint s_placeTint;") +
-                     len("static PlacementTint s_placeTint;")]
         helpers = "\n".join(function(video, name) for name in (
             "Video_Atari_CursorRectOverlap", "Video_Atari_PlacementRectOverlap",
             "Video_Atari_PlanarOverlaysOverlap", "Video_Atari_CursorGroup",
@@ -29,7 +26,7 @@ class TileCursorTailTest(unittest.TestCase):
             "Video_Atari_PlacementBlock", "Video_Atari_PlanarMergeGroup",
             "Video_Atari_PlanarCopyGroup", "Video_Atari_PlanarMergePlain",
             "Video_Atari_TileOverlaysOverlap"))
-        production = placement + tint + "\n" + helpers + "\n" + state
+        production = placement + "\n" + helpers + "\n" + state
         production += "\n" + function(video, "Video_Atari_TileCursorFrame")
         production += "\n" + "\n".join(function(video, name) for name in (
             "Video_Atari_RestoreTileCursor",
@@ -197,10 +194,6 @@ int main(void) {
     Video_Atari_TileCursorBlit retainedFrame = g_videoTileCursorBlit;
     assert(!Video_Atari_ViewportProtectionOverlap(64,72,16,16));
     Video_Atari_DisplayListBegin();
-    s_placeTint.dst = (uint8 *)screen;
-    s_placeTint.pattern = tile;
-    s_placeTint.pen = 7;
-    PlacementTint retainedTint = s_placeTint;
     Video_Atari_DisplayListFlush();
     assert(!executions && !tails && !frameLaunches);
     queuedCursorTile = false;
@@ -217,7 +210,6 @@ int main(void) {
     append();
     Video_Atari_DisplayListFlush(); /* occupied cache eviction */
     assert(tails == 1 && frameLaunches == 4);
-    assert(!memcmp(&s_placeTint,&retainedTint,sizeof(retainedTint)));
     for (unsigned y = 0; y < 16; y++)
         assert(!memcmp(screen+(72+y)*80+16,tile+y*4,8));
     append(); Video_Atari_DisplayListFlush(); /* another drain in the same frame */

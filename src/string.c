@@ -227,3 +227,20 @@ void String_Trim(char *string)
 		s--;
 	}
 }
+
+/* Stop at the first missing or out-of-range field, as with a partial scan. */
+uint16 String_ParseDecimalList(const char *text, long *values, uint16 count, long min, long max)
+{
+	uint16 i;
+
+	for (i = 0; i < count; i++) {
+		char *end;
+		long value = strtol(text, &end, 10);
+
+		if (end == text || value < min || value > max) break;
+		values[i] = value;
+		if (*end != ',') return i + 1;
+		text = end + 1;
+	}
+	return i;
+}

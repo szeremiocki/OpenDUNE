@@ -206,7 +206,6 @@ unit.c
 		#endif
 	#endif
 #endif
-video/video_fps.c
 #if TOS
 video/c2p1x1_8.s
 video/atari_dither.c
@@ -216,10 +215,14 @@ video/atari_viewport_tile.s
 video/atari_sprite_blit.s
 video/atari_display_list.c
 video/atari_display_list_runner.s
+#if ATARI_ST_ONLY
+#else
 video/atari_copyrows.s
+#endif
 video/atari_cursor.s
 video/atari_planar_rows.s
 #else
+video/video_fps.c
 video/hqx_init.c
 video/hq2x_8b.c
 video/hq3x_8b.c

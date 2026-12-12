@@ -59,6 +59,20 @@ endif
 # Our default target
 all: $(BIN_DIR)/$(OPENDUNE)
 
+GAME_CPPFLAGS :=
+GAME_LDFLAGS :=
+GAME_STARTUP :=
+GAME_RUNTIME :=
+GAME_LIBS :=
+ifneq ($(filter -DATARI_ST_ONLY,$(CFLAGS)),)
+LIBCMINI ?= /opt/libcmini
+GAME_CPPFLAGS := -I$(LIBCMINI)/include -DATARI_LIBCMINI
+GAME_LDFLAGS := -m68000 -msoft-float -nostdlib
+GAME_STARTUP := $(LIBCMINI)/lib/crt0.o
+GAME_RUNTIME := $(LIBCMINI)/lib/libiiomini.a $(LIBCMINI)/lib/libcmini.a
+GAME_LIBS := -lgcc $(GAME_RUNTIME) -lgcc
+endif
+
 ifeq ($(OS),TOS)
 all: $(BIN_DIR)/INSTALL.TOS
 
@@ -99,8 +113,8 @@ REV_NR := 0
 endif
 
 # This helps to recompile if flags change
-RES := $(shell if [ "`cat $(CONFIG_CACHE_COMPILER) 2>/dev/null`" != "$(CFLAGS) $(ASFLAGS) $(strip $(COLD_OBJS))" ]; then echo "$(CFLAGS) $(ASFLAGS) $(strip $(COLD_OBJS))" > $(CONFIG_CACHE_COMPILER); fi )
-RES := $(shell if [ "`cat $(CONFIG_CACHE_LINKER) 2>/dev/null`" != "$(LDFLAGS) $(LIBS)" ]; then echo "$(LDFLAGS) $(LIBS)" > $(CONFIG_CACHE_LINKER); fi )
+RES := $(shell if [ "`cat $(CONFIG_CACHE_COMPILER) 2>/dev/null`" != "$(CFLAGS) $(ASFLAGS) $(strip $(COLD_OBJS) $(GAME_CPPFLAGS))" ]; then echo "$(CFLAGS) $(ASFLAGS) $(strip $(COLD_OBJS) $(GAME_CPPFLAGS))" > $(CONFIG_CACHE_COMPILER); fi )
+RES := $(shell if [ "`cat $(CONFIG_CACHE_LINKER) 2>/dev/null`" != "$(strip $(LDFLAGS) $(LIBS) $(GAME_LDFLAGS) $(GAME_STARTUP) $(GAME_LIBS))" ]; then echo "$(strip $(LDFLAGS) $(LIBS) $(GAME_LDFLAGS) $(GAME_STARTUP) $(GAME_LIBS))" > $(CONFIG_CACHE_LINKER); fi )
 
 # If there is a change in the source-file-list, make sure we recheck the deps
 RES := $(shell if [ "`cat $(CONFIG_CACHE_SOURCE) 2>/dev/null`" != "$(SRCS)" ]; then echo "$(SRCS)" > $(CONFIG_CACHE_SOURCE); fi )
@@ -127,11 +141,11 @@ endif
 
 $(OBJS_C:%.o=%.d): %.d: $(SRC_DIR)/%.c $(FILE_DEP)
 	$(E) '$(STAGE) DEP $(<:$(SRC_DIR)/%.c=%.c)'
-	$(Q)$(CC_HOST) $(CFLAGS) -MM $< | sed 's@^$(@F:%.d=%.o):@$@ $(@:%.d=%.o):@' > $@
+	$(Q)$(CC_HOST) $(GAME_CPPFLAGS) $(CFLAGS) -MM $< | sed 's@^$(@F:%.d=%.o):@$@ $(@:%.d=%.o):@' > $@
 
 $(OBJS_CXX:%.o=%.d): %.d: $(SRC_DIR)/%.cpp $(FILE_DEP)
 	$(E) '$(STAGE) DEP $(<:$(SRC_DIR)/%.cpp=%.cpp)'
-	$(Q)$(CC_HOST) $(CFLAGS) -MM $< | sed 's@^$(@F:%.d=%.o):@$@ $(@:%.d=%.o):@' > $@
+	$(Q)$(CC_HOST) $(GAME_CPPFLAGS) $(CFLAGS) -MM $< | sed 's@^$(@F:%.d=%.o):@$@ $(@:%.d=%.o):@' > $@
 
 else
 # The much faster, but can be wrong, dep-check
@@ -161,7 +175,7 @@ endif
 	$(Q)touch Makefile.dep.tmp
 
 # Calculate the deps via makedepend
-	$(Q)$(MAKEDEPEND) -f$(SRC_OBJS_DIR)/Makefile.dep.tmp -o.o -Y -v -- $(CFLAGS_MAKEDEP) -- $(SRCS:%=$(SRC_DIR)/%) 2>/dev/null
+	$(Q)$(MAKEDEPEND) -f$(SRC_OBJS_DIR)/Makefile.dep.tmp -o.o -Y -v -- $(GAME_CPPFLAGS) $(CFLAGS_MAKEDEP) -- $(SRCS:%=$(SRC_DIR)/%) 2>/dev/null
 
 # Convert x:/... paths to /x/... for mingw
 ifeq ($(OS), MINGW)
@@ -211,11 +225,11 @@ endif
 
 $(OBJS_C): %.o: $(SRC_DIR)/%.c $(DEP_MASK) $(FILE_DEP)
 	$(E) '$(STAGE) Compiling $(<:$(SRC_DIR)/%.c=%.c)'
-	$(Q)$(CC_HOST) $(if $(filter $@,$(COLD_OBJS)),$(filter-out -O%,$(CFLAGS)) -Os,$(CFLAGS)) -c -o $@ $<
+	$(Q)$(CC_HOST) $(GAME_CPPFLAGS) $(if $(filter $@,$(COLD_OBJS)),$(filter-out -O%,$(CFLAGS)) -Os,$(CFLAGS)) -c -o $@ $<
 
 $(OBJS_CXX): %.o: $(SRC_DIR)/%.cpp $(DEP_MASK) $(FILE_DEP)
 	$(E) '$(STAGE) Compiling $(<:$(SRC_DIR)/%.cpp=%.cpp)'
-	$(Q)$(CC_HOST) $(CFLAGS) -c -o $@ $<
+	$(Q)$(CC_HOST) $(GAME_CPPFLAGS) $(CFLAGS) -c -o $@ $<
 
 $(OBJS_S): %.o: $(SRC_DIR)/%.s $(FILE_DEP)
 	$(E) '$(STAGE) Assembling $(<:$(SRC_DIR)/%.s=%.s)'
@@ -224,9 +238,9 @@ $(OBJS_S): %.o: $(SRC_DIR)/%.s $(FILE_DEP)
 $(BIN_DIR)/$(OPENDUNE): $(OPENDUNE)
 	$(Q)cp $(OPENDUNE) $(BIN_DIR)/$(OPENDUNE)
 
-$(OPENDUNE): $(OBJS) $(CONFIG_CACHE_LINKER)
+$(OPENDUNE): $(OBJS) $(GAME_STARTUP) $(GAME_RUNTIME) $(CONFIG_CACHE_LINKER)
 	$(E) '$(STAGE) Linking $@'
-	$(Q)+$(CC_HOST) $(LDFLAGS) $(OBJS) $(LIBS) -o $@
+	$(Q)+$(CC_HOST) $(LDFLAGS) $(GAME_LDFLAGS) $(GAME_STARTUP) $(OBJS) $(LIBS) $(GAME_LIBS) -o $@
 ifdef STRIP
 	$(Q)$(STRIP) $@
 endif

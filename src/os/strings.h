@@ -70,7 +70,11 @@
 
 #elif !defined(__TINYC__)
 	#include <stdio.h>
+	#ifdef ATARI_LIBCMINI
+	#include <string.h>
+	#else
 	#include <strings.h>
+	#endif
 	#include <stdarg.h>
 
 	#if defined(__MINGW32__) && defined(__STRICT_ANSI__)

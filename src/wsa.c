@@ -1417,7 +1417,7 @@ bool WSA_DisplayFrame(void *wsa, uint16 frameNext, uint16 posX, uint16 posY, Scr
 
 	GFX_Screen_SetDirtySource(DIRTY_SRC_WSA);
 	GFX_Screen_SetDirty(screenID, posX, posY, posX + header->width, posY + header->height);
-#ifdef TOS
+#if defined(TOS) && !defined(ATARI_ST_ONLY)
 	/* ST/STE present mode is write-through: whichever path ran above, the
 	 * chunky SCREEN_0 shadow now holds the frame -- later WSAs in the same
 	 * scene XOR-decode against it -- so convert it to the planar screen

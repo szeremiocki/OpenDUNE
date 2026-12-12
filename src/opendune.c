@@ -20,7 +20,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#ifndef ATARI_ST_ONLY
 #include <time.h>
+#endif
 #if defined(WITH_SDL) || defined(WITH_SDL2)
 #include <SDL.h>
 #ifdef _WIN32
@@ -656,14 +658,7 @@ static void ReadProfileIni(const char *filename)
 		ObjectInfo *oi = NULL;
 		uint16 count;
 		uint8 type;
-		uint16 buildCredits;
-		uint16 buildTime;
-		uint16 fogUncoverRadius;
-		uint16 availableCampaign;
-		uint16 sortPriority;
-		uint16 priorityBuild;
-		uint16 priorityTarget;
-		uint16 hitpoints;
+		long values[8];
 
 		type = Unit_StringToType(key);
 		if (type != UNIT_INVALID) {
@@ -676,17 +671,17 @@ static void ReadProfileIni(const char *filename)
 		if (oi == NULL) continue;
 
 		Ini_GetString("construct", key, NULL, buffer, sizeof(buffer), source);
-		count = sscanf(buffer, "%hu,%hu,%hu,%hu,%hu,%hu,%hu,%hu", &buildCredits, &buildTime, &hitpoints, &fogUncoverRadius, &availableCampaign, &priorityBuild, &priorityTarget, &sortPriority);
+		count = String_ParseDecimalList(buffer, values, lengthof(values), 0, 65535L);
 		if (count < 7) continue;
-		oi->buildCredits      = buildCredits;
-		oi->buildTime         = buildTime;
-		oi->hitpoints         = hitpoints;
-		oi->fogUncoverRadius  = fogUncoverRadius;
-		oi->availableCampaign = availableCampaign;
-		oi->priorityBuild     = priorityBuild;
-		oi->priorityTarget    = priorityTarget;
+		oi->buildCredits      = values[0];
+		oi->buildTime         = values[1];
+		oi->hitpoints         = values[2];
+		oi->fogUncoverRadius  = values[3];
+		oi->availableCampaign = values[4];
+		oi->priorityBuild     = values[5];
+		oi->priorityTarget    = values[6];
 		if (count <= 7) continue;
-		oi->sortPriority = (uint8)sortPriority;
+		oi->sortPriority = (uint8)values[7];
 	}
 
 	if (g_debugGame) {
@@ -714,24 +709,21 @@ static void ReadProfileIni(const char *filename)
 	Ini_GetString("combat", NULL, NULL, keys, KEY_BYTES, source);
 
 	for (key = keys; *key != '\0'; key += strlen(key) + 1) {
-		uint16 damage;
-		uint16 movingSpeedFactor;
-		uint16 fireDelay;
-		uint16 fireDistance;
+		long values[4];
 
 		Ini_GetString("combat", key, NULL, buffer, sizeof(buffer), source);
 		String_Trim(buffer);
-		if (sscanf(buffer, "%hu,%hu,%hu,%hu", &fireDistance, &damage, &fireDelay, &movingSpeedFactor) < 4) continue;
+		if (String_ParseDecimalList(buffer, values, lengthof(values), 0, 65535L) < 4) continue;
 
 		for (locsi = 0; locsi < UNIT_MAX; locsi++) {
 			UnitInfo *ui = &g_table_unitInfo[locsi];
 
 			if (strcasecmp(ui->o.name, key) != 0) continue;
 
-			ui->damage            = damage;
-			ui->movingSpeedFactor = movingSpeedFactor;
-			ui->fireDelay         = fireDelay;
-			ui->fireDistance      = fireDistance;
+			ui->fireDistance      = values[0];
+			ui->damage            = values[1];
+			ui->fireDelay         = values[2];
+			ui->movingSpeedFactor = values[3];
 			break;
 		}
 	}
@@ -1329,7 +1321,11 @@ static bool OpenDune_Init(int screen_magnification, VideoScaleFilter filter, int
 
 	GFX_SetPalette(g_palette_998A);
 
+#ifdef ATARI_ST_ONLY
+	Tools_RandomLCG_Seed((uint16)Tgetdate() ^ (uint16)Tgettime());
+#else
 	Tools_RandomLCG_Seed((unsigned)time(NULL));
+#endif
 
 	Widget_SetCurrentWidget(0);
 

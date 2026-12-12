@@ -72,7 +72,9 @@ extern uint16 g_wallTileID;       /*!< First wall. */
 
 extern void Sprites_Init(void);
 enum { SPRITE_DECODE_BUFFER_SIZE = 20000 };
+#ifndef ATARI_ST_ONLY
 extern uint8 *Sprite_LoadSingle(const char *filename);
+#endif
 extern void Sprites_Uninit(void);
 extern uint8 Sprite_GetWidth(uint8 *sprite);
 extern uint8 Sprite_GetHeight(uint8 *sprite);

@@ -77,10 +77,12 @@ extern void GFX_FreePlanarTiles(void);
 extern bool GFX_PlanarTilesReady(void);
 extern void GFX_InvalidateViewportProtection(uint16 packed);
 extern void GFX_PrepareViewportProtection(bool force);
+#ifndef ATARI_ST_ONLY
 extern void GFX_DrawPlanarTile(uint16 tileID, uint16 x, uint16 y, uint8 houseID);
 /* Cached ground + overlay composition, for partial fog and ordinary overlays. */
 extern void GFX_DrawPlanarTileFogged(uint16 tileID, uint16 fogTileID, uint16 x, uint16 y, uint8 houseID, uint16 packed);
 extern void GFX_DrawPlanarFogTile(uint16 x, uint16 y);
+#endif
 /* Viewport repair draws; col 0..14, row 0..9 (tile units). */
 extern void GFX_DrawPlanarViewportFog(uint16 col, uint16 row);
 struct VideoAtariTerrainRipple;
@@ -109,7 +111,9 @@ extern void GFX_InvalidateTileLut(void);
 extern void GFX_PutPixel(uint16 x, uint16 y, uint8 colour);
 extern void GFX_Screen_Copy2(int16 xSrc, int16 ySrc, int16 xDst, int16 yDst, int16 width, int16 height, Screen screenSrc, Screen screenDst, bool skipNull);
 extern void GFX_Screen_Copy(int16 xSrc, int16 ySrc, int16 xDst, int16 yDst, int16 width, int16 height, Screen screenSrc, Screen screenDst);
+#ifndef ATARI_ST_ONLY
 extern void GFX_Screen_CopyOverlap(int16 xSrc, int16 ySrc, int16 xDst, int16 yDst, int16 width, int16 height, Screen screen);
+#endif
 typedef enum GFX_ViewportScrollResult {
 	GFX_VIEWPORT_SCROLL_COPY_ROWS,
 	GFX_VIEWPORT_SCROLL_REPAIR_EDGES,

@@ -1890,7 +1890,6 @@ void GUI_Widget_Viewport_Draw(bool forceRedraw, bool hasScrolled, GFX_ViewportSc
 	if (planarViewport && s_placeTintShown &&
 	    GUI_Widget_Viewport_SpriteDamageRect(s_placeTintX, s_placeTintY, s_placeTintX + s_placeTintW,
 	                                         s_placeTintY + s_placeTintH, !s_viewportSpriteFilterActive)) {
-		Video_Atari_DisplayListCheck(VIDEO_ATARI_DISPLAY_TINT_BYTES);
 		Video_Atari_PlacementTint(s_placeTintX, s_placeTintY, s_placeTintW, s_placeTintH, s_placeTintInvalid);
 	}
 	#ifdef VIEWPORT_DEBUG_DAMAGE

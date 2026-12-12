@@ -103,6 +103,7 @@ static struct {
 
 enum { PLANAR_TILE_MIXED = 1, PLANAR_TILE_EMPTY, PLANAR_TILE_OPAQUE };
 
+#ifndef ATARI_ST_ONLY
 static const uint16 *GFX_PlanarTileCopySource(const uint16 *pixels, uint8 opacity,
                                             const uint16 *overlayPixels, uint8 overlayOpacity)
 {
@@ -111,6 +112,7 @@ static const uint16 *GFX_PlanarTileCopySource(const uint16 *pixels, uint8 opacit
 	    (overlayPixels == NULL || overlayOpacity == PLANAR_TILE_EMPTY)) return pixels;
 	return NULL;
 }
+#endif
 
 void GFX_FreePlanarTiles(void)
 {
@@ -322,6 +324,7 @@ void GFX_PrepareViewportProtection(bool force)
 	s_protectionDebug = g_debugScenario;
 }
 
+#ifndef ATARI_ST_ONLY
 void GFX_DrawPlanarTile(uint16 tileID, uint16 x, uint16 y, uint8 houseID)
 {
 	uint16 index;
@@ -332,6 +335,7 @@ void GFX_DrawPlanarTile(uint16 tileID, uint16 x, uint16 y, uint8 houseID)
 	    GFX_PlanarTileCopySource(s_planarTiles + (uint32)index * 64,
 	        s_planarTileReady[index], NULL, PLANAR_TILE_EMPTY));
 }
+#endif
 
 static uint8 GFX_ComposePlanarTile(const uint16 *pixels, const uint16 *masks,
                                   const uint16 *overlay, const uint16 *overlayMasks,
@@ -367,6 +371,7 @@ static uint16 GFX_PlanarCompositeSlot(uint16 tileID, uint16 fogTileID, uint8 hou
 	return slot;
 }
 
+#ifndef ATARI_ST_ONLY
 void GFX_DrawPlanarTileFogged(uint16 tileID, uint16 fogTileID, uint16 x, uint16 y, uint8 houseID, uint16 packed)
 {
 	uint16 slot;
@@ -376,6 +381,7 @@ void GFX_DrawPlanarTileFogged(uint16 tileID, uint16 fogTileID, uint16 x, uint16 
 	Video_Atari_DrawPlanarTile(s_planarComposites[slot], s_planarCompositeMasks[slot], x, y,
 	    s_planarCompositeReady[slot] == PLANAR_TILE_OPAQUE ? s_planarComposites[slot] : NULL);
 }
+#endif
 
 static void GFX_PreparePlanarFogTile(void)
 {
@@ -389,11 +395,13 @@ static void GFX_PreparePlanarFogTile(void)
 	}
 }
 
+#ifndef ATARI_ST_ONLY
 void GFX_DrawPlanarFogTile(uint16 x, uint16 y)
 {
 	GFX_PreparePlanarFogTile();
 	Video_Atari_DrawPlanarTile(s_viewportFogPixels, s_viewportFogMasks, x, y, s_viewportFogPixels);
 }
+#endif
 
 /* Viewport repair entry points: col is 0..14, row 0..9 within the viewport.
  * Cached opaque tiles queue on either backend; cursor overlaps and
@@ -1417,7 +1425,7 @@ void GFX_Screen_Copy2(int16 xSrc, int16 ySrc, int16 xDst, int16 yDst, int16 widt
 	if (width < 0 || width >= SCREEN_WIDTH) return;
 	if (height < 0 || height >= SCREEN_HEIGHT) return;
 
-#ifdef TOS
+#if defined(TOS) && !defined(ATARI_ST_ONLY)
 	/* Same skip-the-shadow-write experiment as GFX_Screen_Copy(): every
 	 * SCREEN_0-destination caller of this function turns out to source
 	 * from SCREEN_1 already (skipNull is never true for those calls), so
@@ -1449,17 +1457,7 @@ void GFX_Screen_Copy2(int16 xSrc, int16 ySrc, int16 xDst, int16 yDst, int16 widt
 	}
 }
 
-/**
- * Copy information from one screenbuffer to the other.
- * @param xSrc The X-coordinate on the source.
- * @param ySrc The Y-coordinate on the source.
- * @param xDst The X-coordinate on the destination.
- * @param yDst The Y-coordinate on the destination.
- * @param width The width.
- * @param height The height.
- * @param screenSrc The ID of the source screen.
- * @param screenDst The ID of the destination screen.
- */
+#ifndef ATARI_ST_ONLY
 /**
  * Copy \a height rows of \a width bytes between two screen buffers.
  *
@@ -1478,7 +1476,7 @@ void GFX_Screen_Copy2(int16 xSrc, int16 ySrc, int16 xDst, int16 yDst, int16 widt
 extern void GFX_CopyRows_asm(void *dst, const void *src, int32 width, int32 height, int32 stride);
 #endif
 
-static void GFX_CopyRows(uint8 *dst, uint8 *src, uint16 width, int16 height)
+static void GFX_CopyRows(uint8 *dst, const uint8 *src, uint16 width, int16 height)
 {
 	/* 68000 faults on word/long access to an odd address, so only take the
 	 * fast path when both pointers share long alignment. size_t is wide
@@ -1515,11 +1513,25 @@ static void GFX_CopyRows(uint8 *dst, uint8 *src, uint16 width, int16 height)
 	}
 #endif
 }
+#endif
 
+/**
+ * Copy information from one screenbuffer to the other.
+ * @param xSrc The X-coordinate on the source.
+ * @param ySrc The Y-coordinate on the source.
+ * @param xDst The X-coordinate on the destination.
+ * @param yDst The Y-coordinate on the destination.
+ * @param width The width.
+ * @param height The height.
+ * @param screenSrc The ID of the source screen.
+ * @param screenDst The ID of the destination screen.
+ */
 void GFX_Screen_Copy(int16 xSrc, int16 ySrc, int16 xDst, int16 yDst, int16 width, int16 height, Screen screenSrc, Screen screenDst)
 {
+#ifndef ATARI_ST_ONLY
 	const uint8 *src;
 	uint8 *dst;
+#endif
 
 	if (xSrc >= SCREEN_WIDTH) return;
 	if (xSrc < 0) xSrc = 0;
@@ -1540,6 +1552,9 @@ void GFX_Screen_Copy(int16 xSrc, int16 ySrc, int16 xDst, int16 yDst, int16 width
 
 	if (width <= 0 || width > SCREEN_WIDTH) return;
 
+#ifdef ATARI_ST_ONLY
+	GFX_RejectChunkyScreen(screenSrc, __func__);
+#else
 #ifdef TOS
 	/* EXPERIMENT: skip the chunky SCREEN_0 shadow write entirely on
 	 * ST/STE direct-cursor builds -- convert straight from the source
@@ -1574,8 +1589,10 @@ void GFX_Screen_Copy(int16 xSrc, int16 ySrc, int16 xDst, int16 yDst, int16 width
 		                          (uint16)width, (uint16)height);
 	}
 #endif
+#endif
 }
 
+#ifndef ATARI_ST_ONLY
 /**
  * Copy a rectangle within a single screen buffer, where source and
  * destination may overlap (e.g. shifting the viewport buffer in place
@@ -1632,6 +1649,7 @@ void GFX_Screen_CopyOverlap(int16 xSrc, int16 ySrc, int16 xDst, int16 yDst, int1
 		}
 	}
 }
+#endif
 
 GFX_ViewportScrollResult GFX_ScrollViewport(int16 x, int16 y, uint16 width, uint16 height, int16 dx, int16 dy)
 {

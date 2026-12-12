@@ -163,6 +163,7 @@ static void Sprites_Load(const char *filename, const char *altFilename, uint16 e
 	free(buffer);
 }
 
+#ifndef ATARI_ST_ONLY
 /* Credits use standalone one-sprite files. Return an owned sprite record
  * without adding it to the resident sprite table or unpacking it twice. */
 uint8 *Sprite_LoadSingle(const char *filename)
@@ -197,6 +198,7 @@ invalid:
 	free(buffer);
 	return NULL;
 }
+#endif
 
 /**
  * Gets the width of the given sprite.
