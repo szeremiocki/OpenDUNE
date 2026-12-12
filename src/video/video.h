@@ -220,6 +220,7 @@ extern void Video_Atari_ForgetModalPage(void);
 extern uint8 *Video_Atari_BorrowModalScratch(void);
 extern void Video_Atari_ReleaseModalScratch(void);
 extern void Video_Atari_ShowModalPage(bool forceSlide);
+extern void Video_Atari_PrepareModalReturn(void);
 extern void Video_Atari_EndModalPage(void);
 /* Borrow the modal page as a hidden copy; each flip selects the old front
  * page for drawing. Release it with Video_Atari_EndModalPage(). */
@@ -423,6 +424,9 @@ enum {
 extern void Video_Atari_DisplayListBegin(void);
 extern void Video_Atari_DisplayListCheck(uint16 bytes);
 extern void Video_Atari_DisplayListFlush(void);
+/* Synchronous masked publication; the source can be freed when it returns. */
+extern void Video_Atari_PublishNativeRect(const uint16 *pixels, const uint16 *masks,
+    uint16 sourceWidth, uint16 sourceX, uint16 width, uint16 height, int16 x, int16 y);
 extern void Video_Atari_DisplayListEnd(void);
 extern void Video_Atari_DisplayListFree(void);
 extern void Video_Atari_ExecuteDisplayList(const uint16 *stream);

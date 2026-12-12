@@ -110,6 +110,13 @@ extern void GFX_PutPixel(uint16 x, uint16 y, uint8 colour);
 extern void GFX_Screen_Copy2(int16 xSrc, int16 ySrc, int16 xDst, int16 yDst, int16 width, int16 height, Screen screenSrc, Screen screenDst, bool skipNull);
 extern void GFX_Screen_Copy(int16 xSrc, int16 ySrc, int16 xDst, int16 yDst, int16 width, int16 height, Screen screenSrc, Screen screenDst);
 extern void GFX_Screen_CopyOverlap(int16 xSrc, int16 ySrc, int16 xDst, int16 yDst, int16 width, int16 height, Screen screen);
+typedef enum GFX_ViewportScrollResult {
+	GFX_VIEWPORT_SCROLL_COPY_ROWS,
+	GFX_VIEWPORT_SCROLL_REPAIR_EDGES,
+	GFX_VIEWPORT_SCROLL_REDRAW
+} GFX_ViewportScrollResult;
+/* Shift the retained overlap in logical pixels, returning the repaint needed. */
+extern GFX_ViewportScrollResult GFX_ScrollViewport(int16 x, int16 y, uint16 width, uint16 height, int16 dx, int16 dy);
 extern void GFX_ClearScreen(Screen screenID);
 extern void GFX_ClearBlock(Screen index);
 extern void GFX_SetPalette(uint8 *palette);

@@ -304,7 +304,7 @@ int main(void) {
         draw = function(gui, "GUI_DrawScreen")
         self.assertLess(draw.index("Map_SetViewportDamagePosition(g_minimapPosition)"),
                         draw.index("Explosion_Tick"))
-        shift = draw.index("Video_Atari_ShiftPlanar")
+        shift = draw.index("GFX_ScrollViewport")
         rebase = draw.index("Map_SetViewportDamagePosition(g_viewportPosition)", shift)
         edge = draw.index("Map_Update(x + viewportX", rebase)
         self.assertLess(rebase, edge)

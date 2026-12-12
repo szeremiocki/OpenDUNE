@@ -237,6 +237,9 @@ extern bool GUI_PreparePlanarSprite(GUI_PlanarSprite *frame, uint8 *sprite,
                                    uint16 left, uint16 top, const uint8 *remap);
 extern bool GUI_PreparePlanarSpriteWithColours(GUI_PlanarSprite *frame, uint8 *sprite,
                                               uint16 left, uint16 top, const uint8 *remap, uint8 colours[32]);
+#ifdef ATARI_ST_ONLY
+extern void GUI_DrawClippedPlanarSprite(uint8 *sprite, int16 x, int16 y, uint16 windowID, const uint8 *remap);
+#endif
 /* Write 1 for drawn pixels, including opaque logical colour 0; leave holes unchanged. */
 extern void GUI_DrawSpriteOpacity(uint8 *buffer, uint16 width, uint16 height, const uint8 *sprite, int16 x, int16 y);
 /* Rebuild after loading SHAPES.SHP; unsupported assets retain sprite drawing. */
@@ -269,7 +272,6 @@ extern void GUI_Atari_PresentArtwork(const char *source, int16 fadeTicks);
 #endif
 extern void GUI_Palette_RemapScreen(uint16 left, uint16 top, uint16 width, uint16 height, Screen screenID, const uint8 *remap);
 extern void GUI_Screen_Copy(int16 xSrc, int16 ySrc, int16 xDst, int16 yDst, int16 width, int16 height, Screen screenSrc, Screen screenDst);
-extern void GUI_Screen_CopyOverlap(int16 xSrc, int16 ySrc, int16 xDst, int16 yDst, int16 width, int16 height, Screen screen);
 extern void GUI_Screen_FadeIn(uint16 xSrc, uint16 ySrc, uint16 xDst, uint16 yDst, uint16 width, uint16 height, Screen screenSrc, Screen screenDst);
 extern void GUI_Screen_FadeIn2(int16 x, int16 y, int16 width, int16 height, Screen screenSrc, Screen screenDst, uint16 delay, bool skipNull);
 #ifdef TOS
@@ -278,7 +280,9 @@ extern bool GUI_Screen_FadeInPlanar(void *wsa, uint16 xDst, uint16 yDst, uint16 
 extern bool GUI_Screen_DissolvePlanarPage(const uint16 *page, uint16 x, uint16 y, uint16 width, uint16 height, uint16 cellWidth);
 #endif
 
+#ifndef ATARI_ST_ONLY
 extern void GUI_DrawBlockedRectangle(int16 left, int16 top, int16 width, int16 height, uint8 colour);
+#endif
 extern void GUI_DrawBorder(uint16 left, uint16 top, uint16 width, uint16 height, uint16 colourSchemaIndex, bool fill);
 extern void GUI_DrawBorderRepeating(uint16 left, uint16 top, uint16 width, uint16 height, uint16 colourSchemaIndex);
 extern void GUI_DrawCredits(uint8 houseID, uint16 mode);
@@ -316,6 +320,9 @@ extern void GUI_InitColors(const uint8 *colors, uint8 first, uint8 last);
 extern void GUI_SetClippingArea(uint16 left, uint16 top, uint16 right, uint16 bottom);
 extern FactoryResult GUI_DisplayFactoryWindow(uint8 structureType, uint16 upgradeCost);
 extern void GUI_FactoryWindow_RestoreSelection(void);
+#ifdef TOS
+extern void GUI_FactoryWindow_FinishReturn(void);
+#endif
 extern char *GUI_String_Get_ByIndex(int16 stringID);
 extern uint16 GUI_StrategicMap_Show(uint16 campaignID, bool win);
 extern uint16 GUI_Get_Scrollbar_Position(struct Widget *w);

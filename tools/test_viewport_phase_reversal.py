@@ -732,9 +732,9 @@ static void GUI_DrawText_Wrapper(const char *text, int x, int y, int fg, int bg,
     draws++;
 }
 #define GUI_DrawText_Planar GUI_DrawText_Wrapper
-static void check(bool drawToMainScreen, bool forceRedraw, bool hasScrolled, bool planarShifted) {
+enum { GFX_VIEWPORT_SCROLL_REDRAW };
+static void check(bool drawToMainScreen, bool forceRedraw, bool hasScrolled, int scrollResult) {
     bool expectedPlanar = false;
-    (void)hasScrolled; (void)planarShifted;
 #ifdef TOS
     expectedPlanar = ready;
     s_viewportWasPlanar = expectedPlanar;

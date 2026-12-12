@@ -247,7 +247,7 @@ extern void Widget_PaintCurrentWidget(void);
 
 /* viewport.c */
 extern bool GUI_Widget_Viewport_Click(Widget *w);
-extern void GUI_Widget_Viewport_Draw(bool forceRedraw, bool hasScrolled, bool planarShifted, bool drawToMainScreen);
+extern void GUI_Widget_Viewport_Draw(bool forceRedraw, bool hasScrolled, GFX_ViewportScrollResult scrollResult, bool drawToMainScreen);
 #ifdef TOS
 extern bool GUI_Widget_Viewport_ScrollBlocked(uint16 widgetIndex);
 extern bool GUI_Widget_Viewport_TileCursorActive(void);
@@ -255,7 +255,7 @@ extern void GUI_Widget_Viewport_ReleaseCursor(void);
 #endif
 #ifdef TOS
 #ifndef ATARI_ST_ONLY
-extern bool GUI_Widget_Viewport_IsPlanar(void);
+extern bool GUI_Widget_Viewport_CanReuseScroll(void);
 #endif
 extern void GUI_Widget_Viewport_InvalidateMinimap(void);
 extern void GUI_Widget_Viewport_ShowMinimap(void);

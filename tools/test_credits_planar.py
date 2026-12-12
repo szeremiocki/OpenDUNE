@@ -93,7 +93,7 @@ int main(void)
             "Video_Atari_ForgetModalPage", "Video_Atari_RetainModalPage",
             "Video_Atari_SlideModalPage", "Video_Atari_BorrowModalScratch",
             "Video_Atari_ReleaseModalScratch", "Video_Atari_BeginRetainedModalPage",
-            "Video_Atari_BeginModalPage"))
+            "Video_Atari_BeginModalPage", "Video_Atari_PrepareModalReturn"))
         run_harness(r"""
 #include <assert.h>
 #include <stdint.h>
@@ -122,7 +122,7 @@ static void Video_ST_SetBase(void)
     unsigned row = opening ? 8 * (writes + 1) : 192 - 8 * writes;
     assert(s_stScreenBase == (uintptr_t)(pages + row * 160));
     assert((s_stScreenBase - (uintptr_t)pages) % 256 == 0);
-    assert(s_planarBase == s_modalPage && syncs == writes + 1);
+    assert(s_planarBase == (opening ? s_modalPage : pages) && syncs == writes + 1);
     writes++;
 }
 static void Atari_SupervisorExec(void (*fn)(void)) { fn(); }
@@ -146,10 +146,13 @@ int main(void)
     assert(writes == 25 && syncs == 26 && s_stScreenBase == (uintptr_t)s_modalPage);
     opening = false;
     syncs = writes = 0;
-    Video_Atari_SlideModalPage(false);
-    assert(writes == 25 && syncs == 26 && s_stScreenBase == (uintptr_t)pages);
     s_modalPage[100] = 0xa5;
     Video_Atari_RetainModalPage(ATARI_MODAL_FACTORY);
+    Video_Atari_PrepareModalReturn();
+    assert(s_planarBase == pages && writes == 0 && syncs == 0 && s_stScreenBase == (uintptr_t)s_modalPage);
+    assert(!Video_Atari_BorrowModalScratch());
+    Video_Atari_SlideModalPage(false);
+    assert(writes == 25 && syncs == 26 && s_stScreenBase == (uintptr_t)pages);
     release_page();
     assert(Video_Atari_BeginRetainedModalPage(ATARI_MODAL_FACTORY, &reused) && reused);
     assert(s_modalPage[100] == 0xa5 && pages[31999] == 0x5a);
@@ -370,6 +373,9 @@ int main(void)
         start = source.index("enum {\n\tCREDITS_CACHE_WIDTH")
         declarations = source[start:source.index("\nvoid GUI_InitCreditsCache", start)]
         declarations = declarations.replace("static uint16 s_creditsPlanarDisplayX, s_creditsPlanarDisplayY;\n", "")
+        gui_header = (ROOT / "src/gui/gui.h").read_text()
+        field_colour = next(line for line in gui_header.splitlines() if line.startswith("enum { GUI_MONO_TEXT_FIELD_COLOUR"))
+        declarations = field_colour + "\n" + declarations
         functions = []
         for name in ("GUI_BuildCreditsPlanarCache", "GUI_DrawCreditsPlanarRows",
                      "GUI_ComposeCreditsPlanar", "GUI_PresentCreditsPlanar"):

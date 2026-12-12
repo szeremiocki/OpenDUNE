@@ -15,6 +15,105 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class FactoryScrollTest(unittest.TestCase):
+    def test_planar_footprint_masks_preview_and_stamps_across_word_boundary(self):
+        gui = (ROOT / "src/gui/gui.c").read_text()
+        video = (ROOT / "src/video/video_atari.c").read_text()
+        production = "\n".join((
+            function(video, "Video_Atari_PlanarMergePlain"),
+            function(video, "Video_Atari_BlitPlanarSprite"),
+            function(gui, "GUI_FactoryWindow_DrawPlanarFootprint"),
+        ))
+        run_harness(r"""
+#include <assert.h>
+#include <stdlib.h>
+#include <string.h>
+#include "types.h"
+#include "atari_mono.h"
+#define max(a, b) ((a) > (b) ? (a) : (b))
+enum { SCREEN_WIDTH = 320, SCREEN_HEIGHT = 200, STRIDE = SCREEN_WIDTH / 4 };
+typedef struct { uint16 width, height; } XYSize;
+typedef struct { uint16 layout; } StructureInfo;
+typedef struct { uint16 objectType; } FactoryWindowItem;
+typedef struct { uint16 *pixels, width, height; } GUI_PlanarSprite;
+static const StructureInfo g_table_structureInfo[] = {{0}, {1}};
+static const XYSize g_table_structure_layoutSize[] = {{1, 1}, {3, 3}};
+static uint8 grid[] = {19, 19}, cell[] = {5, 5};
+static uint8 *g_sprites[65] = {[64] = grid, [24] = cell};
+static uint16 page[STRIDE * SCREEN_HEIGHT];
+static unsigned prepared;
+static bool mono;
+static bool Video_Atari_Mono(void) { return mono; }
+static uint16 Sprite_GetWidth(const uint8 *s) { return s[0]; }
+static uint16 Sprite_GetHeight(const uint8 *s) { return s[1]; }
+static bool border(unsigned x, unsigned y) {
+    return x < 19 && y < 19 && (x % 6 == 0 || y % 6 == 0);
+}
+static bool GUI_PreparePlanarSprite(GUI_PlanarSprite *frame, uint8 *s, uint16 x, uint16 y,
+                                    const uint8 *remap) {
+    assert(!remap && ((s == grid && x == 288 && y == 136) || (s == cell && x == 0 && y == 0)));
+    prepared++;
+    uint16 width = (s[0] + 15) & ~15, height = s[1], groups = width / 16;
+    frame->width = width;
+    frame->height = height;
+    frame->pixels = calloc(5 * groups * height, sizeof(uint16));
+    assert(frame->pixels);
+    uint16 *masks = frame->pixels + 4 * groups * height;
+    for (unsigned row = 0; row < height; row++)
+        for (unsigned col = 0; col < s[0]; col++) {
+            if (s == grid && !border(col, row)) continue;
+            masks[row * groups + col / 16] |= 0x8000u >> (col % 16);
+            if (mono && s == cell) {
+                for (unsigned subrow = 0; subrow < 2; subrow++)
+                    frame->pixels[(2 * row + subrow) * (width / 8) + col / 8] |= 0xc000u >> (2 * (col % 8));
+            } else if (!mono) {
+                frame->pixels[row * groups * 4 + col / 16 * 4 + (s == cell)] |= 0x8000u >> (col % 16);
+            }
+        }
+    return true;
+}
+static void GUI_Atari_ArtworkError(const char *msg, const char *path) {
+    (void)msg; (void)path;
+    abort();
+}
+static uint16 *Video_Atari_LiveBegin(uint16 x, uint16 y, uint16 w, uint16 h) {
+    assert(x == 288 && y == 136 && w == 32 && h == 19);
+    return page + y * STRIDE + x / (mono ? 8 : 4);
+}
+static void Video_Atari_LiveEnd(uint16 x, uint16 y, uint16 w, uint16 h) {
+    (void)Video_Atari_LiveBegin(x, y, w, h);
+}
+/* PRODUCTION */
+int main(void) {
+    for (unsigned mode = 0; mode < 2; mode++)
+        for (unsigned type = 0; type < 2; type++) {
+            mono = mode != 0;
+            memset(page, 0xff, sizeof(page));
+            prepared = 0;
+            GUI_FactoryWindow_DrawPlanarFootprint(&(FactoryWindowItem){type});
+            assert(prepared == 2);
+            for (unsigned y = 0; y < SCREEN_HEIGHT; y++)
+                for (unsigned x = 0; x < SCREEN_WIDTH; x++) {
+                    unsigned gx = x - 288u, gy = y - 136u;
+                    unsigned size = type == 0 ? 6 : 18;
+                    bool filled = gx < size && gy < size && gx % 6 != 0 && gy % 6 != 0;
+                    if (mono) {
+                        for (unsigned subrow = 0; subrow < 2; subrow++) {
+                            uint16 bits = page[y * STRIDE + subrow * STRIDE / 2 + x / 8];
+                            unsigned value = (bits >> (14 - 2 * (x % 8))) & 3;
+                            assert(value == (filled || !border(gx, gy) ? 3u : 0u));
+                        }
+                    } else {
+                        unsigned value = 0;
+                        for (unsigned p = 0; p < 4; p++)
+                            value |= ((page[y * STRIDE + x / 16 * 4 + p] >> (15 - x % 16)) & 1) << p;
+                        assert(value == (filled ? 2u : border(gx, gy) ? 1u : 15u));
+                    }
+                }
+        }
+    return 0;
+}
+""".replace("/* PRODUCTION */", production))
+
     def test_retained_page_matches_factory_type_and_current_catalog(self):
         source = (ROOT / "src/gui/gui.c").read_text()
         start = source.index("typedef struct FactoryPageKey")
@@ -180,7 +279,9 @@ int main(void) {
         production = "\n".join([
             function(gui, "GUI_FactoryWindow_GetItem"),
             function(gui, "GUI_FactoryWindow_PrepareScrollList"),
-            "#ifdef TOS", constants, function(gui, "GUI_FactoryWindow_BuildPlanarScroll"), "#endif",
+            "#ifdef TOS", constants, function(gui, "GUI_FactoryWindow_PreparePlanarIcon"),
+            function(gui, "GUI_FactoryWindow_BuildPlanarScroll"), "#endif",
+            function(gui, "GUI_FactoryWindow_DrawInitialIcons"),
             function(gui, "GUI_FactoryWindow_PresentScrollFrame"),
             function(gui, "GUI_FactoryWindow_B495_0F30"),
             function(clicks, "GUI_FactoryWindow_ScrollList"),
@@ -232,6 +333,8 @@ static uint32 g_timerSleep;
 static uint16 paletteGeneration;
 static unsigned encodes;
 static const uint16 *planarBase;
+static uint16 openingPixels[SCREEN_HEIGHT * SCREEN_WIDTH / 4];
+static unsigned openingIcons;
 static bool Video_Atari_CursorDirect(void) { return native; }
 static uint16 Video_Atari_GetPaletteGeneration(void) { return paletteGeneration; }
 static void Video_Atari_EncodePlanarStrided(const uint8 *src, uint16 stride, uint16 *pixels,
@@ -248,7 +351,7 @@ static bool GUI_PreparePlanarSprite(GUI_PlanarSprite *frame, const uint8 *sprite
     uint16 y, const uint8 *remap) {
     unsigned item = 0;
     while (item < 10 && sprite != g_sprites[item]) ++item;
-    assert(item < 10 && x == 8 && y >= 8 && y + 24 <= 192);
+    assert(item < 10 && (x == 8 || x == 72) && y >= 8 && y + 24 <= 192);
     assert(remap == (objects[item].available == -1 ? s_factoryWindowGraymapTbl : NULL));
     *frame = (GUI_PlanarSprite){calloc(15 * 24, sizeof(uint16)), 48, 24};
     frame->pixels[0] = item;
@@ -256,7 +359,8 @@ static bool GUI_PreparePlanarSprite(GUI_PlanarSprite *frame, const uint8 *sprite
 }
 static void Video_Atari_BlitPlanarSprite(uint16 *dst, uint16 stride, uint16 groups,
     const uint16 *pixels, const uint16 *masks, uint16 w, uint16 h, int16 x) {
-    assert(stride == 12 && groups == 3 && w == 48 && h == 24 && x == 0 && masks == pixels + 12 * 24);
+    assert((stride == 12 || stride == 80) && groups == 3 && w == 48 && h == 24 &&
+           x == 0 && masks == pixels + 12 * 24);
     for (unsigned row = 0; row < h; row++)
         for (unsigned col = 0; col < 32; col++) {
             unsigned index = 8 + col, shift = 4 * (index % 4);
@@ -266,6 +370,15 @@ static void Video_Atari_BlitPlanarSprite(uint16 *dst, uint16 stride, uint16 grou
             if (objects[pixels[0]].available == -1) value = s_factoryWindowGraymapTbl[value];
             *word = (*word & ~(15u << shift)) | ((value & 15) << shift);
         }
+}
+static uint16 *Video_Atari_LiveBegin(uint16 x, uint16 y, uint16 width, uint16 height) {
+    assert(native && mouseHides && x == 64 && y == 24 + openingIcons * 32 &&
+           width == 48 && height == 24);
+    return openingPixels + y * (SCREEN_WIDTH / 4) + x / 4;
+}
+static void Video_Atari_LiveEnd(uint16 x, uint16 y, uint16 width, uint16 height) {
+    (void)Video_Atari_LiveBegin(x, y, width, height);
+    openingIcons++;
 }
 #endif
 static Screen GFX_Screen_SetActive(Screen screen) {
@@ -486,6 +599,36 @@ int main(void) {
         memset(screens[SCREEN_0], 0xa5, sizeof(screens[SCREEN_0]));
         memset(screens[SCREEN_1], 0x6b, sizeof(screens[SCREEN_1]));
         memcpy(before, screens[SCREEN_1], sizeof(before));
+#ifdef TOS
+        if (native) {
+            memset(openingPixels, 0x55, sizeof(openingPixels));
+            openingIcons = 0;
+            GUI_FactoryWindow_DrawInitialIcons(SCREEN_0);
+            assert(!mouseHides && openingIcons == (totals[test] < 4 ? totals[test] : 4));
+            for (unsigned y = 0; y < SCREEN_HEIGHT; y++) {
+                for (unsigned x = 0; x < SCREEN_WIDTH; x++) {
+                    unsigned expected = 5;
+                    if (y >= 24 && x >= 72 && x < 104) {
+                        unsigned slot = (y - 24) / 32, row = (y - 24) % 32;
+                        if (slot < openingIcons && row < 24) {
+                            uint8 value = spriteData[slot][row * 32 + x - 72];
+                            if (value) expected = (objects[slot].available == -1 ?
+                                s_factoryWindowGraymapTbl[value] : value) & 15;
+                        }
+                    }
+                    assert(((openingPixels[y * 80 + x / 4] >> (4 * (x % 4))) & 15u) == expected);
+                }
+            }
+            assert(!memcmp(before, screens[SCREEN_1], sizeof(before)));
+        } else
+#endif
+        {
+            active = SCREEN_1;
+            GUI_FactoryWindow_DrawInitialIcons(SCREEN_1);
+            assert(screens[SCREEN_1][24 * 320 + 73] == spriteData[0][1]);
+            memcpy(screens[SCREEN_1], before, sizeof(before));
+            active = SCREEN_0;
+        }
         memset(display(), 0x5a, sizeof(visible));
         for (int y = 16; y < 152; y++)
             memset(display() + y * 320 + 71, s_factoryWindowBackgroundColour, 34);

@@ -971,7 +971,10 @@ int main(void) {
         factory_result = re.search(
             r"typedef enum FactoryResult \{.*?\} FactoryResult;", header, re.S
         ).group()
-        factory_restore = function(gui, "GUI_FactoryWindow_RestoreSelection")
+        factory_restore = "\n".join((
+            function(gui, "GUI_FactoryWindow_RestoreSelection"), "#ifdef TOS",
+            function(gui, "GUI_FactoryWindow_FinishReturn"), "#endif",
+        ))
         harness = r"""
 #include <assert.h>
 #include <stdbool.h>
@@ -1006,6 +1009,19 @@ static bool s_factoryReturnPreserved;
 static FactoryResult g_factoryWindowResult;
 static bool g_factoryWindowStarport;
 static unsigned creditRefreshes, g_playerHouseID;
+static const Widget *paintedWindow;
+static bool sidebarNeedsUpdate, hiddenGameplayTarget;
+static unsigned returnSlides;
+static void GUI_Widget_MarkWindowPainted(const Widget *w) { paintedWindow = w; }
+static void Video_Atari_PrepareModalReturn(void) {
+    assert(!hiddenGameplayTarget);
+    hiddenGameplayTarget = true;
+}
+static void Video_Atari_EndModalPage(void) {
+    assert(hiddenGameplayTarget && creditRefreshes == 1 && paintedWindow == NULL);
+    hiddenGameplayTarget = false;
+    returnSlides++;
+}
 #endif
 static uint8_t g_palette1[768];
 static unsigned paletteSets;
@@ -1100,7 +1116,19 @@ static void Sprites_SetMouseSprite(unsigned x, unsigned y, const void *sprite) {
 }
 static const void *g_sprites[1] = { &unit };
 static void GUI_Widget_ActionPanel_Draw(bool force) {
+#ifdef TOS
+    if (!force) {
+        assert(hiddenGameplayTarget && g_selectionType == SELECTIONTYPE_STRUCTURE);
+        assert(!widgets[4].flags.invisible);
+        if (sidebarNeedsUpdate) {
+            pixels[5] = 2;
+            panels++;
+        }
+        return;
+    }
+#else
     assert(force);
+#endif
     if (direct && tileCursorOwns && !cursorSuppressed) classicCursorDraws++;
     panels++;
     for (unsigned i = 2; i < 11; i++) {
@@ -1260,16 +1288,39 @@ int main(void) {
         {FACTORY_BUY,     false, true,  false},
         {FACTORY_UPGRADE, true,  false, false},
     };
+    for (unsigned changed = 0; changed < 2; changed++)
     for (unsigned i = 0; i < sizeof(returns) / sizeof(*returns); i++) {
         init(SELECTIONTYPE_MENTAT, 0, true);
         paletteSets = creditRefreshes = 0;
-        s_factoryReturnPreserved = returns[i].page;
+        hiddenGameplayTarget = false;
+        returnSlides = 0;
+        paintedWindow = NULL;
+        sidebarNeedsUpdate = false;
+        /* This dynamic production widget was part of the preserved gameplay page. */
+        assert(widgets[4].index == 5);
+        widgets[4].flags.invisible = false;
+        pixels[5] = 1;
         g_factoryWindowResult = returns[i].result;
         g_factoryWindowStarport = returns[i].starport;
+        /* DisplayFactoryWindow leaves only preserved resume/buy pages pending. */
+        s_factoryReturnPreserved = returns[i].page && g_factoryWindowResult != FACTORY_UPGRADE;
         GUI_FactoryWindow_RestoreSelection();
+        assert(hiddenGameplayTarget == returns[i].fast);
+        assert(returnSlides == 0 && panels == !returns[i].fast);
+        sidebarNeedsUpdate = changed != 0; /* The purchase takes effect now. */
+        GUI_FactoryWindow_FinishReturn();
+        GUI_FactoryWindow_FinishReturn(); /* A hint can finish before the regular exit. */
+        assert(!hiddenGameplayTarget && returnSlides == returns[i].fast);
         assert(!s_factoryReturnPreserved);
         assert(g_selectionType == SELECTIONTYPE_STRUCTURE && gameTimer && active == SCREEN_2);
-        assert(interfaces == !returns[i].fast && fullPasses == !returns[i].fast && panels == 1);
+        assert(interfaces == !returns[i].fast && fullPasses == !returns[i].fast);
+        assert(panels == (!returns[i].fast || changed));
+        if (returns[i].fast) {
+            assert(!widgets[4].flags.invisible && pixels[5] == 1 + changed && draws[5] == 0);
+            assert(paintedWindow == g_widgetLinkedListHead);
+        } else {
+            assert(paintedWindow == NULL);
+        }
         assert(g_viewport_forceRedraw == !returns[i].fast && g_viewport_fadein == !returns[i].fast);
         assert(paletteSets == !returns[i].fast && creditRefreshes == returns[i].fast);
     }

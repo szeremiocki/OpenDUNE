@@ -14,6 +14,63 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class PlanarScrollTest(unittest.TestCase):
+    def test_viewport_scroll_dispatch(self):
+        gfx = (ROOT / "src/gfx.c").read_text()
+        harness = r"""
+#include <assert.h>
+#include "types.h"
+#include "src/gfx.h"
+static unsigned backCopies, displayShifts;
+#ifndef ATARI_ST_ONLY
+void GFX_Screen_CopyOverlap(int16 x, int16 y, int16 toX, int16 toY, int16 w, int16 h, Screen s) {
+    assert(x == 16 && y == 40 && toX == 0 && toY == 56);
+    assert(w == 224 && h == 144 && s == SCREEN_1);
+    backCopies++;
+}
+#endif
+#ifdef TOS
+static bool canShift;
+#ifndef ATARI_ST_ONLY
+static bool direct;
+static bool Video_Atari_CursorDirect(void) { return direct; }
+#endif
+static bool Video_Atari_ShiftPlanar(int16 x, int16 y, uint16 w, uint16 h, int16 dx, int16 dy) {
+    assert(x == 16 && y == 40 && dx == -16 && dy == 16);
+    assert(w == 224 && h == 144);
+    displayShifts++;
+    return canShift;
+}
+#endif
+/* PRODUCTION */
+int main(void) {
+#ifndef ATARI_ST_ONLY
+    assert(GFX_ScrollViewport(16, 40, 224, 144, -16, 16) == GFX_VIEWPORT_SCROLL_COPY_ROWS);
+    assert(backCopies == 1 && displayShifts == 0);
+#endif
+#ifdef TOS
+#ifndef ATARI_ST_ONLY
+    direct = true;
+#endif
+    unsigned copies = backCopies;
+    canShift = true;
+    assert(GFX_ScrollViewport(16, 40, 224, 144, -16, 16) == GFX_VIEWPORT_SCROLL_REPAIR_EDGES);
+    canShift = false;
+    assert(GFX_ScrollViewport(16, 40, 224, 144, -16, 16) == GFX_VIEWPORT_SCROLL_REDRAW);
+    assert(backCopies == copies && displayShifts == 2);
+#endif
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="viewport-scroll-") as directory:
+            source = Path(directory) / "test.c"
+            binary = Path(directory) / "test"
+            source.write_text(harness.replace("/* PRODUCTION */", function(gfx, "GFX_ScrollViewport")))
+            compiler = shlex.split(os.environ.get("CC", "cc"))
+            for platform in ([], ["-DTOS"], ["-DTOS", "-DATARI_ST_ONLY"]):
+                subprocess.run([*compiler, "-std=c99", "-Wall", "-Wextra", "-Werror", *platform,
+                                "-I" + str(ROOT), "-I" + str(ROOT / "include"),
+                                str(source), "-o", str(binary)], check=True)
+                subprocess.run([str(binary)], check=True)
+
     def test_wide_scroll_never_reads_or_writes_radar(self):
         video = (ROOT / "src/video/video_atari.c").read_text()
         production = function(video, "Video_Atari_ShiftPlanar")

@@ -193,6 +193,7 @@ Widget *GUI_Widget_Get_ByIndex(Widget *w, uint16 index)
  * @param w The widget to draw.
  * @param colour The colour of the chess pattern.
  */
+#ifndef ATARI_ST_ONLY
 static void GUI_Widget_DrawBlocked(Widget *w, uint8 colour)
 {
 	if (GFX_Screen_IsActive(SCREEN_0)) {
@@ -207,6 +208,7 @@ static void GUI_Widget_DrawBlocked(Widget *w, uint8 colour)
 		GUI_Mouse_Show_InRegion();
 	}
 }
+#endif
 
 /**
  * Make the widget invisible.
@@ -283,7 +285,9 @@ void GUI_Widget_Draw(Widget *w)
 	sidebar = GUI_Sidebar_WidgetBegin(w);
 #endif
 	if (w->flags.invisible) {
+#ifndef ATARI_ST_ONLY
 		if (w->flags.greyWhenInvisible) GUI_Widget_DrawBlocked(w, 12);
+#endif
 #ifdef TOS
 		if (sidebar) GUI_Sidebar_End();
 #endif
@@ -345,7 +349,11 @@ void GUI_Widget_Draw(Widget *w)
 #ifdef TOS
 			remap = GUI_Widget_SpriteRemap(drawMode);
 #endif
+#ifdef ATARI_ST_ONLY
+			GUI_DrawClippedPlanarSprite(drawParam.sprite, offsetX, offsetY, w->parentID, remap);
+#else
 			GUI_DrawSprite(SCREEN_ACTIVE, drawParam.sprite, GUI_SPRITE_ID_UNKNOWN, GUI_SPRITE_COLOUR_EMBEDDED, offsetX, offsetY, w->parentID, DRAWSPRITE_FLAG_REMAP | DRAWSPRITE_FLAG_WIDGETPOS, remap, 1);
+#endif
 		} break;
 
 		case DRAW_MODE_TEXT: {

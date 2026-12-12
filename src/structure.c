@@ -1468,6 +1468,10 @@ bool Structure_BuildObject(Structure *s, uint16 objectType)
 	const char *str;
 	Object *o;
 	ObjectInfo *oi;
+	bool started = false;
+#ifdef TOS
+	bool returningFromFactory = false;
+#endif
 
 	if (s == NULL) return false;
 
@@ -1593,12 +1597,15 @@ bool Structure_BuildObject(Structure *s, uint16 objectType)
 			if (!keepTiles) Sprites_LoadTiles();
 
 			GUI_FactoryWindow_RestoreSelection();
+#ifdef TOS
+			returningFromFactory = true;
+#endif
 
-			if (res == FACTORY_RESUME) return false;
+			if (res == FACTORY_RESUME) goto done;
 
 			if (res == FACTORY_UPGRADE) {
 				Structure_SetUpgradingState(s, 1, NULL);
-				return false;
+				goto done;
 			}
 
 			if (res == FACTORY_BUY) {
@@ -1626,7 +1633,7 @@ bool Structure_BuildObject(Structure *s, uint16 objectType)
 
 						s->objectType = objectType;
 
-						return false;
+						goto done;
 					}
 
 					g_validateStrictIfZero++;
@@ -1664,11 +1671,14 @@ bool Structure_BuildObject(Structure *s, uint16 objectType)
 		}
 	}
 
-	if (s->o.type == STRUCTURE_STARPORT) return true;
+	if (s->o.type == STRUCTURE_STARPORT) {
+		started = true;
+		goto done;
+	}
 
 	if (s->objectType != objectType) Structure_CancelBuild(s);
 
-	if (s->o.linkedID != 0xFF || objectType == 0xFFFF) return false;
+	if (s->o.linkedID != 0xFF || objectType == 0xFFFF) goto done;
 
 	if (s->o.type != STRUCTURE_CONSTRUCTION_YARD) {
 		tile32 tile;
@@ -1693,18 +1703,18 @@ bool Structure_BuildObject(Structure *s, uint16 objectType)
 
 		Structure_SetState(s, STRUCTURE_STATE_BUSY);
 
-		if (s->o.houseID != g_playerHouseID) return true;
-
-		GUI_DisplayText(String_Get_ByIndex(STR_PRODUCTION_OF_S_HAS_STARTED), 2, str);
-
-		return true;
+		if (s->o.houseID == g_playerHouseID)
+			GUI_DisplayText(String_Get_ByIndex(STR_PRODUCTION_OF_S_HAS_STARTED), 2, str);
+		started = true;
+	} else if (s->o.houseID == g_playerHouseID) {
+		GUI_DisplayText(String_Get_ByIndex(STR_UNABLE_TO_CREATE_MORE), 2);
 	}
 
-	if (s->o.houseID != g_playerHouseID) return false;
-
-	GUI_DisplayText(String_Get_ByIndex(STR_UNABLE_TO_CREATE_MORE), 2);
-
-	return false;
+done:
+#ifdef TOS
+	if (returningFromFactory) GUI_FactoryWindow_FinishReturn();
+#endif
+	return started;
 }
 
 /**

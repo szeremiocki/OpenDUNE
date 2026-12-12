@@ -290,6 +290,9 @@ typedef uint16_t uint16;
 typedef int16_t int16;
 typedef uint32_t uint32;
 typedef int Screen;
+typedef enum {
+    GFX_VIEWPORT_SCROLL_COPY_ROWS, GFX_VIEWPORT_SCROLL_REPAIR_EDGES, GFX_VIEWPORT_SCROLL_REDRAW
+} GFX_ViewportScrollResult;
 #define SCREEN_0 0
 #define SCREEN_1 1
 #define SELECTIONTYPE_MENTAT 0
@@ -313,11 +316,14 @@ static bool g_viewport_forceRedraw, g_selectionRectangleNeedRepaint;
 static unsigned terrain, candidates, fullDraws, messages, soundPlays, speechStarts;
 static uint8 pixels[160][240], shifted[160][240];
 static Screen activeScreen;
+#include "src/viewport_layout.h"
 #ifdef TOS
-static bool s_viewportMessageDrawn, direct;
+uint16 g_viewportColumns = VIEWPORT_CLASSIC_COLUMNS;
+static bool s_viewportMessageDrawn, direct, rejectShift;
 static bool Video_Atari_CursorDirect(void) { return direct; }
-static bool GUI_Widget_Viewport_IsPlanar(void) { return direct; }
+static bool GUI_Widget_Viewport_CanReuseScroll(void) { return true; }
 static bool GUI_Widget_Viewport_TileCursorActive(void) { return false; }
+static void GUI_Widget_Viewport_FinishRadar(void) {}
 static void Map_SetViewportDamagePosition(uint16 p) { (void)p; }
 static void Video_Atari_PlacementSet(int16 x, int16 y, uint16 w, uint16 h, bool valid) {
     (void)x; (void)y; (void)w; (void)h; (void)valid;
@@ -325,7 +331,7 @@ static void Video_Atari_PlacementSet(int16 x, int16 y, uint16 w, uint16 h, bool 
 static void Video_Atari_PlacementHide(void) {}
 static bool Video_Atari_ShiftPlanar(int16 x, int16 y, uint16 w, uint16 h,
                                   int16 dx, int16 dy) {
-    if (!direct) return false;
+    if (rejectShift) return false;
     memcpy(shifted, pixels, sizeof(pixels));
     memset(pixels, 0, sizeof(pixels));
     for (unsigned row = 0; row < h; row++)
@@ -368,9 +374,12 @@ static uint16 Map_SetSelectionObjectPosition(uint16 p) { return p; }
 static void Map_UpdateMinimapPosition(uint16 p, bool force) { (void)p; (void)force; }
 static void GUI_Mouse_Hide_InWidget(uint16 w) { (void)w; }
 static void GUI_Mouse_Show_InWidget(void) {}
-static void GUI_Screen_CopyOverlap(int x, int y, int dx, int dy, int w, int h, Screen s) {
-    (void)x; (void)y; (void)dx; (void)dy; (void)w; (void)h; (void)s;
+static void GFX_Screen_CopyOverlap(int16 x, int16 y, int16 toX, int16 toY,
+                                   int16 w, int16 h, Screen screen) {
+    (void)x; (void)y; (void)toX; (void)toY; (void)w; (void)h;
+    assert(screen == SCREEN_1);
 }
+/* SCROLL */
 static void GUI_DrawText_Wrapper(const char *text, int x, int y, int fg, int bg, int flags) {
     assert(text == g_viewportMessageText && x == 112 && y == 139);
     assert(fg == 15 && bg == 0 && flags == 0x132);
@@ -381,14 +390,14 @@ static void GUI_DrawText_Wrapper(const char *text, int x, int y, int fg, int bg,
     messages++;
 }
 #define GUI_DrawText_Planar GUI_DrawText_Wrapper
-static void GUI_Widget_Viewport_Draw(bool force, bool hasScrolled, bool planarShifted,
+static void GUI_Widget_Viewport_Draw(bool force, bool hasScrolled, GFX_ViewportScrollResult scrollResult,
                                      bool drawToMainScreen) {
     bool trackCopyDamage = false;
     int16 minX[10] = {0}, maxX[10] = {0};
     (void)minX; (void)maxX; (void)drawToMainScreen;
     terrain = count(g_dirtyMinimap);
     candidates = count(g_dirtyViewport);
-    if (hasScrolled && !planarShifted) force = true;
+    if (hasScrolled && scrollResult == GFX_VIEWPORT_SCROLL_REDRAW) force = true;
     fullDraws += force;
     for (unsigned row = 0; row < 10; row++)
         for (unsigned col = 0; col < 15; col++) {
@@ -471,6 +480,13 @@ int main(void) {
         assert(!fullDraws && !messages);
         check_pixels(false);
     }
+    reset();
+    rejectShift = true;
+    g_viewportPosition++;
+    draw();
+    assert(fullDraws == 1);
+    check_pixels(false);
+    rejectShift = false;
     /* An odd counter that was never rendered must not invent old coverage. */
     reset();
     g_viewportMessageCounter = 3;
@@ -597,6 +613,8 @@ int main(void) {
             "/* INVALIDATE */", "#define TEXT_PLANAR_MAX_WIDTH 240\n" +
             function(gui, "GUI_InvalidateViewportMessage"))
         harness = harness.replace("/* SCREEN */", function(gui, "GUI_DrawScreen"))
+        harness = harness.replace("/* SCROLL */", function(
+            (ROOT / "src/gfx.c").read_text(), "GFX_ScrollViewport"))
         harness = harness.replace("/* SOUND */", function(
             (ROOT / "src/audio/sound.c").read_text(), "Sound_Output_Feedback"))
         harness = harness.replace("/* MESSAGE */", message)
@@ -607,12 +625,10 @@ int main(void) {
             compiler = shlex.split(os.environ.get("CC", "cc"))
             flags = shlex.split(os.environ.get("TEST_CFLAGS", ""))
             for platform in ([], ["-DTOS"]):
-                # Existing scrolling shifts negative signed offsets.
                 subprocess.run(
                     [*compiler, "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror",
                      "-Wno-unused-function", "-Wno-unused-variable", *flags,
-                     "-fno-sanitize=shift-base",
-                     *platform, str(source), "-o", str(binary)], check=True)
+                     "-I", str(ROOT), *platform, str(source), "-o", str(binary)], check=True)
                 subprocess.run([str(binary)], check=True)
 
 

@@ -1633,6 +1633,21 @@ void GFX_Screen_CopyOverlap(int16 xSrc, int16 ySrc, int16 xDst, int16 yDst, int1
 	}
 }
 
+GFX_ViewportScrollResult GFX_ScrollViewport(int16 x, int16 y, uint16 width, uint16 height, int16 dx, int16 dy)
+{
+#ifdef TOS
+#ifndef ATARI_ST_ONLY
+	if (Video_Atari_CursorDirect())
+#endif
+		return Video_Atari_ShiftPlanar(x, y, width, height, dx, dy)
+		    ? GFX_VIEWPORT_SCROLL_REPAIR_EDGES : GFX_VIEWPORT_SCROLL_REDRAW;
+#endif
+#ifndef ATARI_ST_ONLY
+	GFX_Screen_CopyOverlap(x, y, x + dx, y + dy, width, height, SCREEN_1);
+	return GFX_VIEWPORT_SCROLL_COPY_ROWS;
+#endif
+}
+
 /**
  * Clears the screen.
  */

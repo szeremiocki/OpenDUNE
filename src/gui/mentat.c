@@ -1,6 +1,7 @@
 /** @file src/gui/mentat.c Mentat gui routines. */
 
 #include <stdlib.h>
+#include <assert.h>
 #include <stdio.h>
 #include <string.h>
 #include "multichar.h"
@@ -150,6 +151,28 @@ void GUI_Mentat_PreparePlanarFrames(void)
 {
 	GUI_Mentat_PrepareFrames(NULL);
 }
+
+static void GUI_Mentat_PresentPortraitSprite(const GUI_PlanarSprite *frame, uint16 left, uint16 top)
+{
+	const uint16 *masks = frame->pixels + (size_t)(frame->width / 4) * frame->height;
+
+	/* Mentat draws outside battlefield/sidebar batches; the frame may be temporary. */
+	assert(!g_videoDisplayListActive);
+	Video_Atari_PresentPlanarText(frame->pixels, masks, frame->width, frame->height, left & ~15, top);
+}
+
+static void GUI_Mentat_DrawPlanarPortraitSprite(uint8 *sprite, uint16 left, uint16 top)
+{
+	GUI_PlanarSprite frame = {0};
+
+	if (!GUI_PreparePlanarSprite(&frame, sprite, left, top, NULL)) {
+		Warning("Mentat portrait: could not allocate a planar sprite\n");
+		return;
+	}
+	if (frame.pixels == NULL) return;
+	GUI_Mentat_PresentPortraitSprite(&frame, left, top);
+	free(frame.pixels);
+}
 #endif
 
 static void GUI_Mentat_DrawFrame(uint16 part, uint16 frame, uint16 left, uint16 top)
@@ -157,12 +180,13 @@ static void GUI_Mentat_DrawFrame(uint16 part, uint16 frame, uint16 left, uint16 
 	uint8 *sprite = s_mentatSprites[part][frame];
 
 #ifdef TOS
-	const GUI_PlanarSprite *native = &s_planarFrames[part][frame];
-	if (native->pixels != NULL && !g_videoDisplayListActive &&
-	    s_framePaletteGeneration == Video_Atari_GetPaletteGeneration()) {
-		Video_Atari_PresentPlanarText(native->pixels,
-		    native->pixels + (size_t)(native->width / 4) * native->height,
-		    native->width, native->height, left & ~15, top);
+	if (Video_Atari_CursorDirect()) {
+		const GUI_PlanarSprite *native = &s_planarFrames[part][frame];
+
+		if (native->pixels != NULL && s_framePaletteGeneration == Video_Atari_GetPaletteGeneration())
+			GUI_Mentat_PresentPortraitSprite(native, left, top);
+		else
+			GUI_Mentat_DrawPlanarPortraitSprite(sprite, left, top);
 		return;
 	}
 #endif
@@ -440,8 +464,7 @@ static void GUI_Mentat_PaintHelpShoulder(uint16 x, uint16 y, uint16 *strip)
 
 	if (strip == NULL && !GUI_Mentat_PreparePlanarShoulder()) {
 		Warning("Mentat Help: cannot cache the clipped shoulder\n");
-		GUI_DrawSprite(SCREEN_0, g_sprites[397 + g_playerHouseID * 15], 397 + g_playerHouseID * 15,
-		    GUI_SPRITE_COLOUR_EMBEDDED, g_shoulderLeft, g_shoulderTop, 0, 0);
+		GUI_Mentat_DrawPlanarPortraitSprite(g_sprites[397 + g_playerHouseID * 15], g_shoulderLeft, g_shoulderTop);
 		return;
 	}
 	if (s->pixels == NULL) return;
@@ -748,8 +771,7 @@ static void GUI_Mentat_LoadPlanarRoom(const char *source)
 	if (!loaded) GUI_Atari_ArtworkError("Missing or unusable artwork: ", source);
 	GUI_Mentat_SetupPortrait(g_playerHouseID);
 	Widget_SetAndPaintCurrentWidget(8);
-	GUI_DrawSprite(SCREEN_0, g_sprites[397 + g_playerHouseID * 15], 397 + g_playerHouseID * 15,
-	    GUI_SPRITE_COLOUR_EMBEDDED, g_shoulderLeft, g_shoulderTop, 0, 0);
+	GUI_Mentat_DrawPlanarPortraitSprite(g_sprites[397 + g_playerHouseID * 15], g_shoulderLeft, g_shoulderTop);
 }
 
 bool GUI_Mentat_BeginPlanarRoom(void)

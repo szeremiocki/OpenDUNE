@@ -232,9 +232,9 @@ void GUI_Widget_Viewport_InvalidateMinimap(void)
 }
 
 #ifndef ATARI_ST_ONLY
-bool GUI_Widget_Viewport_IsPlanar(void)
+bool GUI_Widget_Viewport_CanReuseScroll(void)
 {
-	return s_viewportWasPlanar;
+	return s_viewportWasPlanar == Video_Atari_CursorDirect();
 }
 #endif
 
@@ -1474,13 +1474,10 @@ static void GUI_Widget_Viewport_PrepareRipples(bool forceRedraw)
  *
  * @param forceRedraw If true, dirty flags are ignored, and everything is drawn.
  * @param hasScrolled Viewport position has changed
- * @param planarShifted True if the pixels that scrolled were already shifted
- *   directly in the planar screen (Video_Atari_ShiftPlanar()), so they do
- *   not need presenting to SCREEN_0 again -- only the genuinely new edge
- *   tiles Map_Update() drew do.
+ * @param scrollResult Remaining repaint work when hasScrolled is true.
  * @param drawToMainScreen True if and only if we are drawing to the main screen and not some buffer screen.
  */
-void GUI_Widget_Viewport_Draw(bool forceRedraw, bool hasScrolled, bool planarShifted, bool drawToMainScreen)
+void GUI_Widget_Viewport_Draw(bool forceRedraw, bool hasScrolled, GFX_ViewportScrollResult scrollResult, bool drawToMainScreen)
 {
 	uint8 paletteHouse[16] = {0};    /*!< Used for palette manipulation to get housed coloured units etc. */
 	const uint16 fullyFoggedTileID = g_iconMap[g_iconMap[ICM_ICONGROUP_FOG_OF_WAR] + 15];
@@ -1498,11 +1495,15 @@ void GUI_Widget_Viewport_Draw(bool forceRedraw, bool hasScrolled, bool planarShi
 	bool planarViewport = Video_Atari_CursorDirect();
 	assert(!planarViewport || (!drawToMainScreen && GFX_PlanarTilesReady() && GUI_ViewportSpriteCacheReady()));
 	trackCopyDamage = !planarViewport;
-	if (planarViewport != s_viewportWasPlanar || (planarViewport && hasScrolled && !planarShifted)) {
+#endif
+	if ((hasScrolled && scrollResult == GFX_VIEWPORT_SCROLL_REDRAW)
+#ifdef TOS
+	    || planarViewport != s_viewportWasPlanar
+#endif
+	   ) {
 		forceRedraw = true;
 		g_selectionRectangleNeedRepaint = true;
 	}
-#endif
 
 #ifndef TOS
 	PoolFindStruct find;
@@ -1560,10 +1561,8 @@ void GUI_Widget_Viewport_Draw(bool forceRedraw, bool hasScrolled, bool planarShi
 
 				viewportDirty = x < 15 && !forceRedraw && BitArray_Test(g_dirtyViewport, curPos);
 				if (viewportDirty) {
-					if (trackCopyDamage) {
-						if (maxX[y] < x) maxX[y] = x;
-						if (minX[y] > x) minX[y] = x;
-					}
+					if (maxX[y] < x) maxX[y] = x;
+					if (minX[y] > x) minX[y] = x;
 					updateDisplay = true;
 				}
 
@@ -1573,10 +1572,8 @@ void GUI_Widget_Viewport_Draw(bool forceRedraw, bool hasScrolled, bool planarShi
 
 				if (x < 15) {
 					updateDisplay = true;
-					if (trackCopyDamage) {
-						if (maxX[y] < x) maxX[y] = x;
-						if (minX[y] > x) minX[y] = x;
-					}
+					if (maxX[y] < x) maxX[y] = x;
+					if (minX[y] > x) minX[y] = x;
 				}
 
 				t = &g_map[curPos];
@@ -2066,15 +2063,8 @@ void GUI_Widget_Viewport_Draw(bool forceRedraw, bool hasScrolled, bool planarShi
 				uint16 height;
 				int16 realMin = minX[i];
 				int16 realMax = maxX[i];
-				if (hasScrolled && !planarShifted) {
-					/* Without a matching planar-side shift, every pixel in
-					 * the row moved to a new screen position even though
-					 * most of its content is unchanged, so the whole row
-					 * has to be re-presented. When planarShifted is true
-					 * the moved pixels are already sitting at their new
-					 * position on screen, and only the tiles Map_Update()
-					 * actually redrew (already reflected in the dirty
-					 * columns above) are genuinely new. */
+				if (hasScrolled) {
+					/* Legacy scrolling moved only the back buffer. */
 					minX[i] = 0;
 					maxX[i] = 14;
 				}

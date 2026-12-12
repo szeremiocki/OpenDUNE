@@ -3717,6 +3717,13 @@ void Video_Atari_FlipPage(void)
 	Video_Atari_SelectModalTarget(next);
 }
 
+/* Retarget drawing without revealing the gameplay page. */
+void Video_Atari_PrepareModalReturn(void)
+{
+	assert(s_modalGameplayPage != NULL);
+	Video_Atari_SelectModalTarget(s_modalGameplayPage);
+}
+
 void Video_Atari_EndModalPage(void)
 {
 	Video_Atari_SelectModalTarget(s_modalGameplayPage);
@@ -3840,7 +3847,7 @@ bool Video_Atari_PresentPlanarRlePage(const uint16 *stream, uint16 bytes)
 static void Video_Atari_PublishSpriteRows(uint8 *, const uint16 *, const uint16 *,
 	uint16, uint16, uint16, uint16, uint16, uint16, bool, bool, const uint16 *, uint16);
 
-static void Video_Atari_PublishNativeRect(const uint16 *pixels, const uint16 *masks,
+void Video_Atari_PublishNativeRect(const uint16 *pixels, const uint16 *masks,
 	uint16 sourceWidth, uint16 sourceX, uint16 width, uint16 height,
 	int16 x, int16 y)
 {

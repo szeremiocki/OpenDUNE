@@ -40,8 +40,10 @@ static Screen active;
 typedef struct { uint16 credits; } House;
 static House house;
 static uint16 currentWidget = 2;
+#ifndef ATARI_ST_ONLY
 static uint16 g_curWidgetXBase = 32, g_curWidgetYBase = 44;
 static uint16 g_curWidgetWidth = 8, g_curWidgetHeight = 9;
+#endif
 static uint8 sprites[24], *g_sprites[24];
 static unsigned renders, publishes, hides, shows, sounds, queries;
 static unsigned ymSounds;
@@ -75,7 +77,9 @@ static bool s_creditsPlanarDisplayReady, planarPublished;
 static bool presentFailure;
 static unsigned warnings;
 static uint16 s_creditsPlanarDisplayX, s_creditsPlanarDisplayY;
+#ifndef ATARI_ST_ONLY
 static uint32 s_creditsBackground[64 * 9 / 4];
+#endif
 static struct { uint16 xBase, yBase, width, height; } g_widgetProperties[6];
 static unsigned directQueries;
 static bool Video_Atari_CursorDirect(void) { directQueries++; return direct; }
@@ -96,6 +100,7 @@ static House *House_Get_ByIndex(uint8 id) {
     queries++;
     return &house;
 }
+#ifndef ATARI_ST_ONLY
 static Screen GFX_Screen_SetActive(Screen screen) {
     Screen old = active;
     active = screen;
@@ -107,6 +112,7 @@ static uint16 Widget_SetCurrentWidget(uint16 index) {
     currentWidget = index;
     return old;
 }
+#endif
 static void GUI_Mouse_Hide_InWidget(unsigned index) {
     assert(index == 5);
 #ifdef TOS
@@ -135,6 +141,7 @@ static void Driver_Sound_Play(uint16 sample, uint16 volume) {
     sounds++;
     lastSound = sample;
 }
+#ifndef ATARI_ST_ONLY
 static void GUI_DrawSprite(Screen screen, const uint8 *sprite, uint16 id, unsigned colour,
                            int x, int y, uint16 window, unsigned flags) {
     if (screen == SCREEN_ACTIVE) screen = active;
@@ -169,8 +176,10 @@ static void GUI_Screen_Copy(int xs, int ys, int xd, int yd, int width, int heigh
     publishes++;
     lastShown = g_playerCredits;
 }
+#endif
 #ifdef TOS
 #define lengthof(a) (sizeof(a) / sizeof((a)[0]))
+#define min(a,b) ((a) < (b) ? (a) : (b))
 /* FORMAT */
 static void Driver_Sound_PlayCredits(bool increasing) {
     assert(direct);
@@ -188,6 +197,26 @@ static void GUI_DrawCreditsPlanarRows(uint16 *pixels, unsigned pos, unsigned gly
     if (top == 1 && sourceRow == 0 && height == 8) drawnRows[pos][0] = -1;
     draw_rows(pos, glyph, top, sourceRow, height);
 }
+static uint32 Video_Atari_PlanarOffset(uint16 stride, uint16 x, uint16 y) {
+    return y * stride + x / 4;
+}
+static void Video_Atari_MergePlanarRows(uint16 *dst, uint16 dstStride,
+                                      const uint16 *src, uint16 srcStride,
+                                      const uint16 *masks, uint16 shift,
+                                      uint16 groups, uint16 height) {
+    assert(dstStride == 16 && srcStride == 16 && shift == 0 && height == 1);
+    for (unsigned pos = 0; pos < 6; pos++) {
+        unsigned group = (pos * 10 + 4) / 16;
+        if (masks != s_creditsPlanarMasks[pos]) continue;
+        assert(dst == s_creditsPlanarDisplay + group * 4);
+        assert(src == s_creditsPlanarBackground + group * 4);
+        assert(groups == (group < 3 ? 2 : 1));
+        drawnRows[pos][0] = -1;
+        return;
+    }
+    assert(false);
+}
+#ifndef ATARI_ST_ONLY
 static void GUI_DrawCreditsGlyph(uint8 *buffer, unsigned glyph, unsigned left, int top) {
     (void)buffer;
     assert(glyph < 11 && left >= 4 && left <= 54);
@@ -209,6 +238,7 @@ static void GUI_DrawSprite_EndBatch(void) {
     if (g_creditsPhase == 0) assert(digits == 6 && rollingDigits == 0);
     check_rows();
 }
+#endif
 static bool Video_Atari_PresentRestoreStrided(unsigned x, unsigned y, unsigned width, unsigned height,
                                              const uint8 *buffer, unsigned stride) {
     unsigned left = g_widgetProperties[5].xBase * 8;
@@ -319,6 +349,9 @@ static void step(uint16 mode) {
         screenPublish = publish && memcmp(drawnRows, expectedRows, sizeof(drawnRows)) != 0;
     if (direct && s_creditsCacheReady && !(g_widgetProperties[5].xBase & 1) && presentFailure)
         screenPublish = false;
+#ifdef ATARI_ST_ONLY
+    if (!s_creditsCacheReady || (g_widgetProperties[5].xBase & 1)) screenPublish = false;
+#endif
     ymSound = direct && screenPublish && mode == 0 && expectedPublishedValid &&
               anchor != expectedPublishedCredits;
 #endif
@@ -332,7 +365,11 @@ static void step(uint16 mode) {
     assert(active == SCREEN_0 && currentWidget == 2 && hides == shows);
 #ifdef TOS
     /* Original sound boundaries select MIDI/PSG; rendering selects only on publications. */
+#ifdef ATARI_ST_ONLY
+    assert(directQueries == beforeDirect + sound);
+#else
     assert(directQueries == beforeDirect + publish + sound);
+#endif
     if (direct && screenPublish) {
         expectedPublishedCredits = anchor;
         expectedPublishedValid = true;
@@ -361,7 +398,11 @@ int main(void) {
         {999, 1000}, {1000, 999}, {100, 3000}, {3000, 100},
         {65534, 65535}, {65535, 65534}
     };
+#ifdef ATARI_ST_ONLY
+    for (unsigned backend = 1; backend < 2; backend++) {
+#else
     for (unsigned backend = 0; backend < 4; backend++) {
+#endif
 #ifdef TOS
         direct = backend != 0;
         s_creditsCacheReady = backend != 3;
@@ -447,6 +488,16 @@ int main(void) {
     s_creditsCacheReady = false;
     g_timerGUI++;
     step(0);
+#ifdef ATARI_ST_ONLY
+    assert(warnings == 0); /* Artwork is diagnosed when the cache is loaded. */
+    s_creditsCacheReady = true;
+    g_widgetProperties[5].xBase = 31;
+    step(1);
+    step(1);
+    assert(warnings == 1); /* Unsupported geometry is reported once. */
+    g_widgetProperties[5].xBase = 30;
+    warnings = 0;
+#endif
     assert(!s_creditsPlanarDisplayReady);
     s_creditsCacheReady = true;
     g_timerGUI++;
@@ -476,7 +527,7 @@ int main(void) {
             source.write_text(harness)
             compiler = shlex.split(os.environ.get("CC", "cc"))
             flags = shlex.split(os.environ.get("TEST_CFLAGS", ""))
-            for platform in ([], ["-DTOS"]):
+            for platform in ([], ["-DTOS"], ["-DTOS", "-DATARI_ST_ONLY"]):
                 subprocess.run(
                     [*compiler, "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror",
                      *flags, *platform, str(source), "-o", str(binary)],

@@ -919,7 +919,7 @@ static bool direct = true, cursorActive;
 bool g_videoAtariMono;
 static bool s_monoWhiteIsOne = true;
 static AtariDitherLookup s_palette4BitDither;
-static void Video_Atari_PublishNativeRect(const uint16 *, const uint16 *,
+void Video_Atari_PublishNativeRect(const uint16 *, const uint16 *,
     uint16, uint16, uint16, uint16, int16, int16);
 #define Video_Atari_DisplayListFlush() ((void)0)
 #define Video_Atari_RestoreTileCursor() ((void)0)
@@ -1171,7 +1171,7 @@ static void Video_Atari_PlanarMergeGroup(uint8 *base, uint16 y, uint16 group,
     } else Video_Atari_PlanarMergePlain(dst, mask, src);
     publications++; publishedGroups++;
 }
-static void Video_Atari_PublishNativeRect(const uint16 *pixels, const uint16 *masks,
+void Video_Atari_PublishNativeRect(const uint16 *pixels, const uint16 *masks,
     uint16 sourceWidth, uint16 sourceX, uint16 width, uint16 height, int16 x, int16 y) {
     assert(masks == NULL && x >= 0 && y >= 0);
     for (unsigned row = 0; row < height; row++)
@@ -2403,6 +2403,7 @@ int main(void) {
 #include "video/atari_mono.h"
 #include "video/video.h"
 WidgetProperties g_widgetProperties[22] = {{0, 0, 40, 200, 0, 0, 0}};
+Screen g_screenActiveID = SCREEN_0;
 static uint8 screen[64000];
 static uint8 reference[96 * 48];
 static unsigned presents, dirty, chunkyLookups;
@@ -2513,6 +2514,22 @@ void Video_Atari_PresentPlanarText(const uint16 *pixels, const uint16 *masks,
             }
         }
 }
+static unsigned clippedPublications;
+void Video_Atari_PublishNativeRect(const uint16 *pixels, const uint16 *masks,
+    uint16 sourceWidth, uint16 sourceX, uint16 width, uint16 height, int16 x, int16 y) {
+    bool leading = clippedPublications++ == 0;
+    assert(sourceWidth == 16 && sourceX == (leading ? 8 : 15));
+    assert(width == (leading ? 3 : 1) && height == (leading ? 1 : 2));
+    assert(x == (leading ? 24 : 31) && y == 40);
+    for (unsigned row = 0; row < height; row++)
+        for (unsigned col = sourceX; col < sourceX + width; col++) {
+            unsigned bit = 15 - (col & 15);
+            unsigned pen = leading && col > sourceX ? 9 : 0;
+            assert(((masks[row * sourceWidth / 16 + col / 16] >> bit) & 1) == (pen != 0));
+            for (unsigned p = 0; p < 4; p++)
+                assert(((pixels[row * sourceWidth / 4 + col / 16 * 4 + p] >> bit) & 1) == ((pen >> p) & 1));
+        }
+}
 /* CACHE */
 /* DISPATCH */
 FILE *fopendatadir(enum SearchDirectory dir, const char *path, const char *mode) {
@@ -2543,6 +2560,8 @@ int main(int argc, char **argv) {
                       0, 37, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
                       2, 1, 1, 1, 1, 1, 1, 1, 1};
     uint8 eyes[] = {2, 0, 2, 3, 0, 0, 0, 0, 0, 0, 0, 1, 62, 62, 0, 1, 62, 62};
+    uint8 clipSprite[] = {2, 0, 2, 4, 0, 0, 0, 0, 0, 0, 62, 62, 62, 62, 62, 0, 1, 62, 62};
+    uint8 remap[256] = {[62] = 9};
     unsigned end = 10;
     for (unsigned row = 0; row < 48; row++) {
         unsigned opaque = row < 8 ? 56 : 96;
@@ -2577,24 +2596,23 @@ int main(int argc, char **argv) {
         mouth[11] = 99; /* Later draws use the predecoded embedded palette. */
         check_frame(MENTAT_MOUTH, 4, s_mouthLeft, s_mouthTop, mouth);
         mouth[11] = 37;
-        assert(preparations == 3 * (mode + 1) && publications == 4 * (mode + 1));
-        assert(fallbacks == 4 * mode);
+        assert(preparations == 5 * mode + 3 && publications == 6 * mode + 4);
+        assert(fallbacks == 0);
         check_frame(MENTAT_EYES, 0, s_eyesLeft, s_eyesTop, NULL);
-        g_videoDisplayListActive = true;
-        check_frame(MENTAT_MOUTH, 4, s_mouthLeft, s_mouthTop, mouth);
-        g_videoDisplayListActive = false;
+        assert(preparations == 5 * mode + 3 && publications == 6 * mode + 4);
         generation++;
         check_frame(MENTAT_EYES, 3, s_eyesLeft, s_eyesTop, eyes);
         GUI_Mentat_FreePlanarFrames();
         generation--;
         check_frame(MENTAT_OTHER, 0, s_otherLeft, s_otherTop, sprite);
-        assert(fallbacks == 4 * (mode + 1) && hides == fallbacks && shows == fallbacks);
+        assert(preparations == 5 * (mode + 1) && publications == 6 * (mode + 1));
+        assert(fallbacks == 0 && hides == 0 && shows == 0);
     }
     g_disableOtherMovement = true;
     GUI_Mentat_PreparePlanarFrames();
     check_frame(MENTAT_MOUTH, 4, s_mouthLeft, s_mouthTop, mouth);
     check_frame(MENTAT_OTHER, 0, s_otherLeft, s_otherTop, sprite);
-    assert(preparations == 11 && publications == 13 && fallbacks == 13);
+    assert(preparations == 18 && publications == 20 && fallbacks == 0);
     GUI_Mentat_FreePlanarFrames();
     Widget buttons[2] = {0};
     for (unsigned i = 0; i < 256; i++) g_remap[i] = i;
@@ -2608,10 +2626,10 @@ int main(int argc, char **argv) {
         buttons[i].drawParameterDown.sprite = i ? mouth : eyes;
     }
     GUI_Widget_PrepareSpriteDraws(buttons);
-    assert(s_widgetReset && preparations == 13 && s_spriteDrawCount == 2);
+    assert(s_widgetReset && preparations == 20 && s_spriteDrawCount == 2);
     left = top = 168; spriteWidth = mouth[3]; spriteHeight = mouth[2];
     assert(GUI_Widget_DrawPreparedSprite(&buttons[0], mouth, g_remap, left, top));
-    assert(publications == 14 && preparations == 13);
+    assert(publications == 21 && preparations == 20);
     generation++;
     assert(!GUI_Widget_DrawPreparedSprite(&buttons[0], mouth, g_remap, left, top));
     generation--;
@@ -2654,6 +2672,13 @@ int main(int argc, char **argv) {
     assert(s_planarFrames[MENTAT_EYES][3].pixels == NULL);
     fclose(shortFile);
     fclose(file);
+    mono = false;
+    unsigned lookupsBeforeClipping = chunkyLookups;
+    g_widgetProperties[8] = (WidgetProperties){3, 40, 1, 2, 0, 0, 0};
+    GUI_DrawClippedPlanarSprite(clipSprite, -1, -1, 8, remap);
+    GUI_DrawClippedPlanarSprite(eyes, 7, 0, 8, remap);
+    GUI_DrawClippedPlanarSprite(eyes, 8, 0, 8, remap);
+    assert(clippedPublications == 2 && chunkyLookups == lookupsBeforeClipping);
     return 0;
 }
 """
@@ -2662,8 +2687,10 @@ int main(int argc, char **argv) {
             c_file.write_text(harness.replace("/* DRAW */", draw)
                               .replace("/* BUFFER */", function(gui, "GUI_DrawSpriteToBuffer"))
                               .replace("/* SPRITES */", sprites)
-                              .replace("/* CACHE */", function(gui, "GUI_PreparePlanarSpriteWithColours")
-                                       + "\n" + function(gui, "GUI_PreparePlanarSprite") + "\n" + cache)
+                              .replace("/* CACHE */", function(gui, "GUI_EncodePlanarSprite")
+                                       + "\n" + function(gui, "GUI_PreparePlanarSpriteWithColours")
+                                       + "\n" + function(gui, "GUI_PreparePlanarSprite")
+                                       + "\n" + function(gui, "GUI_DrawClippedPlanarSprite") + "\n" + cache)
                               .replace("/* DISK CACHE */", disk_cache)
                               .replace("/* WIDGET CACHE */", widget_cache)
                               .replace("/* DISPATCH */", function(mentat, "GUI_Mentat_DrawFrame")))

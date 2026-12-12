@@ -1569,7 +1569,11 @@ uint16 GUI_DisplayModalMessage(const char *str, unsigned int spriteID, ...)
 	GUI_Widget_DrawBorder(1, 1, 1);
 
 	if (spriteID != 0xFFFF) {
+#ifdef ATARI_ST_ONLY
+		GUI_DrawClippedPlanarSprite(g_sprites[spriteID], 7, 8, 1, NULL);
+#else
 		GUI_DrawSprite(SCREEN_ACTIVE, g_sprites[spriteID], spriteID, GUI_SPRITE_COLOUR_EMBEDDED, 7, 8, 1, DRAWSPRITE_FLAG_WIDGETPOS);
+#endif
 		GUI_Widget_SetProperties(1, g_curWidgetXBase + 5, g_curWidgetYBase + 8, g_curWidgetWidth - 7, g_curWidgetHeight - 16);
 	} else {
 		GUI_Widget_SetProperties(1, g_curWidgetXBase + 1, g_curWidgetYBase + 8, g_curWidgetWidth - 2, g_curWidgetHeight - 16);
@@ -1793,32 +1797,17 @@ void GUI_Sprite_Stats_Report(void)
 }
 #endif /* GUI_SPRITE_PREDECODE_STATS */
 
-#ifdef TOS
-/* Shared-buffer batching for GUI_DrawSprite()'s direct-to-planar path.
- * Normally each call composites its own tightly-cropped private scratch
- * buffer straight to planar as soon as it finishes decoding, so drawing
- * several layers on top of each other (e.g. a background sprite plus a
- * handful of digit glyphs, as GUI_DrawCredits() does every animation
- * tick) produces that many separate, immediately-visible planar writes.
- * On real ST/STE hardware the display can be mid-scan between any two
- * of those writes, so a multi-layer update can flicker/tear.
- *
- * A caller that wants several GUI_DrawSprite() calls composited
- * off-screen and presented in one shot can bracket them with
- * GUI_DrawSprite_BeginBatch()/EndBatch(): while active, calls that
- * would otherwise use the private per-call scratch buffer write into
- * the caller-supplied buffer instead (still respecting the RLE
- * transparency of the sprite data, so later layers don't punch holes in
- * earlier ones), and no present happens until EndBatch(). */
+#if defined(TOS) && !defined(ATARI_ST_ONLY)
+/* Broader TOS builds can stage a credits background and its digits together
+ * when the native planar compositor cannot draw them. */
 static uint8 *s_spriteBatchBuf = NULL;
 static uint16 s_spriteBatchStride = 0;
 static int16  s_spriteBatchOriginX = 0;
 static int16  s_spriteBatchOriginY = 0;
 static int16  s_spriteBatchW = 0;
 static int16  s_spriteBatchH = 0;
-static bool s_spriteBatchOpaque = false;
 
-void GUI_DrawSprite_BeginBatch(uint8 *buffer, int16 originX, int16 originY, int16 width, int16 height)
+static void GUI_DrawSprite_BeginOpaqueBatch(uint8 *buffer, int16 originX, int16 originY, int16 width, int16 height)
 {
 	s_spriteBatchBuf = buffer;
 	s_spriteBatchStride = (uint16)width;
@@ -1826,37 +1815,19 @@ void GUI_DrawSprite_BeginBatch(uint8 *buffer, int16 originX, int16 originY, int1
 	s_spriteBatchOriginY = originY;
 	s_spriteBatchW = width;
 	s_spriteBatchH = height;
-	s_spriteBatchOpaque = false;
-
 	memset(buffer, 0, (size_t)width * height);
 }
 
-/* The caller must cover the entire batch, including its background. */
-static void GUI_DrawSprite_BeginOpaqueBatch(uint8 *buffer, int16 originX, int16 originY, int16 width, int16 height)
-{
-	GUI_DrawSprite_BeginBatch(buffer, originX, originY, width, height);
-	s_spriteBatchOpaque = true;
-}
-
-void GUI_DrawSprite_EndBatch(void)
+static void GUI_DrawSprite_EndBatch(void)
 {
 	if (s_spriteBatchBuf != NULL) {
-		bool presented;
-
-		if (s_spriteBatchOpaque) {
-			presented = Video_Atari_PresentChunky(s_spriteBatchBuf, s_spriteBatchStride,
-			                                    s_spriteBatchOriginX, s_spriteBatchOriginY,
-			                                    s_spriteBatchStride, s_spriteBatchH);
-		} else {
-			presented = Video_Atari_PresentChunkyTransparent(s_spriteBatchBuf, s_spriteBatchStride,
-			                                               s_spriteBatchOriginX, s_spriteBatchOriginY,
-			                                               s_spriteBatchStride, s_spriteBatchH);
-		}
+		bool presented = Video_Atari_PresentChunky(s_spriteBatchBuf, s_spriteBatchStride,
+		                                         s_spriteBatchOriginX, s_spriteBatchOriginY,
+		                                         s_spriteBatchStride, s_spriteBatchH);
 		if (!presented) Warning("GUI_DrawSprite_EndBatch: presentation failed\n");
 	}
 
 	s_spriteBatchBuf = NULL;
-	s_spriteBatchOpaque = false;
 }
 #endif
 
@@ -1911,18 +1882,16 @@ void GUI_DrawSpriteToBuffer(uint8 *buffer, uint16 width, uint16 height,
 	GUI_DrawSpriteInternal(SCREEN_0, sprite, x, y, 0, 0, NULL, buffer, width, height);
 }
 
-bool GUI_PreparePlanarSpriteWithColours(GUI_PlanarSprite *frame, uint8 *sprite,
-                                      uint16 left, uint16 top, const uint8 *remap, uint8 colours[32])
+/* Keep the cold preparation path shared across cache fills and UI misses. */
+static bool __attribute__((noinline)) GUI_EncodePlanarSprite(GUI_PlanarSprite *frame, const uint8 *sprite,
+    uint16 stride, uint16 height, int16 x, int16 y, uint16 first,
+    const uint8 *remap, uint8 colours[32])
 {
-	uint16 width = Sprite_GetWidth(sprite), height = Sprite_GetHeight(sprite);
-	uint16 phase = left & 15, stride = (phase + width + 15) & ~15;
 	size_t cells = (size_t)(stride / 16) * height;
 	uint8 *chunky, *src;
 	uint16 *pixels, *masks;
 	size_t i;
 
-	if (width == 0 || height == 0 || left >= SCREEN_WIDTH || top >= SCREEN_HEIGHT ||
-	    (left & ~15) + stride > SCREEN_WIDTH || top + height > SCREEN_HEIGHT) return true;
 	chunky = calloc((size_t)stride, height);
 	pixels = calloc(cells * 5, sizeof(*pixels));
 	if (chunky == NULL || pixels == NULL) {
@@ -1930,7 +1899,7 @@ bool GUI_PreparePlanarSpriteWithColours(GUI_PlanarSprite *frame, uint8 *sprite,
 		free(pixels);
 		return false;
 	}
-	GUI_DrawSpriteToBuffer(chunky, stride, height, sprite, phase, 0);
+	GUI_DrawSpriteToBuffer(chunky, stride, height, sprite, x, y);
 	masks = pixels + cells * 4;
 	src = chunky;
 	for (i = 0; i < cells; i++) {
@@ -1946,13 +1915,54 @@ bool GUI_PreparePlanarSpriteWithColours(GUI_PlanarSprite *frame, uint8 *sprite,
 			colours[chunky[i] >> 3] |= 1u << (chunky[i] & 7);
 	}
 	{
-		const AtariDitherSource source = {chunky, stride, height, stride, -(int16)phase, 0, 1, 1};
+		const AtariDitherSource source = {chunky, stride, height, stride, -(int16)first, 0, 1, 1};
 		Video_Atari_PreparePlanar(&source, NULL, pixels);
 	}
 	free(chunky);
 	*frame = (GUI_PlanarSprite){pixels, stride, height};
 	return true;
 }
+
+bool GUI_PreparePlanarSpriteWithColours(GUI_PlanarSprite *frame, uint8 *sprite,
+                                      uint16 left, uint16 top, const uint8 *remap, uint8 colours[32])
+{
+	uint16 width = Sprite_GetWidth(sprite), height = Sprite_GetHeight(sprite);
+	uint16 phase = left & 15, stride = (phase + width + 15) & ~15;
+
+	if (width == 0 || height == 0 || left >= SCREEN_WIDTH || top >= SCREEN_HEIGHT ||
+	    (left & ~15) + stride > SCREEN_WIDTH || top + height > SCREEN_HEIGHT) return true;
+	return GUI_EncodePlanarSprite(frame, sprite, stride, height, phase, 0, phase, remap, colours);
+}
+
+#ifdef ATARI_ST_ONLY
+void GUI_DrawClippedPlanarSprite(uint8 *sprite, int16 x, int16 y, uint16 windowID, const uint8 *remap)
+{
+	const WidgetProperties *window = &g_widgetProperties[windowID];
+	int16 left = window->xBase * 8, top = window->yBase;
+	int16 right = left + window->width * 8, bottom = top + window->height;
+	GUI_PlanarSprite frame;
+	int16 first, end, row, last, base;
+
+	if (sprite == NULL) return;
+	x += left;
+	y += top;
+	first = max(max(0, left), x);
+	end = min(min(SCREEN_WIDTH, right), x + Sprite_GetWidth(sprite));
+	row = max(max(0, top), y);
+	last = min(min(SCREEN_HEIGHT, bottom), y + Sprite_GetHeight(sprite));
+	if (first >= end || row >= last) return;
+
+	base = first & ~15;
+	if (!GUI_EncodePlanarSprite(&frame, sprite, ((end + 15) & ~15) - base,
+	    last - row, x - base, y - row, first - base, remap, NULL)) {
+		Warning("Could not allocate a clipped planar UI sprite\n");
+		return;
+	}
+	Video_Atari_PublishNativeRect(frame.pixels, frame.pixels + (size_t)(frame.width / 4) * frame.height,
+	    frame.width, first - base, end - first, frame.height, first, row);
+	free(frame.pixels);
+}
+#endif
 
 bool GUI_PreparePlanarSprite(GUI_PlanarSprite *frame, uint8 *sprite,
                              uint16 left, uint16 top, const uint8 *remap)
@@ -3244,7 +3254,7 @@ void GUI_DrawSpriteInternal(Screen screenID, const uint8 *sprite, int16 posX, in
 	uint16 spriteDecodedLength; /* if encoded with Format80 */
 	uint8 spriteBuffer[SPRITE_DECODE_BUFFER_SIZE];	/* Format80 scratch; stock credits need up to 19841 bytes. */
 	uint16 rowStride = SCREEN_WIDTH;	/* per-row pointer advance; overridden below when writing into a tightly packed scratch buffer */
-#ifdef TOS
+#if defined(TOS) && !defined(ATARI_ST_ONLY)
 	/* Private scratch rendering for direct planar UI sprites.
 	 * Battlefield presentation uses the mandatory cached renderer.
 	 * DRAWSPRITE_FLAG_BLUR is excluded: that mode
@@ -3461,7 +3471,7 @@ void GUI_DrawSpriteInternal(Screen screenID, const uint8 *sprite, int16 posX, in
 	}
 
 	/* move pointer to 1st pixel of 1st row to draw */
-#ifdef TOS
+#if defined(TOS) && !defined(ATARI_ST_ONLY)
 	/* Check the actual write target, not merely the active screen:
 	 * callers such as GUI_FactoryWindow_PrepareScrollList() explicitly
 	 * target SCREEN_1 without ever switching the active screen away from
@@ -3484,14 +3494,15 @@ void GUI_DrawSpriteInternal(Screen screenID, const uint8 *sprite, int16 posX, in
 		    screenX >= s_spriteBatchOriginX && screenY >= s_spriteBatchOriginY &&
 		    screenX + pixelCountPerRow <= s_spriteBatchOriginX + s_spriteBatchW &&
 		    screenY + spriteHeight <= s_spriteBatchOriginY + s_spriteBatchH) {
-			/* Batch mode active (see GUI_DrawSprite_BeginBatch()) and this
+			/* Batch mode active and this
 			 * draw fits inside the batch rect: composite into the caller's
 			 * shared buffer instead of the private per-call scratch buffer,
 			 * and let the caller's EndBatch() do the one and only present. */
 			rowStride = s_spriteBatchStride;
 			buf = s_spriteBatchBuf + (uint32)(screenY - s_spriteBatchOriginY) * rowStride + (screenX - s_spriteBatchOriginX);
 			batched = true;
-		} else {
+		} else
+		{
 			/* Write into a small private scratch buffer instead of SCREEN_0,
 			 * for the same reason as GUI_DrawChar(): SCREEN_0 is no longer
 			 * reliably maintained, so a zeroed private buffer is needed to
@@ -3579,7 +3590,7 @@ void GUI_DrawSpriteInternal(Screen screenID, const uint8 *sprite, int16 posX, in
 
 	if (target == NULL) {
 		GFX_Screen_SetDirtySource(DIRTY_SRC_SPRITE);
-#ifdef TOS
+#if defined(TOS) && !defined(ATARI_ST_ONLY)
 		if (!toPlanar)
 #endif
 		GFX_Screen_SetDirty(screenID,
@@ -3926,8 +3937,9 @@ void GUI_DrawSpriteInternal(Screen screenID, const uint8 *sprite, int16 posX, in
 		Ycounter -= 0x100;
 		if ((Ycounter & 0xFF00) != 0) sprite = spriteSave;
 	} while (--spriteHeight > 0);
-#ifdef TOS
-	if (toPlanar && !batched) {
+#if defined(TOS) && !defined(ATARI_ST_ONLY)
+	if (batched) return;
+	if (toPlanar) {
 		Video_Atari_PresentChunkyTransparent(spriteScratch, rowStride,
 		                                     screenX, screenY, rowStride, spriteHeightDraw);
 	}
@@ -4718,6 +4730,10 @@ uint16 GUI_DisplayHint(uint16 stringID, uint16 spriteID)
 	if ((*hintsShown & mask) != 0) return 0;
 	*hintsShown |= mask;
 
+#ifdef TOS
+	/* A hint waits for input; the gameplay page must already be visible. */
+	GUI_FactoryWindow_FinishReturn();
+#endif
 	return GUI_DisplayModalMessage(String_Get_ByIndex(stringID), spriteID);
 }
 
@@ -4992,8 +5008,10 @@ enum {
 	CREDITS_CACHE_WIDTH = 64,
 	CREDITS_CACHE_HEIGHT = 9,
 	CREDITS_CACHE_GLYPH_SIZE = 8,
+#ifndef ATARI_ST_ONLY
 	CREDITS_CACHE_PADDING = 8,
 	CREDITS_CACHE_BUFFER_HEIGHT = 24,
+#endif
 	CREDITS_CELL_COLOUR = 81,
 	CREDITS_STROKE_COLOUR = 31
 };
@@ -5059,6 +5077,7 @@ void GUI_InitCreditsCache(void)
 	s_creditsCacheReady = true;
 }
 
+#ifndef ATARI_ST_ONLY
 static void GUI_DrawCreditsGlyph(uint8 *buffer, uint16 glyph, uint16 x, int16 y)
 {
 	const uint8 *src;
@@ -5076,6 +5095,7 @@ static void GUI_DrawCreditsGlyph(uint8 *buffer, uint16 glyph, uint16 x, int16 y)
 		dst += CREDITS_CACHE_WIDTH;
 	}
 }
+#endif
 
 static void GUI_BuildCreditsPlanarCache(uint16 paletteGeneration)
 {
@@ -5360,101 +5380,58 @@ static bool GUI_UpdateCreditsAnimation(uint8 houseID, uint16 mode, GUI_CreditsDi
 void GUI_DrawCredits(uint8 houseID, uint16 mode)
 {
 	GUI_CreditsDisplay display;
-	Screen oldScreenID = SCREEN_ACTIVE;
-	uint16 oldWidgetId = 0;
 	char charCreditsOld[7];
 	char charCreditsNew[7];
 	const char *creditsNewText;
-	int i;
-	uint16 creditsNew;
-	uint16 creditsOld;
-	int16 offset;
+	uint16 creditsNew, creditsOld;
 	int16 displayOffset;
-#ifdef TOS
-	bool direct, cached, planar;
-#else
+#ifndef ATARI_ST_ONLY
+	Screen oldScreenID = SCREEN_ACTIVE, drawScreenID;
+	uint16 oldWidgetId = 0, windowID;
+	int i;
+	int16 offset;
 	bool direct = false;
-#endif
-	/* ENHANCEMENT: on ST/STE, draw straight into widget 5 -- the real
-	 * on-screen credits position -- instead of widget 4, an off-screen
-	 * SCREEN_1 scratch slot 40 pixels below it that gets copied up
-	 * afterwards. That scratch slot sits inside the sidebar's
-	 * structure-info panel (widget 6, y=42-124): during the digit
-	 * scroll animation, sprites are drawn well outside their nominal
-	 * 9px row (see the offset math below, which ranges roughly -14..+16
-	 * relative to the row), so the scratch write corrupts whatever the
-	 * info panel had just drawn there -- SCREEN_1 is shared, unlike the
-	 * planar screen it eventually gets composited to.
-	 *
-	 * The planar cache composes only visible glyph rows in a private buffer.
-	 * Unaligned widgets retain the padded chunky cache; unsupported assets
-	 * or widget geometry retain the clipped GUI_DrawSprite() batch path.
-	 * Neither direct path writes the shared SCREEN_1 workspace. */
-	uint16 windowID;
-	Screen drawScreenID;
 #ifdef TOS
+	bool cached;
 	/* Cached glyphs extend beyond the visible slice, without clipping.
 	 * Only the nine rows starting at the top padding are presented. */
 	uint32 creditsBatchWords[CREDITS_CACHE_WIDTH * CREDITS_CACHE_BUFFER_HEIGHT / sizeof(uint32)];
 	uint8 *creditsBatchBuf = (uint8 *)creditsBatchWords;
 	uint8 *creditsBatchData;
 #endif
+#endif
+#ifdef TOS
+	bool cacheFits, planar;
+#endif
 
 	if (!GUI_UpdateCreditsAnimation(houseID, mode, &display)) return;
 	creditsOld = display.creditsOld;
 	creditsNew = display.creditsNew;
 	displayOffset = display.offset;
-	offset = displayOffset < 0 ? -7 : 1;
-
 #ifdef TOS
-	direct = Video_Atari_CursorDirect();
-	cached = direct && s_creditsCacheReady &&
-	         g_widgetProperties[5].width * 8 == CREDITS_CACHE_WIDTH &&
-	         g_widgetProperties[5].height == CREDITS_CACHE_HEIGHT;
-	planar = cached && (g_widgetProperties[5].xBase & 1) == 0 &&
+	cacheFits = g_widgetProperties[5].width * 8 == CREDITS_CACHE_WIDTH &&
+	            g_widgetProperties[5].height == CREDITS_CACHE_HEIGHT;
+	planar = cacheFits && (g_widgetProperties[5].xBase & 1) == 0 &&
 	         g_widgetProperties[5].xBase * 8 + CREDITS_CACHE_WIDTH <= SCREEN_WIDTH &&
 	         g_widgetProperties[5].yBase + CREDITS_CACHE_HEIGHT <= SCREEN_HEIGHT;
-	creditsBatchData = creditsBatchBuf + (cached ? CREDITS_CACHE_PADDING * CREDITS_CACHE_WIDTH : 0);
-#endif
-	windowID = direct ? 5 : 4;
-	drawScreenID = direct ? SCREEN_0 : SCREEN_ACTIVE;
+#ifdef ATARI_ST_ONLY
+	if (!planar) {
+		static bool warned;
 
-	if (direct) {
-		GUI_Mouse_Hide_InWidget(5);
-#ifdef TOS
-		/* The clipped counter background covers all 64x9 batch pixels. */
-		if (!planar) {
-			GUI_DrawSprite_BeginOpaqueBatch(creditsBatchData,
-			                                g_widgetProperties[windowID].xBase << 3,
-			                                g_widgetProperties[windowID].yBase,
-			                                g_widgetProperties[windowID].width << 3,
-			                                g_widgetProperties[windowID].height);
+		if (!warned) {
+			Warning("Credits counter: unsupported planar widget geometry\n");
+			warned = true;
 		}
-#endif
-	} else {
-		oldScreenID = GFX_Screen_SetActive(SCREEN_1);
-		oldWidgetId = Widget_SetCurrentWidget(4);
-	}
-
-#ifdef TOS
-	if (planar) {
-		uint16 paletteGeneration = Video_Atari_GetPaletteGeneration();
-		if (!s_creditsPlanarReady || paletteGeneration != s_creditsPlanarPaletteGeneration) {
-			GUI_BuildCreditsPlanarCache(paletteGeneration);
-		}
-	} else if (cached) {
 		s_creditsPlanarDisplayReady = false;
-		memcpy(creditsBatchData, s_creditsBackground, sizeof(s_creditsBackground));
-	} else
-#endif
-	{
-#ifdef TOS
-		s_creditsPlanarDisplayReady = false;
-#endif
-		GUI_DrawSprite(drawScreenID, g_sprites[12], 12, GUI_SPRITE_COLOUR_EMBEDDED, 0, 0, windowID, DRAWSPRITE_FLAG_WIDGETPOS);
+		return;
 	}
-
-#ifdef TOS
+	/* GUI_InitCreditsCache() reports incompatible artwork at load time. */
+	if (!s_creditsCacheReady) return;
+#else
+	direct = Video_Atari_CursorDirect();
+	cached = direct && s_creditsCacheReady && cacheFits;
+	planar = planar && cached;
+#endif
 	GUI_FormatCredits(creditsOld, charCreditsOld);
 	if (creditsNew == creditsOld) {
 		creditsNewText = charCreditsOld;
@@ -5469,10 +5446,19 @@ void GUI_DrawCredits(uint8 houseID, uint16 mode)
 #endif
 
 #ifdef TOS
+	/* Publish at widget 5 without touching widget 4's shared SCREEN_1 workspace. */
 	if (planar) {
-		uint16 x = g_widgetProperties[windowID].xBase << 3;
-		uint16 y = g_widgetProperties[windowID].yBase;
-		uint16 groups = GUI_ComposeCreditsPlanar(charCreditsOld, creditsNewText, displayOffset,
+		uint16 x = g_widgetProperties[5].xBase << 3;
+		uint16 y = g_widgetProperties[5].yBase;
+		uint16 paletteGeneration;
+		uint16 groups;
+
+		GUI_Mouse_Hide_InWidget(5);
+		paletteGeneration = Video_Atari_GetPaletteGeneration();
+		if (!s_creditsPlanarReady || paletteGeneration != s_creditsPlanarPaletteGeneration) {
+			GUI_BuildCreditsPlanarCache(paletteGeneration);
+		}
+		groups = GUI_ComposeCreditsPlanar(charCreditsOld, creditsNewText, displayOffset,
 		    mode != 0 || x != s_creditsPlanarDisplayX || y != s_creditsPlanarDisplayY);
 
 		s_creditsPlanarDisplayX = x;
@@ -5484,6 +5470,35 @@ void GUI_DrawCredits(uint8 houseID, uint16 mode)
 		return;
 	}
 #endif
+
+#ifndef ATARI_ST_ONLY
+	offset = displayOffset < 0 ? -7 : 1;
+	windowID = direct ? 5 : 4;
+	drawScreenID = direct ? SCREEN_0 : SCREEN_ACTIVE;
+	if (direct) {
+		GUI_Mouse_Hide_InWidget(5);
+#ifdef TOS
+		creditsBatchData = creditsBatchBuf + (cached ? CREDITS_CACHE_PADDING * CREDITS_CACHE_WIDTH : 0);
+		GUI_DrawSprite_BeginOpaqueBatch(creditsBatchData,
+		                                g_widgetProperties[windowID].xBase << 3,
+		                                g_widgetProperties[windowID].yBase,
+		                                g_widgetProperties[windowID].width << 3,
+		                                g_widgetProperties[windowID].height);
+#endif
+	} else {
+		oldScreenID = GFX_Screen_SetActive(SCREEN_1);
+		oldWidgetId = Widget_SetCurrentWidget(4);
+	}
+
+#ifdef TOS
+	s_creditsPlanarDisplayReady = false;
+	if (cached) {
+		memcpy(creditsBatchData, s_creditsBackground, sizeof(s_creditsBackground));
+	} else
+#endif
+	{
+		GUI_DrawSprite(drawScreenID, g_sprites[12], 12, GUI_SPRITE_COLOUR_EMBEDDED, 0, 0, windowID, DRAWSPRITE_FLAG_WIDGETPOS);
+	}
 
 	for (i = 0; i < 6; i++) {
 		uint16 left = i * 10 + 4;
@@ -5537,6 +5552,7 @@ void GUI_DrawCredits(uint8 houseID, uint16 mode)
 	GFX_Screen_SetActive(oldScreenID);
 
 	Widget_SetCurrentWidget(oldWidgetId);
+#endif
 }
 
 /**
@@ -5626,7 +5642,11 @@ void GUI_ChangeSelectionType(uint16 selectionType)
 			GUI_Widget_DrawBorder(g_curWidgetIndex, 0, false);
 		}
 
-		if (selectionType != SELECTIONTYPE_MENTAT) {
+		if (selectionType != SELECTIONTYPE_MENTAT
+#ifdef TOS
+		    && !s_factoryReturnPreserved
+#endif
+		) {
 			Widget *w = g_widgetLinkedListHead;
 
 			while (w != NULL) {
@@ -5659,8 +5679,8 @@ void GUI_ChangeSelectionType(uint16 selectionType)
 			}
 
 			if (redrawAllWidgets && !skipIntroWidgetDraw) GUI_Widget_DrawAll(g_widgetLinkedListHead);
-			g_textDisplayNeedsUpdate = true;
 		}
+		if (selectionType != SELECTIONTYPE_MENTAT) g_textDisplayNeedsUpdate = true;
 
 		switch (g_selectionType) {
 			case SELECTIONTYPE_MENTAT:
@@ -5698,7 +5718,10 @@ void GUI_ChangeSelectionType(uint16 selectionType)
 				break;
 
 			case SELECTIONTYPE_STRUCTURE:
-				GUI_Widget_ActionPanel_Draw(true);
+#ifdef TOS
+				if (!s_factoryReturnPreserved)
+#endif
+					GUI_Widget_ActionPanel_Draw(true);
 
 				Timer_SetTimer(TIMER_GAME, true);
 				break;
@@ -6005,45 +6028,6 @@ void GUI_Screen_Copy(int16 xSrc, int16 ySrc, int16 xDst, int16 yDst, int16 width
 	GFX_Screen_Copy(xSrc * 8, ySrc, xDst * 8, yDst, width * 8, height, screenSrc, screenDst);
 }
 
-/**
- * Like GUI_Screen_Copy(), but source and destination are the same screen and
- * may overlap (used to shift the viewport buffer in place while scrolling).
- * See GFX_Screen_CopyOverlap() for the overlap-safety rationale.
- */
-void GUI_Screen_CopyOverlap(int16 xSrc, int16 ySrc, int16 xDst, int16 yDst, int16 width, int16 height, Screen screen)
-{
-	if (width  > SCREEN_WIDTH / 8) width  = SCREEN_WIDTH / 8;
-	if (height > SCREEN_HEIGHT)    height = SCREEN_HEIGHT;
-
-	if (xSrc < 0) {
-		xDst -= xSrc;
-		width += xSrc;
-		xSrc = 0;
-	}
-
-	if (xSrc >= SCREEN_WIDTH / 8 || xDst >= SCREEN_WIDTH / 8) return;
-
-	if (xDst < 0) {
-		xSrc -= xDst;
-		width += xDst;
-		xDst = 0;
-	}
-
-	if (ySrc < 0) {
-		yDst -= ySrc;
-		height += ySrc;
-		ySrc = 0;
-	}
-
-	if (yDst < 0) {
-		ySrc -= yDst;
-		height += yDst;
-		yDst = 0;
-	}
-
-	GFX_Screen_CopyOverlap(xSrc * 8, ySrc, xDst * 8, yDst, width * 8, height, screen);
-}
-
 static uint32 GUI_FactoryWindow_CreateWidgets(void)
 {
 	uint16 i;
@@ -6247,12 +6231,66 @@ static void GUI_FactoryBackgroundPresent(void)
 }
 #endif
 
+#ifdef TOS
+enum {
+	FACTORY_SCROLL_X = 72, FACTORY_SCROLL_WIDTH = 32, FACTORY_SCROLL_HEIGHT = 136,
+	FACTORY_SCROLL_PHASE = FACTORY_SCROLL_X & 15, FACTORY_SCROLL_PADDED = 48,
+	FACTORY_SCROLL_STRIDE = FACTORY_SCROLL_PADDED / 4
+};
+
+static void GUI_FactoryWindow_PreparePlanarIcon(GUI_PlanarSprite *frame, const ObjectInfo *oi, uint16 x, uint16 y)
+{
+	const uint8 *remap = oi->available == -1 ? s_factoryWindowGraymapTbl : NULL;
+
+	if (!GUI_PreparePlanarSprite(frame, g_sprites[oi->spriteID], x, y, remap) ||
+	    frame->pixels == NULL)
+		GUI_Atari_ArtworkError("Cannot prepare a Factory icon.", NULL);
+}
+#endif
+
+static void GUI_FactoryWindow_DrawInitialIcons(Screen screen)
+{
+#ifdef TOS
+	if (screen == SCREEN_0) GUI_Mouse_Hide_Safe();
+#endif
+	for (int16 i = 0; i < 4; i++) {
+		const FactoryWindowItem *item = GUI_FactoryWindow_GetItem(i);
+		const ObjectInfo *oi;
+		uint16 y = 24 + i * 32;
+
+		if (item == NULL) continue;
+		oi = item->objectInfo;
+#ifdef TOS
+		if (screen == SCREEN_0) {
+			GUI_PlanarSprite frame = {0};
+			uint16 left = FACTORY_SCROLL_X & ~15;
+			uint16 *dst;
+
+			GUI_FactoryWindow_PreparePlanarIcon(&frame, oi, FACTORY_SCROLL_X, y);
+			dst = Video_Atari_LiveBegin(left, y, frame.width, frame.height);
+			Video_Atari_BlitPlanarSprite(dst, SCREEN_WIDTH / 4, frame.width / 16, frame.pixels,
+			    frame.pixels + (uint32)(frame.width / 4) * frame.height, frame.width, frame.height, 0);
+			Video_Atari_LiveEnd(left, y, frame.width, frame.height);
+			free(frame.pixels);
+			continue;
+		}
+#endif
+		if (oi->available == -1) {
+			GUI_DrawSprite(screen, g_sprites[oi->spriteID], oi->spriteID, GUI_SPRITE_COLOUR_EMBEDDED, 72, y, 0, DRAWSPRITE_FLAG_REMAP, s_factoryWindowGraymapTbl, 1);
+		} else {
+			GUI_DrawSprite(screen, g_sprites[oi->spriteID], oi->spriteID, GUI_SPRITE_COLOUR_EMBEDDED, 72, y, 0, 0);
+		}
+	}
+#ifdef TOS
+	if (screen == SCREEN_0) GUI_Mouse_Show_Safe();
+#endif
+}
+
 static void GUI_FactoryWindow_Init(void)
 {
 	Screen oldScreenID;
 	Screen drawScreen = SCREEN_1;
 	int16 i;
-	ObjectInfo *oi;
 
 #ifdef TOS
 	if (Video_Atari_CursorDirect()) drawScreen = SCREEN_0;
@@ -6284,18 +6322,7 @@ static void GUI_FactoryWindow_Init(void)
 
 	for (i = g_factoryWindowTotal; i < 4; i++) GUI_Widget_MakeInvisible(GUI_Widget_Get_ByIndex(g_widgetInvoiceTail, i + 46));
 
-	for (i = 0; i < 4; i++) {
-		FactoryWindowItem *item = GUI_FactoryWindow_GetItem(i);
-
-		if (item == NULL) continue;
-
-		oi = item->objectInfo;
-		if (oi->available == -1) {
-			GUI_DrawSprite(drawScreen, g_sprites[oi->spriteID], oi->spriteID, GUI_SPRITE_COLOUR_EMBEDDED, 72, 24 + i * 32, 0, DRAWSPRITE_FLAG_REMAP, s_factoryWindowGraymapTbl, 1);
-		} else {
-			GUI_DrawSprite(drawScreen, g_sprites[oi->spriteID], oi->spriteID, GUI_SPRITE_COLOUR_EMBEDDED, 72, 24 + i * 32, 0, 0);
-		}
-	}
+	GUI_FactoryWindow_DrawInitialIcons(drawScreen);
 
 	g_factoryWindowBase = 0;
 	g_factoryWindowSelected = 0;
@@ -6306,7 +6333,7 @@ static void GUI_FactoryWindow_Init(void)
 #endif
 	{
 		void *wsa;
-		oi = g_factoryWindowItems[0].objectInfo;
+		const ObjectInfo *oi = g_factoryWindowItems[0].objectInfo;
 		wsa = WSA_LoadFile(oi->wsa, s_factoryWindowWsaBuffer, sizeof(s_factoryWindowWsaBuffer), false, false);
 		WSA_DisplayFrame(wsa, 0, 128, 48, SCREEN_1);
 		WSA_Unload(wsa);
@@ -6442,9 +6469,10 @@ FactoryResult GUI_DisplayFactoryWindow(uint8 structureType, uint16 upgradeCost)
 			s_factoryPageKey = key;
 			Video_Atari_RetainModalPage(ATARI_MODAL_FACTORY);
 		}
-		Video_Atari_EndModalPage();
 		s_factoryPrivatePage = false;
-		s_factoryReturnPreserved = true;
+		s_factoryReturnPreserved = g_factoryWindowResult == FACTORY_RESUME ||
+		    g_factoryWindowResult == FACTORY_BUY;
+		if (!s_factoryReturnPreserved) Video_Atari_EndModalPage();
 		s_creditsPlanarDisplayReady = false;
 	} else
 #endif
@@ -6463,19 +6491,25 @@ FactoryResult GUI_DisplayFactoryWindow(uint8 structureType, uint16 upgradeCost)
 void GUI_FactoryWindow_RestoreSelection(void)
 {
 #ifdef TOS
-	s_factoryReturnPreserved = s_factoryReturnPreserved &&
-		(g_factoryWindowResult == FACTORY_RESUME || g_factoryWindowResult == FACTORY_BUY);
-	if (!s_factoryReturnPreserved)
+	if (s_factoryReturnPreserved) Video_Atari_PrepareModalReturn();
+	else
 #endif
 		GFX_SetPalette(g_palette1);
 	GUI_ChangeSelectionType(SELECTIONTYPE_STRUCTURE);
-#ifdef TOS
-	if (s_factoryReturnPreserved) {
-		s_factoryReturnPreserved = false;
-		GUI_DrawCredits(g_playerHouseID, 2);
-	}
-#endif
 }
+
+#ifdef TOS
+void GUI_FactoryWindow_FinishReturn(void)
+{
+	if (!s_factoryReturnPreserved) return;
+	s_factoryReturnPreserved = false;
+
+	GUI_Widget_ActionPanel_Draw(false);
+	GUI_DrawCredits(g_playerHouseID, 2);
+	Video_Atari_EndModalPage();
+	GUI_Widget_MarkWindowPainted(g_widgetLinkedListHead);
+}
+#endif
 
 char *GUI_String_Get_ByIndex(int16 stringID)
 {
@@ -7461,6 +7495,7 @@ FactoryWindowItem *GUI_FactoryWindow_GetItem(int16 offset)
 	return &g_factoryWindowItems[offset];
 }
 
+#ifndef ATARI_ST_ONLY
 static void GUI_FactoryWindow_DrawFootprint(const FactoryWindowItem *item, Screen screen)
 {
 	const StructureInfo *si = &g_table_structureInfo[item->objectType];
@@ -7475,6 +7510,46 @@ static void GUI_FactoryWindow_DrawFootprint(const FactoryWindowItem *item, Scree
 			    289 + i * width, 137 + j * width, 0, 0);
 	}
 }
+#endif
+
+#ifdef TOS
+static void GUI_FactoryWindow_DrawPlanarFootprint(const FactoryWindowItem *item)
+{
+	enum { LEFT = 288, TOP = 136, STRIDE = SCREEN_WIDTH / 4 };
+	const StructureInfo *si = &g_table_structureInfo[item->objectType];
+	const XYSize *layout = &g_table_structure_layoutSize[si->layout];
+	uint8 *gridSprite = g_sprites[64], *cellSprite = g_sprites[24];
+	uint16 pitch = Sprite_GetWidth(cellSprite) + 1;
+	uint16 width = (max(Sprite_GetWidth(gridSprite), layout->width * pitch) + 15) & ~15;
+	uint16 height = max(Sprite_GetHeight(gridSprite), 1 + (layout->height - 1) * pitch + Sprite_GetHeight(cellSprite));
+	GUI_PlanarSprite grid = {0}, cell = {0};
+	const uint16 *cellMasks;
+	uint16 *dst;
+
+	if (LEFT + width > SCREEN_WIDTH || TOP + height > SCREEN_HEIGHT ||
+	    !GUI_PreparePlanarSprite(&grid, gridSprite, LEFT, TOP, NULL) || grid.pixels == NULL ||
+	    !GUI_PreparePlanarSprite(&cell, cellSprite, 0, 0, NULL) || cell.pixels == NULL) {
+		free(grid.pixels);
+		free(cell.pixels);
+		GUI_Atari_ArtworkError("Cannot prepare the Construction Yard footprint.", NULL);
+		return;
+	}
+
+	dst = Video_Atari_LiveBegin(LEFT, TOP, width, height);
+	Video_Atari_BlitPlanarSprite(dst, STRIDE, width / 16, grid.pixels,
+	    grid.pixels + (size_t)(grid.width / 4) * grid.height, grid.width, grid.height, 0);
+	cellMasks = cell.pixels + (size_t)(cell.width / 4) * cell.height;
+	for (uint16 j = 0; j < layout->height; j++) {
+		uint16 *row = dst + (1 + j * pitch) * STRIDE;
+		for (uint16 i = 0; i < layout->width; i++)
+			Video_Atari_BlitPlanarSprite(row, STRIDE, width / 16, cell.pixels,
+			    cellMasks, cell.width, cell.height, 1 + i * pitch);
+	}
+	Video_Atari_LiveEnd(LEFT, TOP, width, height);
+	free(cell.pixels);
+	free(grid.pixels);
+}
+#endif
 
 static void GUI_FactoryWindow_DrawUnavailable(void)
 {
@@ -7517,7 +7592,7 @@ static void GUI_FactoryWindow_DrawPlanarDetails(const FactoryWindowItem *item)
 	GUI_Mouse_Hide_Safe();
 	if (!WSA_PresentInstalledPreview(oi->wsa, 128, 48, 184, 112))
 		Video_Atari_PresentFill(128, 48, 184, 112, 0);
-	if (g_factoryWindowConstructionYard) GUI_FactoryWindow_DrawFootprint(item, SCREEN_0);
+	if (g_factoryWindowConstructionYard) GUI_FactoryWindow_DrawPlanarFootprint(item);
 	if (oi->available == -1) {
 		GUI_FactoryWindow_DrawUnavailable();
 	} else if (g_factoryWindowStarport) {
@@ -7928,12 +8003,6 @@ void GUI_FactoryWindow_PrepareScrollList(void)
 }
 
 #ifdef TOS
-enum {
-	FACTORY_SCROLL_X = 72, FACTORY_SCROLL_WIDTH = 32, FACTORY_SCROLL_HEIGHT = 136,
-	FACTORY_SCROLL_PHASE = FACTORY_SCROLL_X & 15, FACTORY_SCROLL_PADDED = 48,
-	FACTORY_SCROLL_STRIDE = FACTORY_SCROLL_PADDED / 4
-};
-
 static void GUI_FactoryWindow_BuildPlanarScroll(uint16 *pixels)
 {
 	uint16 background[FACTORY_SCROLL_PADDED];
@@ -7948,15 +8017,10 @@ static void GUI_FactoryWindow_BuildPlanarScroll(uint16 *pixels)
 		int16 index = (int16)s_factoryScrollBase + i;
 		uint16 y = (i + 1) * 32 + 8;
 		GUI_PlanarSprite frame = {0};
-		const ObjectInfo *oi;
-		const uint8 *remap;
 
 		if (index < 0 || index >= g_factoryWindowTotal) continue;
-		oi = g_factoryWindowItems[index].objectInfo;
-		remap = oi->available == -1 ? s_factoryWindowGraymapTbl : NULL;
-		if (!GUI_PreparePlanarSprite(&frame, g_sprites[oi->spriteID], FACTORY_SCROLL_PHASE, y, remap) ||
-		    frame.pixels == NULL)
-			GUI_Atari_ArtworkError("Cannot prepare the Factory scroll icon.", NULL);
+		GUI_FactoryWindow_PreparePlanarIcon(&frame, g_factoryWindowItems[index].objectInfo,
+		    FACTORY_SCROLL_PHASE, y);
 		Video_Atari_BlitPlanarSprite(pixels + y * FACTORY_SCROLL_STRIDE, FACTORY_SCROLL_STRIDE,
 		    FACTORY_SCROLL_PADDED / 16, frame.pixels, frame.pixels + (uint32)(frame.width / 4) * frame.height,
 		    frame.width, min(frame.height, SCREEN_HEIGHT - y), 0);
@@ -8143,6 +8207,10 @@ void GUI_Mouse_Show(void)
 	}
 #endif /* TOS */
 
+#ifdef ATARI_ST_ONLY
+	/* A missing or empty cursor cannot fall back to a chunky screen. */
+	Video_Atari_CursorHide();
+#else
 	if (g_mouseSpriteBuffer != NULL) {
 		GFX_CopyToBuffer(s_mouseSpriteLeft * 8, s_mouseSpriteTop, s_mouseSpriteWidth * 8, s_mouseSpriteHeight, g_mouseSpriteBuffer);
 	}
@@ -8154,6 +8222,7 @@ void GUI_Mouse_Show(void)
 	               0
 #endif
 	              );
+#endif
 }
 
 /**
@@ -8321,6 +8390,7 @@ void GUI_Mouse_Hide_InWidget(uint16 widgetIndex)
 	GUI_Mouse_Hide_InRegion(left, top, left + width - 1, top + height - 1);
 }
 
+#ifndef ATARI_ST_ONLY
 /**
  * Draws a chess-pattern filled rectangle.
  * @param left The X-position of the rectangle.
@@ -8385,6 +8455,7 @@ void GUI_DrawBlockedRectangle(int16 left, int16 top, int16 width, int16 height, 
 		screen += SCREEN_WIDTH - width - (height & 1);
 	}
 }
+#endif
 
 /**
  * Set the mouse to the given position on the screen.
@@ -8865,7 +8936,7 @@ void GUI_DrawScreen(Screen screenID)
 {
 	static uint32 s_timerViewportMessage = 0;
 	bool hasScrolled = false;
-	bool viewportPlanarShifted = false;
+	GFX_ViewportScrollResult scrollResult = GFX_VIEWPORT_SCROLL_REDRAW;
 	bool viewportMoved;
 	Screen oldScreenID;
 	uint16 xpos;
@@ -8911,31 +8982,12 @@ void GUI_DrawScreen(Screen screenID)
 
 			GUI_Mouse_Hide_InWidget(2);
 
-#ifndef ATARI_ST_ONLY
-			/* Legacy composition keeps SCREEN_1 authoritative. A direct
-			 * planar scene has no logical shadow to shift; a later switch
-			 * back to legacy reconstructs it from the map and actors. */
-#ifdef TOS
-			if (!GUI_Widget_Viewport_IsPlanar())
+#if defined(TOS) && !defined(ATARI_ST_ONLY)
+			if (GUI_Widget_Viewport_CanReuseScroll())
 #endif
-			GUI_Screen_CopyOverlap(max(-xOffset << 1, 0), 40 + max(-yOffset << 4, 0), max(0, xOffset << 1), 40 + max(0, yOffset << 4), xOverlap << 1, yOverlap << 4, SCREEN_1);
-#endif
-
-#ifdef TOS
-			/* Mirror the same shift directly in the planar screen: those
-			 * pixels are already converted and on screen, only moved, so
-			 * this avoids re-running c2p on them. The rectangle is always
-			 * whole 16px tiles (viewport scrolling never happens at any
-			 * other granularity), so it is always c2p-group aligned. If
-			 * this declines (TT/Falcon, or the geometry is not aligned
-			 * after all), viewportPlanarShifted stays false and
-			 * GUI_Widget_Viewport_Draw() falls back to presenting the
-			 * whole row on scroll, exactly as it always did before this. */
-			viewportPlanarShifted = Video_Atari_ShiftPlanar(
-				(int16)max(-xOffset << 4, 0), (int16)(40 + max(-yOffset << 4, 0)),
-				(uint16)(xOverlap << 4), (uint16)(yOverlap << 4),
-				(int16)(xOffset << 4), (int16)(yOffset << 4));
-#endif
+				scrollResult = GFX_ScrollViewport(max(-xOffset, 0) * 16,
+				    40 + max(-yOffset, 0) * 16, xOverlap * 16, yOverlap * 16,
+				    xOffset * 16, yOffset * 16);
 		} else {
 			g_viewport_forceRedraw = true;
 		}
@@ -8955,15 +9007,9 @@ void GUI_DrawScreen(Screen screenID)
 				    !g_viewport_forceRedraw &&
 				    !(VIEWPORT_WIDE && VIEWPORT_OVER_RADAR((x - dx) * 16, 40 + (y - dy) * 16))) continue;
 
-				/* Reconstruct the vacated edge without clearing it first.
-				 * Once the planar shift moves every other visible tile
-				 * to its correct new position, use the narrow update
-				 * (type 4) so marking this one tile dirty does not also
-				 * widen the SCREEN_1->SCREEN_0 copy range into the still-
-				 * correct neighbouring column via type 0's 8-neighbour
-				 * spread; without a planar shift, the neighbour spread is
-				 * harmless noise next to the full-row fallback anyway. */
-				Map_Update(x + viewportX + mapYBase, viewportPlanarShifted ? 4 : 0, true);
+				/* When the display overlap is preserved, leave its tiles clean. */
+				Map_Update(x + viewportX + mapYBase,
+				    scrollResult == GFX_VIEWPORT_SCROLL_REPAIR_EDGES ? 4 : 0, true);
 			}
 		}
 	}
@@ -9017,7 +9063,7 @@ void GUI_DrawScreen(Screen screenID)
 		}
 	}
 
-	GUI_Widget_Viewport_Draw(g_viewport_forceRedraw, hasScrolled, viewportPlanarShifted, !GFX_Screen_IsActive(SCREEN_0));
+	GUI_Widget_Viewport_Draw(g_viewport_forceRedraw, hasScrolled, scrollResult, !GFX_Screen_IsActive(SCREEN_0));
 
 #ifdef TOS
 	s_viewportMessageDrawn = (g_viewportMessageCounter & 1) != 0 && g_viewportMessageText != NULL;
