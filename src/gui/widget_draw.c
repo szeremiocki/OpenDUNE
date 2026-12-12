@@ -31,38 +31,6 @@
 static uint16 GUI_Widget_ActionPanel_GetPlanarActionType(bool forceDraw);
 #endif
 
-#ifdef TOS
-static bool GUI_Widget_BeginButtonCaption(const Widget *w, bool selected, bool down)
-{
-	uint16 state = down ? 2 : selected ? 1 : 0;
-	SidebarAsset *caption = NULL;
-
-	if (!GUI_Sidebar_Active() || !Video_Atari_ViewportBlitter()) return false;
-	if (w->index >= 8 && w->index <= 11 && g_unitSelected != NULL) {
-		Unit *u = g_unitSelected;
-		const uint16 *actions = g_table_unitInfo[u->o.type].o.actionsPlayer;
-		uint16 action;
-
-		if (Unit_GetHouseID(u) != g_playerHouseID && u->o.type != UNIT_HARVESTER)
-			actions = g_table_actionsAI;
-		action = actions[w->index - 8];
-		assert(action < ACTION_MAX);
-		caption = &g_sidebarCaptions.action[action][state];
-	} else {
-		switch (w->stringID) {
-			case STR_REPAIR:    caption = &g_sidebarCaptions.repair[down]; break;
-			case STR_REPAIRING: caption = &g_sidebarCaptions.repairing[state]; break;
-			case STR_UPGRADE:   caption = &g_sidebarCaptions.upgrade[state]; break;
-			case STR_UPGRADING: caption = &g_sidebarCaptions.upgrading[state]; break;
-			case STR_CANCEL:    caption = &g_sidebarCaptions.cancel[state]; break;
-			default: break;
-		}
-	}
-	if (caption != NULL) GUI_Sidebar_UseButtonCaption(*caption, w);
-	return caption != NULL;
-}
-#endif
-
 static void GUI_Widget_FlatButtonFrame(const Widget *w)
 {
 	GUI_DrawWiredRectangle(w->offsetX, w->offsetY,
@@ -71,9 +39,6 @@ static void GUI_Widget_FlatButtonFrame(const Widget *w)
 
 static void GUI_Widget_DrawSidebarSeparator(void)
 {
-#ifdef TOS
-	if (GUI_Sidebar_Separator()) return;
-#endif
 	GUI_DrawLine(261, 95, 312, 95, 16);
 }
 
@@ -103,13 +68,7 @@ static void GUI_Widget_DrawStructureStats(const Structure *s, const StructureInf
 			uint16 powerAverage = h->windtrapCount == 0 ? 0 : h->powerUsage / h->windtrapCount;
 
 			GUI_Widget_DrawSidebarSeparator();
-#ifdef TOS
-			GUI_Sidebar_UseCaption(g_sidebarCaptions.power);
-#endif
 			GUI_DrawText_Wrapper(String_Get_ByIndex(STR_POWER_INFONEEDEDOUTPUT), 258, 88, 29, 0, 0x11);
-#ifdef TOS
-			GUI_Sidebar_CaptionEnd();
-#endif
 			GUI_DrawText_Wrapper("%3d", 292, g_fontCurrent->height * 2 + 80, 29, 0, 0x11, powerAverage);
 			GUI_DrawText_Wrapper("%3d", 292, g_fontCurrent->height * 3 + 80,
 			    powerOutput >= powerAverage ? 29 : 6, 0, 0x11, powerOutput);
@@ -119,13 +78,7 @@ static void GUI_Widget_DrawStructureStats(const Structure *s, const StructureInf
 			if (h->starportLinkedID != 0xFFFF) {
 				GUI_DrawText_Wrapper(String_Get_ByIndex(STR_FRIGATEARRIVAL_INTMINUS_D), 258, 88, 29, 0, 0x11, h->starportTimeLeft);
 			} else {
-#ifdef TOS
-				GUI_Sidebar_UseCaption(g_sidebarCaptions.starport);
-#endif
 				GUI_DrawText_Wrapper(String_Get_ByIndex(STR_FRIGATE_INORBIT_ANDAWAITINGORDER), 258, 88, 29, 0, 0x11);
-#ifdef TOS
-				GUI_Sidebar_CaptionEnd();
-#endif
 			}
 			break;
 
@@ -302,20 +255,12 @@ void GUI_Widget_SpriteButton_Draw(Widget *w)
 	width     = w->width;
 	height    = w->height;
 
-#ifdef TOS
-	if (!GUI_Sidebar_Active() || !Video_Atari_ViewportBlitter())
-#endif
 	GUI_DrawWiredRectangle(positionX - 1, positionY - 1, positionX + width, positionY + height, 12);
 	GUI_DrawSprite(SCREEN_ACTIVE, g_sprites[spriteID], spriteID, GUI_SPRITE_COLOUR_EMBEDDED, positionX, positionY, 0, DRAWSPRITE_FLAG_REMAP, g_paletteMapping1, buttonDown && !flat ? 1 : 0);
-#ifdef TOS
-	if (!GUI_Sidebar_PortraitFrame(w, buttonDown))
-#endif
-	{
-		if (buttonDown && flat) {
-			GUI_DrawWiredRectangle(positionX, positionY, positionX + width - 1, positionY + height - 1, 20);
-		} else {
-			GUI_DrawBorder(positionX, positionY, width, height, buttonDown ? 0 : 1, false);
-		}
+	if (buttonDown && flat) {
+		GUI_DrawWiredRectangle(positionX, positionY, positionX + width - 1, positionY + height - 1, 20);
+	} else {
+		GUI_DrawBorder(positionX, positionY, width, height, buttonDown ? 0 : 1, false);
 	}
 
 #ifdef TOS
@@ -348,7 +293,6 @@ void GUI_Widget_SpriteTextButton_Draw(Widget *w)
 	uint16 percentDone;
 	bool buttonDown;
 	bool flat = false;
-	bool redrawImage = true;
 
 	if (w == NULL) return;
 
@@ -375,18 +319,10 @@ void GUI_Widget_SpriteTextButton_Draw(Widget *w)
 	width     = w->width;
 	height    = w->height;
 
-#ifdef TOS
-	redrawImage = GUI_Sidebar_ProductionImage(w, s);
-#endif
-	if (redrawImage) {
-#ifdef TOS
-		if (!GUI_Sidebar_ButtonFrame(w, buttonDown))
-#endif
-		{
-			GUI_DrawWiredRectangle(positionX - 1, positionY - 1, positionX + width, positionY + height, 12);
-			GUI_DrawBorderRepeating(positionX, positionY, width, height, buttonDown && !flat ? 0 : 1);
-		}
+	GUI_DrawWiredRectangle(positionX - 1, positionY - 1, positionX + width, positionY + height, 12);
+	GUI_DrawBorderRepeating(positionX, positionY, width, height, buttonDown && !flat ? 0 : 1);
 
+	{
 		switch (g_productionStringID) {
 			case STR_LAUNCH:
 				spriteID = 0x1E;
@@ -445,9 +381,6 @@ void GUI_Widget_SpriteTextButton_Draw(Widget *w)
 	percentDone = GUI_Widget_ProductionPercent(s);
 
 	if (g_productionStringID == STR_UPGRADINGD_DONE) {
-#ifdef TOS
-		GUI_Sidebar_ProductionPercent(w, true);
-#endif
 		GUI_DrawText_Wrapper(
 			String_Get_ByIndex(g_productionStringID),
 			positionX + 1,
@@ -458,9 +391,6 @@ void GUI_Widget_SpriteTextButton_Draw(Widget *w)
 			percentDone
 		);
 	} else if (g_productionStringID == STR_D_DONE) {
-#ifdef TOS
-		GUI_Sidebar_ProductionPercent(w, false);
-#endif
 		GUI_DrawText_Wrapper(
 			String_Get_ByIndex(g_productionStringID),
 			positionX + width / 2,
@@ -471,22 +401,11 @@ void GUI_Widget_SpriteTextButton_Draw(Widget *w)
 			percentDone
 		);
 	} else {
-#ifdef TOS
-		if (g_productionStringID >= STR_PLACE_IT && g_productionStringID <= STR_SABOTEUR)
-			GUI_Sidebar_UseButtonCaption(g_sidebarCaptions.production[g_productionStringID - STR_PLACE_IT][buttonDown], w);
-#endif
 		GUI_DrawText_Wrapper(String_Get_ByIndex(g_productionStringID),
 		    positionX + width / 2, positionY + height - 9,
 		    g_productionStringID == STR_PLACE_IT ? 0xEF : buttonDown && !flat ? 0xE : 0xF, 0, 0x121);
-#ifdef TOS
-		GUI_Sidebar_CaptionEnd();
-#endif
 	}
-	if (buttonDown && flat
-#ifdef TOS
-	    && !(GUI_Sidebar_Active() && Video_Atari_ViewportBlitter())
-#endif
-	) GUI_Widget_FlatButtonFrame(w);
+	if (buttonDown && flat) GUI_Widget_FlatButtonFrame(w);
 
 	if (g_productionStringID == STR_D_DONE || g_productionStringID == STR_UPGRADINGD_DONE) {
 		w->shortcut = GUI_Widget_GetShortcut(*String_Get_ByIndex(STR_ON_HOLD));
@@ -524,7 +443,6 @@ void GUI_Widget_TextButton2_Draw(Widget *w)
 	bool buttonSelected;
 	bool buttonDown;
 	bool flat = false;
-	bool readyButton = false;
 	bool planar = false;
 
 	if (w == NULL) return;
@@ -564,18 +482,10 @@ void GUI_Widget_TextButton2_Draw(Widget *w)
 		colour = 0xEF;
 	}
 
-#ifdef TOS
-	readyButton = GUI_Widget_BeginButtonCaption(w, buttonSelected, buttonDown);
-#endif
-	if (!readyButton) {
-		GUI_DrawWiredRectangle(positionX - 1, positionY - 1, positionX + width, positionY + height, 12);
-		GUI_DrawBorderRepeating(positionX, positionY, width, height, buttonDown && !flat ? 0 : 1);
-	}
+	GUI_DrawWiredRectangle(positionX - 1, positionY - 1, positionX + width, positionY + height, 12);
+	GUI_DrawBorderRepeating(positionX, positionY, width, height, buttonDown && !flat ? 0 : 1);
 	GUI_DrawText_Wrapper(String_Get_ByIndex(stringID), positionX + width / 2, positionY + 1, colour, 0, 0x121);
-#ifdef TOS
-	GUI_Sidebar_CaptionEnd();
-#endif
-	if (buttonDown && flat && !readyButton) GUI_Widget_FlatButtonFrame(w);
+	if (buttonDown && flat) GUI_Widget_FlatButtonFrame(w);
 
 	w->shortcut = GUI_Widget_GetShortcut(*String_Get_ByIndex(stringID));
 
@@ -1077,7 +987,7 @@ void GUI_Widget_ActionPanel_Draw(bool forceDraw)
 #ifdef TOS
 	if (native && s_planarUpdates != 0) {
 		oldScreenID = GFX_Screen_SetActive(SCREEN_1);
-		GUI_Sidebar_Begin(false);
+		GUI_Sidebar_Begin();
 		if ((s_planarUpdates & SIDEBAR_UPDATE_HEALTH) != 0) GUI_DrawProgressbar(o->hitpoints, oi->hitpoints);
 		if ((s_planarUpdates & SIDEBAR_UPDATE_STATS) != 0) {
 			GUI_Sidebar_RestoreStats();
@@ -1102,7 +1012,7 @@ void GUI_Widget_ActionPanel_Draw(bool forceDraw)
 		if (isNotPlayerOwned && o->type != UNIT_HARVESTER) actions = g_table_actionsAI;
 
 		oldScreenID = GFX_Screen_SetActive(SCREEN_1);
-		GUI_Sidebar_Begin(false);
+		GUI_Sidebar_Begin();
 		for (i = 0; i < 4; i++) {
 			Widget *button = GUI_Widget_Get_ByIndex(g_widgetLinkedListHead, i + 8);
 			const bool selected = actions[i] == actionCurrent;
@@ -1129,7 +1039,7 @@ void GUI_Widget_ActionPanel_Draw(bool forceDraw)
 #ifdef TOS
 		if (native) {
 			GUI_Widget_InvalidateIdleBattle();
-			GUI_Sidebar_Begin(forceDraw);
+			GUI_Sidebar_Begin();
 		}
 #endif
 
@@ -1185,13 +1095,8 @@ void GUI_Widget_ActionPanel_Draw(bool forceDraw)
 #ifdef TOS
 			if (native && (s_planarRedraw & SIDEBAR_REDRAW_BACKGROUND) == 0)
 				GUI_Sidebar_RestoreTitle();
-			if (actionType >= 4 && actionType <= 6)
-				GUI_Sidebar_UseCaption(g_sidebarCaptions.title[actionType - 4]);
 #endif
 			GUI_DrawText_Wrapper(String_Get_ByIndex(stringID), 288, 43, 29, 0, 0x111);
-#ifdef TOS
-			GUI_Sidebar_CaptionEnd();
-#endif
 		}
 
 		switch (actionType) {
@@ -1240,8 +1145,6 @@ void GUI_Widget_ActionPanel_Draw(bool forceDraw)
 		) {
 #ifdef TOS
 			if (native && (s_planarRedraw & SIDEBAR_REDRAW_GAUGE) == 0) {
-				GUI_DrawProgressbar(o->hitpoints, oi->hitpoints);
-			} else if (GUI_Sidebar_DamageGauge()) {
 				GUI_DrawProgressbar(o->hitpoints, oi->hitpoints);
 			} else
 #endif
@@ -1430,9 +1333,7 @@ void GUI_Widget_ActionPanel_Draw(bool forceDraw)
  */
 static void GUI_Widget_DrawBorderInternal(uint16 widgetIndex, uint16 borderType, bool pressed, bool textPanel)
 {
-#ifdef TOS
-	if (GUI_Sidebar_WidgetBorder(widgetIndex, borderType, pressed)) return;
-#else
+#ifndef TOS
 	(void)textPanel;
 #endif
 	static const uint8 borderIndexSize[][2] = {
@@ -1447,9 +1348,6 @@ static void GUI_Widget_DrawBorderInternal(uint16 widgetIndex, uint16 borderType,
 	uint16 colourSchemaIndex = (pressed) ? 2 : 0;
 	uint16 size;
 	bool cursor = GFX_Screen_IsActive(SCREEN_0);
-#ifdef TOS
-	cursor = cursor && g_sidebarChunkyCapture == NULL;
-#endif
 
 	if (cursor) {
 		GUI_Mouse_Hide_InRegion(left, top, left + width, top + height);

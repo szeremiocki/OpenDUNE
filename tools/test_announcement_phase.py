@@ -164,10 +164,6 @@ static bool unsupported;
 static bool Video_Atari_CursorDirect(void) { return direct; }
 static uint8 Video_Atari_GetPalettePen(uint8 c) { return (c + paletteShift) & 15; }
 static uint16 Video_Atari_GetPaletteGeneration(void) { return paletteGeneration; }
-static bool GUI_Sidebar_DrawButtonCaption(int x, int y, uint8 fg, uint8 bg) {
-    (void)x; (void)y; (void)fg; (void)bg;
-    return false;
-}
 static void Video_Atari_PresentPlanarWindow(const uint16 *pixels, uint16 x, uint16 y,
                                            uint16 width, uint16 height) {
     assert(x >= g_curWidgetXBase * 8 && x + width <= (g_curWidgetXBase + g_curWidgetWidth) * 8);

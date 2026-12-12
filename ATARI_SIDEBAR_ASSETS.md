@@ -1,5 +1,9 @@
 # ST/STE sidebar prepared-asset inventory
 
+Historical reference: the sidebar now uses CPU planar drawing in both
+viewport modes. The prepared assets and commands described below were removed;
+the battlefield BLiTTER path is independent of them.
+
 This enumerates the 86 static assets prepared by `GUI_Sidebar_PrepareAssets()`
 for the normal, complete widget setup in the ST/STE BLITTER backend.
 Inventory numbers below are reference IDs, not preparation order.

@@ -270,10 +270,6 @@ void GUI_DrawFilledRectangle(int16 left, int16 top, int16 right, int16 bottom, u
 	uint8 *screen;
 
 #ifdef TOS
-	if (g_sidebarChunkyCapture != NULL) {
-		GUI_Sidebar_CaptureFill(left, top, right, bottom, colour);
-		return;
-	}
 	if (GUI_Sidebar_Active()) {
 		GUI_Sidebar_Fill(left, top, right, bottom, colour);
 		return;
@@ -886,36 +882,6 @@ static void GUI_DrawChar(unsigned char c, uint16 x, uint16 y, bool viewportMessa
 	if (y >= SCREEN_HEIGHT || (y + g_fontCurrent->height) > SCREEN_HEIGHT) return;
 
 #ifdef TOS
-	if (g_sidebarChunkyCapture != NULL) {
-		uint16 height = g_fontCurrent->height;
-		uint16 left = max(x, SIDEBAR_X), top = max(y, SIDEBAR_Y);
-		uint16 right = min(x + fc->width, SIDEBAR_X + SIDEBAR_WIDTH);
-		uint16 bottom = min(y + height, SIDEBAR_Y + SIDEBAR_HEIGHT);
-		size_t bytes = (size_t)fc->width * height;
-		uint8 *glyph;
-
-		if (left >= right || top >= bottom) return;
-		if (left == x && top == y && right == x + fc->width && bottom == y + height) {
-			GUI_RenderGlyph(fc, g_sidebarChunkyCapture,
-			    (y - SIDEBAR_Y) * SIDEBAR_WIDTH + x - SIDEBAR_X, SIDEBAR_WIDTH - fc->width);
-			return;
-		}
-		glyph = bytes <= sizeof(glyphBuf) ? glyphBuf : malloc(bytes);
-		if (glyph == NULL) {
-			Error("Out of memory clipping sidebar glyph\n");
-			exit(1);
-		}
-		memset(glyph, 0, bytes);
-		GUI_RenderGlyph(fc, glyph, 0, 0);
-		for (uint16 row = top; row < bottom; row++) {
-			uint8 *dst = g_sidebarChunkyCapture + (row - SIDEBAR_Y) * SIDEBAR_WIDTH + left - SIDEBAR_X;
-			const uint8 *src = glyph + (row - y) * fc->width + left - x;
-			for (uint16 col = left; col < right; col++, dst++, src++)
-				if (*src != 0) *dst = *src;
-		}
-		if (glyph != glyphBuf) free(glyph);
-		return;
-	}
 	if (GUI_Sidebar_Active()) {
 		GUI_Sidebar_Char(c, x, y, g_colours);
 		return;
@@ -1053,14 +1019,12 @@ static void GUI_DrawTextInternal(const char *string, int16 left, int16 top, uint
 	}
 
 #ifdef TOS
-	if (g_sidebarChunkyCapture == NULL) {
-		if (GUI_Sidebar_Active()) {
-			if (GUI_Sidebar_Text(string, left, top, g_colours)) return;
-		} else if (viewportKey != NULL && GUI_TextPlanar_Usable() &&
-		           GUI_Glyph_CacheViewportMessage(viewportKey, g_fontCurrent, g_colours, string, left, top)) return;
-		if (s_planarTarget != NULL && GUI_PlanarTarget_Line(string, left, top)) return;
-		if (GUI_DrawTextPlanarLive(string, left, top)) return;
-	}
+	if (GUI_Sidebar_Active()) {
+		if (GUI_Sidebar_Text(string, left, top, g_colours)) return;
+	} else if (viewportKey != NULL && GUI_TextPlanar_Usable() &&
+	           GUI_Glyph_CacheViewportMessage(viewportKey, g_fontCurrent, g_colours, string, left, top)) return;
+	if (s_planarTarget != NULL && GUI_PlanarTarget_Line(string, left, top)) return;
+	if (GUI_DrawTextPlanarLive(string, left, top)) return;
 #endif
 	s = string;
 	x = left;
@@ -1085,7 +1049,7 @@ static void GUI_DrawTextInternal(const char *string, int16 left, int16 top, uint
 		if (y > SCREEN_HEIGHT) break;
 
 #ifdef TOS
-		if (g_sidebarChunkyCapture == NULL && bgColour == 0) {
+		if (bgColour == 0) {
 			/* A wrapped line still uses native glyphs when the whole run did not fit. */
 			const char glyph[2] = { *s, '\0' };
 			if (!GUI_DrawTextPlanarLive(glyph, x, y)) GUI_DrawChar(*s, x, y, viewportKey != NULL);
@@ -1181,10 +1145,6 @@ static void GUI_DrawTextWrapped(const char *string, int16 left, int16 top, uint8
 	}
 
 	if (string == NULL) return;
-
-#ifdef TOS
-	if (flags == 0x121 && GUI_Sidebar_DrawButtonCaption(left, top, fgColour, bgColour)) return;
-#endif
 
 	if (args != NULL && (strchr(string, '%') != NULL || strlen(string) >= sizeof(textBuffer)))
 		vsnprintf(textBuffer, sizeof(textBuffer), string, *args);
@@ -4538,7 +4498,7 @@ void GUI_DrawBorder(uint16 left, uint16 top, uint16 width, uint16 height, uint16
 	 * for the direct-planar case, same as those two functions do. */
 	if (!fill && !(GFX_Screen_IsActive(SCREEN_0) && Video_Atari_CursorDirect())
 #ifdef TOS
-	    && g_sidebarChunkyCapture == NULL && !GUI_Sidebar_Active()
+	    && !GUI_Sidebar_Active()
 #endif
 	) {
 		GFX_Screen_SetDirtySource(DIRTY_SRC_RECT);
@@ -4558,11 +4518,6 @@ void GUI_DrawBorder(uint16 left, uint16 top, uint16 width, uint16 height, uint16
 	GUI_DrawLine(left, top, left, top + height, colourSchema[2] & 0xFF);
 
 #ifdef TOS
-	if (g_sidebarChunkyCapture != NULL) {
-		GUI_Sidebar_CaptureFill(left, top + height, left, top + height, colourSchema[3] & 0xFF);
-		GUI_Sidebar_CaptureFill(left + width, top, left + width, top, colourSchema[3] & 0xFF);
-		return;
-	}
 	if (GUI_Sidebar_Active()) {
 		GUI_Sidebar_Fill(left, top + height, left, top + height, colourSchema[3] & 0xFF);
 		GUI_Sidebar_Fill(left + width, top, left + width, top, colourSchema[3] & 0xFF);
@@ -4662,9 +4617,6 @@ void GUI_DrawProgressbar(uint16 current, uint16 max)
 	if (current <= max / 2) colour = l_info[9];
 	if (current <= max / 4) colour = l_info[10];
 
-#ifdef TOS
-	if (GUI_Sidebar_Progressbar(width, (uint8)colour, (uint8)s_colourBorderSchema[1][0])) return;
-#endif
 	if (current != 0 && width  == 0) width = 1;
 	if (current != 0 && height == 0) height = 1;
 
@@ -4883,7 +4835,6 @@ void GUI_DrawInterfaceAndRadar(Screen screenID)
 #ifdef TOS
 		if (directViewport) {
 			GUI_Widget_Viewport_ShowMinimap();
-			GUI_Sidebar_Preload();
 			GUI_Widget_ActionPanel_Draw(true);
 			GUI_DrawScreen(SCREEN_0);
 		}
@@ -5755,13 +5706,6 @@ void GUI_DrawLine(int16 x1, int16 y1, int16 x2, int16 y2, uint8 colour)
 	}
 
 #ifdef TOS
-	if (g_sidebarChunkyCapture != NULL) {
-		assert(x1 == x2 || y1 == y2);
-		/* Match the legacy chunky line: vertical segments exclude their last row. */
-		GUI_Sidebar_CaptureFill(min(x1, x2), min(y1, y2), max(x1, x2),
-		    max(y1, y2) - (y1 != y2), colour);
-		return;
-	}
 	if (GUI_Sidebar_Active()) {
 		assert(x1 == x2 || y1 == y2);
 		GUI_Sidebar_Fill(min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2), colour);

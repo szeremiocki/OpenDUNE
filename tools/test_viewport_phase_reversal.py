@@ -424,7 +424,6 @@ static bool Video_Atari_PresentPlanarRect(const uint16 *page, int stride,
 }
 /* CHROME */
 static void GUI_Widget_Viewport_ShowMinimap(void) {}
-static void GUI_Sidebar_Preload(void) {}
 #endif
 static void Sprites_LoadImage(const char *name, Screen screen, uint8 *palette) {
     assert(!strcmp(name, "SCREEN.CPS") && screen == SCREEN_1 && palette == NULL);

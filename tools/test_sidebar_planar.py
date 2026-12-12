@@ -30,13 +30,6 @@ class SidebarPlanarTest(unittest.TestCase):
         click = (ROOT / "src/gui/widget_click.c").read_text()
         font = (ROOT / "src/gui/font.c").read_text()
         video = (ROOT / "src/video/video_atari.c").read_text()
-        blitter = (ROOT / "src/video/atari_sidebar.c").read_text()
-        blit_compiler = "\n".join(
-            function(blitter, name) for name in (
-                "Sidebar_Long", "Sidebar_Word", "Sidebar_Launch", "Sidebar_Interleaved",
-                "Video_Atari_CompileSidebarBlit",
-            )
-        ).replace("Video_Atari_CompileSidebarBlit", "Sidebar_TestCompileBlit")
         sidebar = (ROOT / "src/gui/sidebar.c").read_text()
         # Both paths model the approved ST visuals; the reference still draws into chunky memory.
         flat_buttons = function(sidebar, "GUI_Sidebar_FlatButtons")
@@ -45,16 +38,12 @@ class SidebarPlanarTest(unittest.TestCase):
             ("GUI_Sidebar_Char", "sidebarChars"),
             ("GUI_Sidebar_Fill", "sidebarFills"),
             ("GUI_Sidebar_Sprite", "sidebarSprites"),
-            ("GUI_Sidebar_CaptureBegin", "sidebarCaptures"),
             ("GUI_Sidebar_RestoreStats", "statsRestores"),
             ("GUI_Sidebar_RestoreRepair", "repairRestores"),
             ("GUI_Sidebar_RestoreTitle", "titleRestores"),
         ):
             body = function(sidebar, name)
-            instrumentation = counter + "++;"
-            if name != "GUI_Sidebar_CaptureBegin":
-                instrumentation += " assert(!s_capturing);"
-            sidebar = sidebar.replace(body, body.replace("{", "{\n" + instrumentation, 1))
+            sidebar = sidebar.replace(body, body.replace("{", f"{{\n{counter}++;", 1))
         sidebar = "\n".join(line for line in sidebar.splitlines() if not line.startswith("#include "))
         functions = "\n".join(
             function(source, name)
@@ -75,15 +64,19 @@ class SidebarPlanarTest(unittest.TestCase):
             )
             for name in names
         )
-        # Count uncached sprite composition, not native glyph publication.
-        sprite_merge = "\tVideo_Atari_BlitPlanarSprite(s_dst + localY * s_stride"
-        assert sprite_merge in sidebar
-        sidebar = sidebar.replace(sprite_merge, "\tsidebarCompositions++;\n" + sprite_merge)
         measure = function(font, "Font_GetStringWidth")
         functions = functions.replace(measure, measure.replace("{", "{\ntextMeasurements++;", 1))
         layout = "\tif (args != NULL && (strchr(string, '%')"
         assert layout in functions
         functions = functions.replace(layout, "\ttextLayouts++;\n" + layout, 1)
+        support = r"""
+#include "types.h"
+#include "video/video.h"
+#include "src/video/atari_mono_palette.h"
+#include "src/video/atari_mono.c"
+static bool s_monoWhiteIsOne = true;
+""" + "\n".join(function(video, name) for name in (
+            "Video_Atari_MonoPenWords", "Video_Atari_ExpandSpriteMasks"))
         harness = r"""
 #include <assert.h>
 #include <stdio.h>
@@ -98,7 +91,6 @@ class SidebarPlanarTest(unittest.TestCase):
 #include "gui/glyph.h"
 #include "video/atari_planar.h"
 #include "video/video.h"
-#include "video/atari_sidebar.h"
 static AtariDitherLookup s_palette4BitDither;
 #include "gui/font.h"
 #include "unit.h"
@@ -118,6 +110,9 @@ static AtariDitherLookup s_palette4BitDither;
 
 static bool direct;
 bool g_videoViewportBlitter, g_videoDisplayListActive, g_videoBlitterTileSetup;
+static unsigned statsRestores, repairRestores, titleRestores;
+void Video_Atari_DisplayListBegin(void) { abort(); }
+void Video_Atari_DisplayListEnd(void) { abort(); }
 uint16 endian_bswap16(uint16 value) { return __builtin_bswap16(value); }
 uint32 endian_bswap32(uint32 value) { return __builtin_bswap32(value); }
 uint16 g_viewportColumns = VIEWPORT_CLASSIC_COLUMNS;
@@ -127,119 +122,12 @@ bool GUI_DrawMonoTextField(uint16 x, uint16 y, uint16 width, uint16 height) {
 static void GUI_TextPlanar_PresentGlyph(const uint8 *p,uint16 w,uint16 h,uint16 x,uint16 y) {
     (void)p;(void)w;(void)h;(void)x;(void)y; abort();
 }
-typedef struct TestBlit {
-    const uint16 *pixels, *masks;
-    uint16 stride, width, height, phase;
-} TestBlit;
-/* BLIT COMPILER */
-static unsigned preparedBlits, queuedBlits, batchBegins, queuedHealth, nonemptyFlushes, productionFaces, statsRestores, repairRestores, titleRestores, backgroundBlits;
-static struct {
-    TestBlit blit;
-    uint16 *dst, width;
-    uint8 foreground, background;
-    bool health;
-    void (*cpu)(const void *);
-    uint16 cpuData[256];
-} pendingBlits[4096];
-static unsigned pendingBlitCount;
-size_t Video_Atari_CompileSidebarBlit(VideoAtariSidebarBlit *code,const uint16 *pixels,
-    const uint16 *masks,uint16 stride,uint16 width,uint16 height,uint16 phase) {
-    TestBlit blit={pixels,masks,stride,width,height,phase};
-    VideoAtariSidebarBlit compiled;
-    size_t bytes=Sidebar_TestCompileBlit(&compiled,pixels,masks,stride,width,height,phase);
-    _Static_assert(sizeof(blit)<=sizeof(code->words),"mock command fits");
-    assert(sizeof(blit)<=bytes);
-    memset(code->words,0,sizeof(code->words));
-    memcpy(code->words,&blit,sizeof(blit));
-    preparedBlits++;
-    return bytes;
-}
-void Video_Atari_DisplayListFlush(void) {
-    if(pendingBlitCount) nonemptyFlushes++;
-    for(unsigned n=0;n<pendingBlitCount;n++) {
-        if(pendingBlits[n].cpu) {
-            pendingBlits[n].cpu(pendingBlits[n].cpuData);
-            continue;
-        }
-        TestBlit *b=&pendingBlits[n].blit;
-        uint16 *dst=pendingBlits[n].dst;
-        if(pendingBlits[n].health) {
-            for(unsigned y=0;y<7;y++) for(unsigned x=0;x<24;x++) {
-                unsigned dx=x+5, bit=0x8000u>>(dx&15);
-                uint8 pen=x<pendingBlits[n].width?pendingBlits[n].foreground:pendingBlits[n].background;
-                for(unsigned p=0;p<4;p++) {
-                    uint16 *d=dst+y*80+(dx/16)*4+p;
-                    *d=(*d&~bit)|((pen&(1u<<p))?bit:0);
-                }
-            }
-            continue;
-        }
-        for(unsigned y=0;y<b->height;y++) for(unsigned x=0;x<b->width;x++) {
-            unsigned i=y*(b->stride/4)+(x/16)*4, bit=0x8000u>>(x&15);
-            unsigned dx=x+b->phase, dbit=0x8000u>>(dx&15);
-            for(unsigned p=0;p<4;p++) {
-                if(b->masks && !(b->masks[i+p]&bit)) continue;
-                uint16 *d=dst+y*80+(dx/16)*4+p;
-                *d=(*d&~dbit)|((b->pixels[i+p]&bit)?dbit:0);
-            }
-        }
-    }
-    pendingBlitCount=0;
-}
-void Video_Atari_DisplayListBegin(void) {
-    assert(!g_videoDisplayListActive && !pendingBlitCount);
-    g_videoDisplayListActive=true; batchBegins++;
-}
-void Video_Atari_DisplayListEnd(void) {
-    assert(g_videoDisplayListActive);
-    Video_Atari_DisplayListFlush(); g_videoDisplayListActive=false;
-}
-void Video_Atari_QueueSidebarBlit(const uint16 *code,uint16 *dst) {
-    assert(g_videoDisplayListActive && pendingBlitCount<4096);
-    memcpy(&pendingBlits[pendingBlitCount].blit,code,sizeof(TestBlit));
-    if(pendingBlits[pendingBlitCount].blit.width==64 && pendingBlits[pendingBlitCount].blit.height==82)
-        backgroundBlits++;
-    if(pendingBlits[pendingBlitCount].blit.width==64 && pendingBlits[pendingBlitCount].blit.height==37)
-        productionFaces++;
-    pendingBlits[pendingBlitCount].cpu=NULL;
-    pendingBlits[pendingBlitCount].health=false;
-    pendingBlits[pendingBlitCount++].dst=dst; queuedBlits++;
-}
-void Video_Atari_QueueSidebarHealth(uint16 *dst,uint16 width,uint8 foreground,uint8 background) {
-    assert(g_videoDisplayListActive && pendingBlitCount<4096 && width<=24);
-    pendingBlits[pendingBlitCount].health=true;
-    pendingBlits[pendingBlitCount].cpu=NULL;
-    pendingBlits[pendingBlitCount].dst=dst;
-    pendingBlits[pendingBlitCount].width=width;
-    pendingBlits[pendingBlitCount].foreground=foreground;
-    pendingBlits[pendingBlitCount++].background=background;
-    queuedHealth++;
-}
-void *Video_Atari_QueueSidebarCPU(void (*code)(const void *),size_t bytes) {
-    assert(g_videoDisplayListActive && pendingBlitCount<4096);
-    assert(bytes<=sizeof(pendingBlits[pendingBlitCount].cpuData));
-    pendingBlits[pendingBlitCount].cpu=code;
-    return pendingBlits[pendingBlitCount++].cpuData;
-}
 static uint16 generation;
 static unsigned encodes, liveEnds, copies, hides, shows, widgetDraws[12], opacityDecodes;
-static unsigned sidebarChars, sidebarFills, sidebarSprites, sidebarCompositions, sidebarCaptures;
+static unsigned sidebarChars, sidebarFills, sidebarSprites;
 static unsigned textMeasurements, textLayouts;
 static uint16 display[320 * 200 / 4], reference[320 * 200 / 4];
 static uint8 screens[2][320 * 200], mapping[256], remapping[256];
-static uint16 modalScratch[16000];
-static bool modalBorrowed;
-static unsigned modalBorrows;
-uint8 *Video_Atari_BorrowModalScratch(void) {
-    assert(!modalBorrowed);
-    modalBorrowed = true;
-    modalBorrows++;
-    return (uint8 *)modalScratch;
-}
-void Video_Atari_ReleaseModalScratch(void) {
-    assert(modalBorrowed && g_sidebarChunkyCapture == NULL);
-    modalBorrowed = false;
-}
 static uint8 assetData[355][5 + 32 * 24], *assets[355];
 uint8 **g_sprites = assets;
 uint8 *g_paletteMapping1 = remapping;
@@ -423,10 +311,6 @@ void GFX_Screen_Copy2(int16 xs, int16 ys, int16 xd, int16 yd, int16 w, int16 h,
 }
 void GUI_DrawLine(int16 x1, int16 y1, int16 x2, int16 y2, uint8 colour) {
     assert(x1 == x2 || y1 == y2);
-    if (g_sidebarChunkyCapture != NULL) {
-        GUI_Sidebar_CaptureFill(min(x1,x2),min(y1,y2),max(x1,x2),max(y1,y2)-(y1!=y2),colour);
-        return;
-    }
     if (GUI_Sidebar_Active()) {
         GUI_Sidebar_Fill(min(x1,x2),min(y1,y2),max(x1,x2),max(y1,y2),colour);
         return;
@@ -490,7 +374,7 @@ void Video_Atari_EncodePlanar(const uint8 *src,uint16 *dst,uint16 w,uint16 h) {
             dst[y*(w/4)+(x/16)*4+p]|=0x8000u>>(x&15);
 }
 void Video_Atari_EncodePlanarStrided(const uint8 *src,uint16 stride,uint16 *dst,uint16 w,uint16 h) {
-    assert(stride==64 && g_sidebarChunkyCapture == NULL);
+    assert(stride==64);
     encodes++;
     memset(dst,0,w*h/2);
     for(unsigned y=0;y<h;y++) for(unsigned x=0;x<w;x++)
@@ -565,16 +449,8 @@ static void check_panel(void) {
     unsigned p=liveEnds, e=encodes;
     GUI_Widget_ActionPanel_Draw(false);
     assert(liveEnds==p && encodes==e);
-    unsigned prepared=preparedBlits, compositions=sidebarCompositions;
     GUI_Widget_ActionPanel_Draw(true);
     assert(liveEnds>p && encodes==e && !memcmp(display,reference,sizeof(display)));
-    if(g_videoViewportBlitter) {
-        if(preparedBlits!=prepared)
-            fprintf(stderr,"warm panel type=%u structure=%u prepared %u new blits\n",
-                    g_selectionType,structure.o.type,preparedBlits-prepared);
-        assert(preparedBlits==prepared && sidebarCompositions==compositions);
-        assert(queuedBlits && batchBegins && !pendingBlitCount && !g_videoDisplayListActive);
-    }
     if(g_selectionType==SELECTIONTYPE_TARGET && !g_unitHouseMissile)
         assert(!widgets[4].flags.invisible && widgets[4].shortcut);
 }
@@ -596,14 +472,8 @@ static void check_hover(unsigned i,unsigned down) {
         widgets[i].state.selected=true;
     }
     memcpy(normal,display,sizeof(display));
-    uint16 *bank=s_assetBank;
-    widgets[i].state.hover2=down; unsigned c=copies, blits=queuedBlits;
-    unsigned measurements=textMeasurements, layouts=textLayouts;
+    widgets[i].state.hover2=down; unsigned c=copies;
     GUI_Widget_Draw(&widgets[i]);
-    if(g_videoViewportBlitter && widgets[i].index!=5 && widgets[i].index!=6) {
-        assert(queuedBlits==blits+1);
-        assert(textMeasurements==measurements && textLayouts==layouts);
-    }
     if(memcmp(reference,display,sizeof(display))) {
         for(unsigned word=0;word<sizeof(display)/sizeof(*display);word++)
             if(reference[word]!=display[word]) {
@@ -625,7 +495,6 @@ static void check_hover(unsigned i,unsigned down) {
         assert(!memcmp(display+w->offsetY*80,normal+w->offsetY*80,64*sizeof(uint16)));
         assert(memcmp(normal,display,sizeof(display)));
     }
-    assert(s_assetBank==bank);
     if(down && widgets[i].index>=8) {
         bool selected=widgets[i].state.selected;
         widgets[i].state.selected=!selected;
@@ -653,8 +522,8 @@ static void check_unit_selection(unsigned mask) {
     memcpy(display,previous,sizeof(display));
     memcpy(widgets,prior,sizeof(widgets));
     direct=true;
-    unsigned backgrounds=backgroundBlits, sprites=sidebarSprites, titles=titleRestores;
-    unsigned health=queuedHealth, blits=queuedBlits, ends=liveEnds;
+    unsigned sprites=sidebarSprites, titles=titleRestores;
+    unsigned ends=liveEnds;
     memset(widgetDraws,0,sizeof(widgetDraws));
     GUI_Widget_ActionPanel_Draw(true);
     assert(s_planarRedraw==mask && liveEnds==ends+1);
@@ -676,20 +545,14 @@ static void check_unit_selection(unsigned mask) {
         }
     }
     if(mask==SIDEBAR_REDRAW_ALL) {
-        if(g_videoViewportBlitter) assert(backgroundBlits==backgrounds+1);
     } else {
-        assert(backgroundBlits==backgrounds);
         assert(sidebarSprites==sprites+!!(mask&SIDEBAR_REDRAW_PORTRAIT));
         assert(titleRestores==titles+!!(mask&SIDEBAR_REDRAW_NAME));
-        if(g_videoViewportBlitter) {
-            assert(queuedHealth==health+!!(mask&SIDEBAR_REDRAW_HEALTH));
-            if(mask==0) assert(queuedBlits==blits);
-        }
         if(!(mask&SIDEBAR_REDRAW_COMMANDS))
             for(unsigned i=8;i<12;i++) assert(!widgetDraws[i]);
     }
 }
-static void check_production_update(bool imageChanged) {
+static void check_production_update(void) {
     static uint16 previous[sizeof(display)/sizeof(*display)];
     memcpy(previous,display,sizeof(previous));
     direct=false;
@@ -697,17 +560,12 @@ static void check_production_update(bool imageChanged) {
     memcpy(reference,display,sizeof(reference));
     memcpy(display,previous,sizeof(display));
     direct=true;
-    unsigned faces=productionFaces, sprites=sidebarSprites, health=queuedHealth, p=liveEnds;
+    unsigned p=liveEnds;
     memset(widgetDraws,0,sizeof(widgetDraws));
     GUI_Widget_ActionPanel_Draw(false);
     assert(!memcmp(reference,display,sizeof(display)) && liveEnds==p+1);
     assert(widgetDraws[5]==1);
     for(unsigned i=3;i<12;i++) if(i!=5) assert(!widgetDraws[i]);
-    assert(queuedHealth==health);
-    if(g_videoViewportBlitter) {
-        assert(productionFaces==faces+imageChanged);
-        if(!imageChanged) assert(sidebarSprites==sprites);
-    }
 }
 static void check_health_update(bool healthOnly,bool force) {
     static uint16 previous[sizeof(display)/sizeof(*display)];
@@ -723,9 +581,8 @@ static void check_health_update(bool healthOnly,bool force) {
     memcpy(widgets,prior,sizeof(widgets));
     direct=true;
     GUI_TextState_Set(&text);
-    unsigned sprites=sidebarSprites, health=queuedHealth, blits=queuedBlits, p=liveEnds;
-    unsigned conversions=encodes, prepared=preparedBlits, c=copies;
-    unsigned restores=statsRestores;
+    unsigned sprites=sidebarSprites, p=liveEnds;
+    unsigned conversions=encodes, c=copies;
     memset(widgetDraws,0,sizeof(widgetDraws));
     GUI_Widget_ActionPanel_Draw(force);
     if(memcmp(reference,display,sizeof(display)))
@@ -737,9 +594,8 @@ static void check_health_update(bool healthOnly,bool force) {
             }
     assert(!memcmp(reference,display,sizeof(display)) && liveEnds==p+1 && copies==c);
     if(healthOnly) {
-        assert(sidebarSprites==sprites && encodes==conversions && preparedBlits==prepared);
+        assert(sidebarSprites==sprites && encodes==conversions);
         for(unsigned i=3;i<12;i++) assert(!widgetDraws[i]);
-        if(g_videoViewportBlitter) assert(queuedHealth==health+1 && queuedBlits==blits);
         for(unsigned y=0;y<200;y++) for(unsigned group=0;group<20;group++) {
             uint16 changed=0;
             if(y>=52 && y<59) changed=group==18?0x07ff:group==19?0xfff8:0;
@@ -748,8 +604,6 @@ static void check_health_update(bool healthOnly,bool force) {
                 assert(!((previous[offset]^display[offset])&(uint16)~changed));
             }
         }
-    } else if(g_videoViewportBlitter) {
-        assert(queuedBlits>blits && statsRestores==restores);
     }
 }
 static void check_component_update(bool healthChanged, bool statsChanged, bool repairChanged, bool productionChanged) {
@@ -767,8 +621,8 @@ static void check_component_update(bool healthChanged, bool statsChanged, bool r
     memcpy(widgets,previousWidgets,sizeof(widgets));
     direct=true;
     GUI_TextState_Set(&text);
-    unsigned sprites=sidebarSprites, health=queuedHealth, blits=queuedBlits, p=liveEnds;
-    unsigned conversions=encodes, prepared=preparedBlits, restores=statsRestores, batches=batchBegins;
+    unsigned sprites=sidebarSprites, p=liveEnds;
+    unsigned conversions=encodes, restores=statsRestores;
     unsigned repairClears=repairRestores;
     memset(widgetDraws,0,sizeof(widgetDraws));
     GUI_Widget_ActionPanel_Draw(false);
@@ -776,7 +630,7 @@ static void check_component_update(bool healthChanged, bool statsChanged, bool r
     assert(statsRestores==restores+statsChanged);
     assert(repairRestores==repairClears+(repairChanged && expectedRepair.flags.invisible));
     if(!productionChanged) assert(sidebarSprites==sprites);
-    assert(encodes==conversions && preparedBlits==prepared);
+    assert(encodes==conversions);
     assert(g_screenActiveID==SCREEN_0 && g_curWidgetIndex==0);
     for(unsigned i=3;i<12;i++)
         assert(widgetDraws[i]==(i==4 && repairChanged ? 1 :
@@ -784,11 +638,6 @@ static void check_component_update(bool healthChanged, bool statsChanged, bool r
     assert(widgets[1].flags.invisible==expectedRepair.flags.invisible);
     assert(widgets[1].state.selected==expectedRepair.state.selected);
     assert(widgets[1].stringID==expectedRepair.stringID && widgets[1].shortcut==expectedRepair.shortcut);
-    if(g_videoViewportBlitter) {
-        assert(batchBegins==batches+1 && !pendingBlitCount && !g_videoDisplayListActive);
-        assert(queuedHealth==health+healthChanged && queuedBlits>blits);
-        if(!productionChanged) assert(queuedBlits<=blits+3*statsChanged+2*repairChanged);
-    }
     for(unsigned y=0;y<200;y++) for(unsigned group=0;group<20;group++) {
         uint16 changed=statsChanged && y>=88 && y<124 && group>=16 ? 0xffff : 0;
         if(repairChanged && y>=75 && y<=86 && group>=16) changed=0xffff;
@@ -813,7 +662,7 @@ static void check_sidebar_sprite(uint16 id, uint16 x, bool opaque, bool shared) 
     GUI_DrawSprite(SCREEN_ACTIVE,g_sprites[id],id,GUI_SPRITE_COLOUR_EMBEDDED,x,51,0,0);
     copy_rect(256,42,256,42,64,82,SCREEN_1);
     memcpy(reference,display,sizeof(reference));
-    direct=true; GUI_Sidebar_Begin(false);
+    direct=true; GUI_Sidebar_Begin();
     GUI_Sidebar_Fill(256,42,319,123,20);
     unsigned opacity=opacityDecodes;
     bool cold=s_sprites[id-SIDEBAR_SPRITE_FIRST]==NULL;
@@ -823,22 +672,17 @@ static void check_sidebar_sprite(uint16 id, uint16 x, bool opaque, bool shared) 
     assert(!memcmp(reference,display,sizeof(display)));
     SidebarSprite *entry=s_sprites[id-SIDEBAR_SPRITE_FIRST];
     assert((entry->masks==s_opaqueSpriteMasks)==shared);
-    if(g_videoViewportBlitter && shared) {
-        TestBlit blit;
-        memcpy(&blit,entry->blits[(x-256)&15]->words,sizeof(blit));
-        assert(blit.masks==NULL);
-    }
-    unsigned conversions=encodes, prepared=preparedBlits;
-    GUI_Sidebar_Begin(false);
+    unsigned conversions=encodes;
+    GUI_Sidebar_Begin();
     GUI_DrawSprite(SCREEN_ACTIVE,g_sprites[id],id,GUI_SPRITE_COLOUR_EMBEDDED,x,51,0,
                    DRAWSPRITE_FLAG_REMAP,g_paletteMapping1,0);
     GUI_Sidebar_End();
     assert(opacityDecodes==opacity+(cold && !opaque));
-    assert(entry==s_sprites[id-SIDEBAR_SPRITE_FIRST] && encodes==conversions && preparedBlits==prepared);
+    assert(entry==s_sprites[id-SIDEBAR_SPRITE_FIRST] && encodes==conversions);
     assert(!memcmp(reference,display,sizeof(display)));
 }
 int main(int argc, char **argv) {
-#ifdef TEST_SIDEBAR_BLITTER
+#ifdef TEST_VIEWPORT_BLITTER
     g_videoViewportBlitter=true;
 #endif
     for(unsigned c=0;c<256;c++) {
@@ -930,53 +774,6 @@ int main(int argc, char **argv) {
     direct=true; setup_widgets(); g_screenActiveID=SCREEN_0;
     memset(display,0x7b,sizeof(display));
     memcpy(reference,display,sizeof(display));
-    GUITextState textBefore, textAfter;
-    static uint8 workspaceBefore[sizeof(screens[1])];
-    for(unsigned i=0;i<sizeof(screens[1]);i++) screens[1][i]=(uint8)(i*37+13);
-    memcpy(workspaceBefore,screens[1],sizeof(workspaceBefore));
-    unsigned setupEncodes=encodes, setupCompiles=preparedBlits, setupCaptures=sidebarCaptures;
-    unsigned setupBegins=batchBegins, setupEnds=liveEnds;
-    Widget_SetCurrentWidget(6);
-    uint16 setupWidget=g_curWidgetIndex, setupX=g_curWidgetXBase, setupY=g_curWidgetYBase;
-    uint16 setupWidth=g_curWidgetWidth, setupHeight=g_curWidgetHeight;
-    uint8 setupBlink=g_curWidgetFGColourBlink, setupNormal=g_curWidgetFGColourNormal;
-    static Widget widgetBefore[9];
-    memcpy(widgetBefore,widgets,sizeof(widgets));
-    s_planarTarget=reference;
-    GUI_TextState_Get(&textBefore);
-    GUI_Sidebar_Preload();
-    assert(!modalBorrowed && modalBorrows == (unsigned)g_videoViewportBlitter);
-    GUI_TextState_Get(&textAfter);
-    assert(textBefore.font==textAfter.font && textBefore.spacing==textAfter.spacing);
-    assert(textBefore.fontFlags==textAfter.fontFlags && textBefore.styleFlags==textAfter.styleFlags);
-    assert(!memcmp(textBefore.colours,textAfter.colours,sizeof(textBefore.colours)));
-    assert(textBefore.planarTarget==textAfter.planarTarget);
-    s_planarTarget=NULL;
-    assert(g_screenActiveID==SCREEN_0 && !memcmp(workspaceBefore,screens[1],sizeof(workspaceBefore)));
-    assert(!memcmp(widgetBefore,widgets,sizeof(widgets)) && g_curWidgetIndex==setupWidget);
-    assert(g_curWidgetXBase==setupX && g_curWidgetYBase==setupY);
-    assert(g_curWidgetWidth==setupWidth && g_curWidgetHeight==setupHeight);
-    assert(g_curWidgetFGColourBlink==setupBlink && g_curWidgetFGColourNormal==setupNormal);
-    assert(batchBegins==setupBegins && liveEnds==setupEnds);
-    if(g_videoViewportBlitter) {
-        assert(encodes-setupEncodes==86 && preparedBlits-setupCompiles==86+3);
-        assert(sidebarCaptures-setupCaptures==86);
-        assert(!s_chrome && !s_buttonTemplate);
-    }
-    assert(!memcmp(reference,display,sizeof(display)) && !GUI_Sidebar_Valid());
-    /* RESOURCE FOOTPRINT */
-    if(g_videoViewportBlitter) {
-        assert(s_sidebar.background.ready && s_sidebar.damageGauge.ready);
-        assert(s_sprites[27-SIDEBAR_SPRITE_FIRST]==NULL);
-        assert(s_sidebar.productionFace[0].ready && s_sidebar.productionFace[1].ready);
-        assert(g_sidebarCaptions.action[ACTION_MOVE][0].ready);
-        assert(g_sidebarCaptions.action[ACTION_MOVE][1].ready);
-        assert(g_sidebarCaptions.action[ACTION_MOVE][2].ready);
-        assert(s_assetUsed && !s_assetOverflow);
-        TestBlit caption;
-        memcpy(&caption,g_sidebarCaptions.action[ACTION_MOVE][0].code,sizeof(caption));
-        assert(caption.width==64 && caption.height==12 && caption.stride==64 && caption.phase==0 && !caption.masks);
-    }
     /* A Hall of Fame-style button draws directly without touching SCREEN_1. */
     Widget outside=widgets[5];
     outside.index=20; outside.offsetX=20; outside.offsetY=30;
@@ -1067,8 +864,8 @@ int main(int argc, char **argv) {
         memcpy(reference,display,sizeof(reference));
         direct=true; setup_widgets(); GUI_Widget_ActionPanel_Draw(true);
         GUI_TextState_Set(&before);
-        GUI_Sidebar_Begin(false);
-        unsigned measurements=textMeasurements, layouts=textLayouts, queued=queuedBlits;
+        GUI_Sidebar_Begin();
+        unsigned measurements=textMeasurements, layouts=textLayouts;
         GUI_Widget_TextButton2_Draw(&button);
         GUI_TextState_Get(&actual);
         GUI_Sidebar_End();
@@ -1083,9 +880,8 @@ int main(int argc, char **argv) {
         assert(actual.font==expected.font && actual.spacing==expected.spacing);
         assert(actual.fontFlags==expected.fontFlags && actual.styleFlags==expected.styleFlags);
         assert(!memcmp(actual.colours,expected.colours,sizeof(actual.colours)));
-        assert(textMeasurements==measurements+!g_videoViewportBlitter);
-        assert(textLayouts==layouts+!g_videoViewportBlitter);
-        if(g_videoViewportBlitter) assert(queuedBlits==queued+1);
+        assert(textMeasurements==measurements+1);
+        assert(textLayouts==layouts+1);
     }
     check_panel();
     unsigned p=liveEnds;
@@ -1185,7 +981,7 @@ int main(int argc, char **argv) {
         structure.countDown--; GUI_Widget_ActionPanel_Draw(false);
         assert(liveEnds==p && encodes==e);
         structure.countDown-=3*256;
-        check_production_update(false);
+        check_production_update();
         structure.o.flags.s.repairing=structure.o.flags.s.onHold=true;
         check_component_update(false,false,true,true);
         structure.o.flags.s.repairing=structure.o.flags.s.onHold=false;
@@ -1199,21 +995,21 @@ int main(int argc, char **argv) {
         structure.upgradeTimeLeft=100; check_component_update(false,false,true,false);
         structure.upgradeTimeLeft=0; check_component_update(false,false,true,false);
         structure.o.hitpoints=75; check_component_update(true,false,true,false);
-        structure.o.flags.s.onHold=true; check_production_update(false);
-        structure.o.flags.s.onHold=false; check_production_update(false);
+        structure.o.flags.s.onHold=true; check_production_update();
+        structure.o.flags.s.onHold=false; check_production_update();
         structure.objectType=f?STRUCTURE_TURRET:UNIT_INFANTRY;
-        check_production_update(true);
-        structure.countDown=1*256; check_production_update(false);
-        structure.countDown=0; check_production_update(false);
+        check_production_update();
+        structure.countDown=1*256; check_production_update();
+        structure.countDown=0; check_production_update();
         check_panel();
         structure.o.flags.s.onHold=true; check_panel();
         structure.o.flags.s.onHold=false; structure.countDown=0; check_panel();
         structure.o.flags.s.upgrading=true; structure.upgradeTimeLeft=57;
         check_component_update(false,false,true,true);
-        structure.upgradeTimeLeft=90; check_production_update(false);
-        structure.upgradeTimeLeft=91; check_production_update(false);
+        structure.upgradeTimeLeft=90; check_production_update();
+        structure.upgradeTimeLeft=91; check_production_update();
         widgets[2].state.hover2=true; GUI_Widget_Draw(&widgets[2]);
-        structure.upgradeTimeLeft=1; check_production_update(false);
+        structure.upgradeTimeLeft=1; check_production_update();
         widgets[2].state.hover2=false; GUI_Widget_Draw(&widgets[2]);
         structure.o.flags.s.upgrading=false; structure.upgradeTimeLeft=0;
         check_component_update(false,false,true,true);
@@ -1276,19 +1072,6 @@ int main(int argc, char **argv) {
     g_debugGame=true; check_panel(); g_debugGame=false; structure.o.houseID=0;
     structureSelected=false; g_unitSelected=&unit; check_panel();
     unit.deviated=1; check_panel(); unit.deviated=0;
-    if(g_videoViewportBlitter) {
-        /* All loaded action/state members survive changing selections and statistics. */
-        unsigned prepared=preparedBlits, flushes=nonemptyFlushes;
-        unsigned action=unit.actionID;
-        for(unsigned a=0;a<ACTION_MAX;a++) {
-            unit.actionID=a;
-            GUI_Widget_ActionPanel_Draw(true);
-            assert(preparedBlits==prepared);
-        }
-        assert(g_sidebarCaptions.action[ACTION_MOVE][0].ready);
-        assert(nonemptyFlushes==flushes+ACTION_MAX);
-        unit.actionID=action;
-    }
     for(unsigned language=0;language<3;language++) {
         g_config.language=language; GUI_Sidebar_Free(); check_panel();
     }
@@ -1299,11 +1082,6 @@ int main(int argc, char **argv) {
     wideCaption=true;
     GUI_Sidebar_Free();
     check_panel();
-    if(g_videoViewportBlitter) {
-        TestBlit caption;
-        memcpy(&caption,g_sidebarCaptions.action[ACTION_MOVE][0].code,sizeof(caption));
-        assert(caption.width==64 && !caption.masks);
-    }
     for(unsigned i=5;i<9;i++) check_hover(i,true);
     wideCaption=false;
     GUI_Sidebar_Free();
@@ -1324,36 +1102,13 @@ int main(int argc, char **argv) {
     GUI_DrawText_Wrapper(NULL,0,0,15,0,0x11);
     mapping[29]^=1; check_panel();
     g_selectionType=SELECTIONTYPE_UNIT; check_panel();
-    /* Returning from a modal redraws the panel without preparing its assets again. */
-    GUI_Sidebar_Preload(); /* Confirm the bank lazily rebuilt after the last resource reset. */
+    /* Returning from a modal redraws the invalidated panel. */
     GUI_Sidebar_Invalidate();
     p=liveEnds;
-    unsigned returnEncodes=encodes, returnCompiles=preparedBlits, returnCaptures=sidebarCaptures;
-    generation++; /* A palette generation alone does not discard the bank. */
-    GUI_Sidebar_Preload();
+    generation++;
     assert(!GUI_Sidebar_Valid());
-    assert(encodes==returnEncodes && preparedBlits==returnCompiles && sidebarCaptures==returnCaptures);
     GUI_Widget_ActionPanel_Draw(true); assert(liveEnds>p);
     assert(GUI_Sidebar_Valid());
-    if(g_videoViewportBlitter) {
-        /* A lazy draw during setup must not leave the battlefield with a black bank. */
-        uint8 backgroundPen=mapping[20];
-        uint16 background[64*82/4];
-        assert(backgroundPen!=0);
-        memcpy(background,s_assetBank,sizeof(background));
-        GUI_Sidebar_Free();
-        mapping[20]=0;
-        generation++;
-        GUI_Widget_ActionPanel_Draw(true);
-        assert(memcmp(background,s_assetBank,sizeof(background))!=0);
-        mapping[20]=backgroundPen;
-        generation++;
-        GUI_Sidebar_Preload();
-        assert(!GUI_Sidebar_Valid());
-        assert(!memcmp(background,s_assetBank,sizeof(background)));
-        GUI_Widget_ActionPanel_Draw(true);
-        assert(GUI_Sidebar_Valid());
-    }
     /* A changed sidebar mapping requires explicit resource invalidation. */
     mapping[29]^=1;
     GUI_Sidebar_Free(); p=liveEnds;
@@ -1366,7 +1121,7 @@ int main(int argc, char **argv) {
     /* Clipping, both edge groups, transparency and an opaque pen-zero glyph. */
     uint8 colours[16]={0}; colours[1]=11; colours[2]=6; colours[3]=29; colours[4]=15;
     for(unsigned phase=0;phase<16;phase++) {
-        GUI_Sidebar_Begin(true);
+        GUI_Sidebar_Begin();
         GUI_Sidebar_Fill(256,42,319,123,20);
         memset(reference,0,sizeof(reference));
         for(unsigned y=42;y<124;y++) for(unsigned x=256;x<320;x++) put_pen(reference,x,y,mapping[20]);
@@ -1395,7 +1150,7 @@ int main(int argc, char **argv) {
         GUI_DrawBorder(x,y,w,h,schema,fill);
         copy_rect(256,42,256,42,64,82,SCREEN_1);
         memcpy(reference,display,sizeof(display));
-        direct=true; GUI_Sidebar_Begin(false);
+        direct=true; GUI_Sidebar_Begin();
         for(unsigned col=256;col<320;col++) GUI_Sidebar_Fill(col,42,col,123,(col*5+n)%17+1);
         GUI_DrawBorderRepeating(x,y,w,h,schema);
         GUI_Sidebar_End();
@@ -1408,23 +1163,10 @@ int main(int argc, char **argv) {
     GUI_DrawFilledRectangle(256,42,319,123,20);
     GUI_DrawSprite(SCREEN_ACTIVE,g_sprites[27],27,GUI_SPRITE_COLOUR_EMBEDDED,292,60,0,0);
     GUI_DrawText_Wrapper(String_Get_ByIndex(STR_DMG),296,65,29,0,0x11);
-    direct=true; GUI_Sidebar_Begin(false);
+    direct=true; GUI_Sidebar_Begin();
     GUI_Sidebar_Fill(256,42,319,123,20);
-    if(g_videoViewportBlitter) {
-        unsigned queued=queuedBlits;
-        assert(GUI_Sidebar_DamageGauge());
-        assert(queuedBlits==queued+1 && s_sprites[27-SIDEBAR_SPRITE_FIRST]==NULL);
-        /* Health is a hole in the static asset, not a stored fill. */
-        TestBlit gauge;
-        memcpy(&gauge,s_sidebar.damageGauge.code,sizeof(gauge));
-        assert(gauge.masks);
-        for(unsigned y=52;y<59;y++) for(unsigned x=293;x<317;x++)
-            assert(!(gauge.masks[(y-51)*(gauge.stride/4)+((x-288)/16)*4]&
-                     (0x8000u>>((x-288)&15))));
-    } else {
-        GUI_DrawSprite(SCREEN_ACTIVE,g_sprites[27],27,GUI_SPRITE_COLOUR_EMBEDDED,292,60,0,0);
-        GUI_DrawText_Wrapper(String_Get_ByIndex(STR_DMG),296,65,29,0,0x11);
-    }
+    GUI_DrawSprite(SCREEN_ACTIVE,g_sprites[27],27,GUI_SPRITE_COLOUR_EMBEDDED,292,60,0,0);
+    GUI_DrawText_Wrapper(String_Get_ByIndex(STR_DMG),296,65,29,0,0x11);
     GUI_Sidebar_End();
     for(unsigned step=0;step<=200;step++) {
         unsigned current=step<=100?step:200-step;
@@ -1432,14 +1174,8 @@ int main(int argc, char **argv) {
         GUI_DrawProgressbar(current,100);
         copy_rect(256,42,256,42,64,82,SCREEN_1);
         memcpy(reference,display,sizeof(display));
-        direct=true; GUI_Sidebar_Begin(false);
-        unsigned prepared=preparedBlits, flushes=nonemptyFlushes, health=queuedHealth, blits=queuedBlits;
+        direct=true; GUI_Sidebar_Begin();
         GUI_DrawProgressbar(current,100);
-        if(g_videoViewportBlitter) {
-            assert(nonemptyFlushes==flushes && queuedHealth==health+1);
-            assert(preparedBlits==prepared && queuedBlits==blits);
-            assert(pendingBlitCount==1);
-        }
         GUI_Sidebar_End();
         assert(!memcmp(display,reference,sizeof(display)));
     }
@@ -1486,7 +1222,7 @@ int main(int argc, char **argv) {
         GUI_DrawText(pass==1?"AB\rCD\r\nE":"AB",260,50,11,0);
         copy_rect(256,42,256,42,64,82,SCREEN_1);
         memcpy(reference,display,sizeof(display));
-        direct=true; GUI_Sidebar_Begin(false);
+        direct=true; GUI_Sidebar_Begin();
         GUI_Sidebar_Fill(256,42,319,123,background);
         GUI_InitColors(labelColours,0,15);
         GUI_DrawText(pass==1?"AB\rCD\r\nE":"AB",260,50,11,0);
@@ -1494,26 +1230,6 @@ int main(int argc, char **argv) {
         assert(!memcmp(display,reference,sizeof(display)));
     }
     GUI_Sidebar_Free();
-    /* Queued live text owns its string and colour state, and follows earlier graphics. */
-    if(g_videoViewportBlitter) {
-        uint8 colours[16]={0,11,6,29,15};
-        char text[]="AB";
-        direct=false; g_screenActiveID=SCREEN_1;
-        GUI_DrawFilledRectangle(256,42,319,123,20);
-        GUI_InitColors(colours,0,15);
-        GUI_DrawText(text,260,50,11,0);
-        copy_rect(256,42,256,42,64,82,SCREEN_1);
-        memcpy(reference,display,sizeof(display));
-        direct=true; GUI_Sidebar_Begin(false);
-        GUI_Sidebar_Fill(256,42,319,123,20);
-        GUI_InitColors(colours,0,15);
-        GUI_DrawText(text,260,50,11,0);
-        strcpy(text,"CD");
-        memset(g_colours,0,sizeof(g_colours));
-        assert(pendingBlitCount==2);
-        GUI_Sidebar_End();
-        assert(!memcmp(display,reference,sizeof(display)));
-    }
     GUI_Sidebar_Free();
     assert(!GUI_Sidebar_Valid() && hides==shows);
     return 0;
@@ -1540,7 +1256,6 @@ int main(int argc, char **argv) {
                            if not line.startswith("#include "))
         harness = harness.replace("/* PLANAR */", planar)
         harness = harness.replace("/* SIDEBAR */", sidebar)
-        harness = harness.replace("/* BLIT COMPILER */", blit_compiler)
         if real_resources:
             from tools.analyze_harvester_planes import decode_sprite, read_pak
 
@@ -1579,15 +1294,10 @@ int main(int argc, char **argv) {
                 setup.append(f"assets[{sprite_id}][2]={sprite.height}; assets[{sprite_id}][3]={sprite.width};"
                              f"memcpy(assets[{sprite_id}]+5,(uint8[]){{{','.join(map(str, pixels))}}},{len(pixels)});")
             harness = harness.replace("/* REAL RESOURCES */", "\n".join(setup))
-            harness = harness.replace(
-                "/* RESOURCE FOOTPRINT */",
-                'if(g_videoViewportBlitter) fprintf(stderr,"Real-font/artwork fixture: asset bank uses %zu bytes\\n",s_assetUsed);',
-            )
         with tempfile.TemporaryDirectory(prefix="sidebar-planar-", dir=ROOT / "objs") as directory:
             source = Path(directory) / "test.c"
             binary = Path(directory) / "test"
-            from tools.test_sidebar_blitter import SUPPORT
-            source.write_text(SUPPORT + harness)
+            source.write_text(support + harness)
             compiler = shlex.split(os.environ.get("CC", "cc"))
             flags = shlex.split(os.environ.get("TEST_CFLAGS", ""))
             for blitter in (False, True):
@@ -1597,7 +1307,7 @@ int main(int argc, char **argv) {
                          "-Werror", "-Wno-sign-compare", "-ffunction-sections",
                          "-fdata-sections", "-I", str(ROOT / "include"), "-I", str(ROOT),
                          "-iquote", str(ROOT / "src"), *flags,
-                         *(["-DTEST_SIDEBAR_BLITTER"] if blitter else []), str(source),
+                         *(["-DTEST_VIEWPORT_BLITTER"] if blitter else []), str(source),
                          "-Wl,--gc-sections", "-o", str(binary)], check=True,
                     )
                     subprocess.run([str(binary)], check=True)

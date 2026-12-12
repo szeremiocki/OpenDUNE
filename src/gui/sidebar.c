@@ -14,29 +14,21 @@
 #include "../os/math.h"
 #include "../os/endian.h"
 #include "../sprites.h"
-#include "../string.h"
-#include "../unit.h"
-#include "../structure.h"
-#include "../table/strings.h"
 #include "../video/video.h"
-#include "../video/atari_sidebar.h"
 
 enum { SIDEBAR_GROUPS = 4, SIDEBAR_SPRITE_FIRST = 24, SIDEBAR_SPRITE_LAST = 105,
-       SIDEBAR_SPRITES = SIDEBAR_SPRITE_LAST - SIDEBAR_SPRITE_FIRST + 1, SIDEBAR_STATS_Y = 88,
-       SIDEBAR_STATS_HEIGHT = SIDEBAR_Y + SIDEBAR_HEIGHT - SIDEBAR_STATS_Y };
+       SIDEBAR_SPRITES = SIDEBAR_SPRITE_LAST - SIDEBAR_SPRITE_FIRST + 1, SIDEBAR_STATS_Y = 88 };
 
 typedef struct SidebarSprite {
 	uint16 width, height;
-	VideoAtariSidebarBlit *blits[16];
-	uint16 blitWidths[16];
 	uint16 *masks;
 	uint16 data[];
 } SidebarSprite;
 
-/* Solid 32x24 portraits share this buffer for both compact CPU and replicated BLITTER masks. */
-static uint16 s_opaqueSpriteMasks[2 * 24 * 4];
+/* Solid 32x24 portraits share this buffer for compact masks. */
+static uint16 s_opaqueSpriteMasks[2 * 24];
 
-/* Pixels (4 words per group); only transparent/padded sprites also own compact and replicated masks. */
+/* Pixels (4 words per group); only transparent/padded sprites also own compact masks. */
 static SidebarSprite *s_sprites[SIDEBAR_SPRITES];
 
 /* Destination of the primitives: the sidebar's top-left group in a planar surface. */
@@ -45,172 +37,6 @@ static uint16 s_hiddenPanel[SIDEBAR_HEIGHT][SIDEBAR_GROUPS * 4];
 static uint16 s_stride;
 static bool s_active, s_valid, s_complete;
 static int16 s_clipLeft, s_clipTop, s_clipRight, s_clipBottom;
-
-struct SidebarCaptions g_sidebarCaptions;
-static struct SidebarAssets {
-	SidebarAsset background, productionFace[2];
-	SidebarAsset portraitFrame[2], damageGauge, separator;
-} s_sidebar;
-static struct {
-	uint16 index, type, house, objectType, mode;
-	bool down, valid;
-} s_production;
-static uint16 s_assetBank[48 * 1024UL / sizeof(uint16)];
-typedef struct SidebarBankBlock {
-	struct SidebarBankBlock *next;
-	size_t freeBytes;
-	uint16 data[];
-} SidebarBankBlock;
-static SidebarBankBlock *s_assetOverflow;
-static const uint16 *s_statsBackgroundCode, *s_repairBackgroundCode, *s_titleBackgroundCode;
-static size_t s_assetUsed;
-static uint16 s_assetPaletteGeneration;
-static bool s_assetPaletteConfirmed;
-static void GCC_OPTIMIZE_SIZE GUI_Sidebar_PrepareBank(void);
-static SidebarAsset *s_caption;
-static const Widget *s_captionWidget;
-static bool s_batch, s_capturing, s_preparing;
-static uint8 *s_capture, *s_chrome, *s_buttonTemplate;
-uint8 *g_sidebarChunkyCapture;
-static struct {
-	int16 top, bottom, x, y;
-	uint16 width, height;
-	bool ready;
-} s_template;
-static bool GUI_Sidebar_Assets(void)
-{
-	return s_active && s_batch && !s_capturing;
-}
-
-static void GUI_Sidebar_CaptureBegin(void)
-{
-	assert(s_preparing && !s_capturing && s_capture != NULL);
-	g_sidebarChunkyCapture = s_capture;
-	s_active = false;
-	s_capturing = true;
-}
-
-static void GUI_Sidebar_CaptureEnd(void)
-{
-	g_sidebarChunkyCapture = NULL;
-	s_active = true;
-	s_capturing = false;
-}
-
-static uint8 *GUI_Sidebar_CaptureAt(int16 x, int16 y)
-{
-	return s_capture + (y - SIDEBAR_Y) * SIDEBAR_WIDTH + x - SIDEBAR_X;
-}
-
-void GUI_Sidebar_CaptureFill(int16 left, int16 top, int16 right, int16 bottom, uint8 colour)
-{
-	left = max(left, SIDEBAR_X);
-	top = max(top, SIDEBAR_Y);
-	right = min(right, SIDEBAR_X + SIDEBAR_WIDTH - 1);
-	bottom = min(bottom, SIDEBAR_Y + SIDEBAR_HEIGHT - 1);
-	if (left > right) return;
-	for (; top <= bottom; top++)
-		memset(GUI_Sidebar_CaptureAt(left, top), colour, right - left + 1);
-}
-
-static void GUI_Sidebar_RestoreChrome(int16 top, int16 bottom)
-{
-	for (int16 row = top; row <= bottom; row++)
-		memcpy(GUI_Sidebar_CaptureAt(SIDEBAR_X, row),
-		    s_chrome + (row - SIDEBAR_Y) * SIDEBAR_WIDTH, SIDEBAR_WIDTH);
-}
-
-static void GUI_Sidebar_RestoreButton(const Widget *w, int16 top, int16 bottom)
-{
-	bool same = s_template.ready && s_template.top == top && s_template.bottom == bottom &&
-	    s_template.x == w->offsetX && s_template.y == w->offsetY &&
-	    s_template.width == w->width && s_template.height == w->height;
-
-	if (!same) {
-		GUI_Sidebar_RestoreChrome(top, bottom);
-		GUI_DrawWiredRectangle(w->offsetX - 1, w->offsetY - 1,
-		    w->offsetX + w->width, w->offsetY + w->height, 12);
-		GUI_DrawBorderRepeating(w->offsetX, w->offsetY, w->width, w->height, 1);
-		s_template.top = top; s_template.bottom = bottom;
-		s_template.x = w->offsetX; s_template.y = w->offsetY;
-		s_template.width = w->width; s_template.height = w->height;
-		s_template.ready = true;
-	}
-	for (int16 row = top; row <= bottom; row++) {
-		uint8 *dst = GUI_Sidebar_CaptureAt(SIDEBAR_X, row);
-		uint8 *cached = s_buttonTemplate + (row - top) * SIDEBAR_WIDTH;
-		if (same) memcpy(dst, cached, SIDEBAR_WIDTH);
-		else memcpy(cached, dst, SIDEBAR_WIDTH);
-	}
-}
-
-static uint16 *GUI_Sidebar_ReserveAssetBytes(size_t bytes)
-{
-	uint16 *start;
-
-	assert((bytes & 1) == 0);
-	if (s_assetOverflow == NULL && bytes <= sizeof(s_assetBank) - s_assetUsed) {
-		start = s_assetBank + s_assetUsed / sizeof(uint16);
-	} else {
-		SidebarBankBlock *block = s_assetOverflow;
-		if (block == NULL || block->freeBytes < bytes) {
-			/* Never move existing pixels: the BLITTER commands embed their addresses. */
-			size_t capacity = max(bytes, 8192);
-			block = malloc(sizeof(*block) + capacity);
-			if (block == NULL) {
-				Error("Out of memory extending sidebar asset bank\n");
-				exit(1);
-			}
-			block->next = s_assetOverflow;
-			block->freeBytes = capacity;
-			s_assetOverflow = block;
-		}
-		block->freeBytes -= bytes;
-		start = block->data + block->freeBytes / sizeof(uint16);
-	}
-	s_assetUsed += bytes;
-	return start;
-}
-
-static const uint16 *GUI_Sidebar_StoreAssetBlit(const uint16 *pixels, const uint16 *masks,
-                                               uint16 width, uint16 height)
-{
-	VideoAtariSidebarBlit code;
-	size_t bytes = Video_Atari_CompileSidebarBlit(&code, pixels, masks, width, width, height, 0);
-	uint16 *compiled = GUI_Sidebar_ReserveAssetBytes(bytes);
-
-	memcpy(compiled, code.words, bytes);
-	return compiled;
-}
-
-/* Geometry owns opacity: palette index zero may be an opaque black pixel. */
-static void GUI_Sidebar_AssetLoad(SidebarAsset *entry, int16 x, int16 y,
-                                int16 left, int16 top, uint16 width, uint16 height,
-                                const uint16 *masks)
-{
-	uint16 count = width / 16 * height;
-	size_t pixelsBytes = count * (masks == NULL ? 4 : 8) * sizeof(uint16);
-	uint16 *pixels = GUI_Sidebar_ReserveAssetBytes(pixelsBytes);
-	uint16 *expanded = masks != NULL ? pixels + count * 4 : NULL;
-	assert(left >= SIDEBAR_X && left + width <= SCREEN_WIDTH && (left & 15) == 0);
-	assert(top >= SIDEBAR_Y && top + height <= SIDEBAR_Y + SIDEBAR_HEIGHT);
-	entry->width = width; entry->height = height;
-	entry->dx = left - x; entry->dy = top - y;
-	Video_Atari_EncodePlanarStrided(GUI_Sidebar_CaptureAt(left, top), SIDEBAR_WIDTH, pixels, width, height);
-	if (masks != NULL)
-		Video_Atari_ExpandSpriteMasks(pixels, expanded, masks, width, height);
-	entry->code = GUI_Sidebar_StoreAssetBlit(pixels, expanded, width, height);
-	entry->ready = true;
-}
-
-static void GUI_Sidebar_AssetDraw(const SidebarAsset *entry, int16 x, int16 y)
-{
-	if (entry->width == 0) return;
-	if (s_preparing) return;
-	x += entry->dx; y += entry->dy;
-	Video_Atari_QueueSidebarBlit(entry->code,
-	    s_dst + Video_Atari_PlanarOffset(s_stride, x - SIDEBAR_X, y - SIDEBAR_Y));
-}
 
 bool GUI_Sidebar_Active(void) { return s_active; }
 bool GUI_Sidebar_FlatButtons(const Widget *w)
@@ -224,45 +50,23 @@ bool GUI_Sidebar_Valid(void)
 {
 	return s_valid;
 }
-void GUI_Sidebar_Invalidate(void) { s_valid = false; s_production.valid = false; }
+void GUI_Sidebar_Invalidate(void) { s_valid = false; }
 
 void GUI_Sidebar_Free(void)
 {
 	uint16 i;
 
 	assert(!s_active);
-	Video_Atari_DisplayListFlush();
-	memset(&s_sidebar, 0, sizeof(s_sidebar));
-	memset(&g_sidebarCaptions, 0, sizeof(g_sidebarCaptions));
-	while (s_assetOverflow != NULL) {
-		SidebarBankBlock *block = s_assetOverflow;
-		s_assetOverflow = block->next;
-		free(block);
-	}
-	s_statsBackgroundCode = NULL;
-	s_repairBackgroundCode = NULL;
-	s_titleBackgroundCode = NULL;
-	s_assetUsed = 0;
-	s_assetPaletteConfirmed = false;
-	s_caption = NULL;
-	s_captionWidget = NULL;
 	for (i = 0; i < SIDEBAR_SPRITES; i++) {
-		uint16 phase;
-		if (s_sprites[i] != NULL)
-			for (phase = 0; phase < 16; phase++) free(s_sprites[i]->blits[phase]);
 		free(s_sprites[i]);
 		s_sprites[i] = NULL;
 	}
 	s_valid = false;
-	s_production.valid = false;
 }
 
-void GUI_Sidebar_Begin(bool force)
+void GUI_Sidebar_Begin(void)
 {
-	VARIABLE_NOT_USED(force);
 	assert(Video_Atari_CursorDirect() && !s_active);
-	if (s_assetUsed == 0 && Video_Atari_ViewportBlitter())
-		GUI_Sidebar_PrepareBank();
 	/* The panel still prepares button states and keyboard shortcuts. */
 	if (VIEWPORT_WIDE) {
 		s_dst = s_hiddenPanel[0];
@@ -276,43 +80,36 @@ void GUI_Sidebar_Begin(bool force)
 	s_clipLeft = s_clipTop = 0;
 	s_clipRight = SIDEBAR_WIDTH - 1;
 	s_clipBottom = SIDEBAR_HEIGHT - 1;
-	s_batch = !VIEWPORT_WIDE && Video_Atari_ViewportBlitter();
-	if (s_batch) Video_Atari_DisplayListBegin();
 }
 
 void GUI_Sidebar_End(void)
 {
 	assert(s_active);
-	if (s_batch) Video_Atari_DisplayListEnd();
 	s_active = false;
 	if (!VIEWPORT_WIDE) Video_Atari_LiveEnd(SIDEBAR_X, SIDEBAR_Y, SIDEBAR_WIDTH, SIDEBAR_HEIGHT);
 	/* A widget-only update cannot validate the rest of a replaced panel. */
 	s_valid |= s_complete;
 }
 
-static void GUI_Sidebar_RestoreBand(const uint16 *code, int16 top, int16 bottom)
+static void GUI_Sidebar_RestoreBand(int16 top, int16 bottom)
 {
-	if (GUI_Sidebar_Assets()) {
-		Video_Atari_QueueSidebarBlit(code, s_dst + (top - SIDEBAR_Y) * s_stride);
-	} else {
-		int16 oldTop = s_clipTop, oldBottom = s_clipBottom;
+	int16 oldTop = s_clipTop, oldBottom = s_clipBottom;
 
-		s_clipTop = top - SIDEBAR_Y;
-		s_clipBottom = bottom - SIDEBAR_Y;
-		GUI_Widget_DrawBorder(6, 0, false);
-		s_clipTop = oldTop;
-		s_clipBottom = oldBottom;
-	}
+	s_clipTop = top - SIDEBAR_Y;
+	s_clipBottom = bottom - SIDEBAR_Y;
+	GUI_Widget_DrawBorder(6, 0, false);
+	s_clipTop = oldTop;
+	s_clipBottom = oldBottom;
 }
 
 void GUI_Sidebar_RestoreStats(void)
 {
-	GUI_Sidebar_RestoreBand(s_statsBackgroundCode, SIDEBAR_STATS_Y, SIDEBAR_Y + SIDEBAR_HEIGHT - 1);
+	GUI_Sidebar_RestoreBand(SIDEBAR_STATS_Y, SIDEBAR_Y + SIDEBAR_HEIGHT - 1);
 }
 
 void GUI_Sidebar_RestoreTitle(void)
 {
-	GUI_Sidebar_RestoreBand(s_titleBackgroundCode, SIDEBAR_Y, 50);
+	GUI_Sidebar_RestoreBand(SIDEBAR_Y, 50);
 }
 
 void GUI_Sidebar_RestoreRepair(const Widget *w)
@@ -321,7 +118,7 @@ void GUI_Sidebar_RestoreRepair(const Widget *w)
 	const Widget *production = GUI_Widget_Get_ByIndex(g_widgetLinkedListHead, 5);
 	int16 top = w->offsetY - 1, bottom = w->offsetY + w->height;
 
-	GUI_Sidebar_RestoreBand(s_repairBackgroundCode, top, bottom);
+	GUI_Sidebar_RestoreBand(top, bottom);
 	/* Preserve the neighboring outlines that share the button's first/last rows. */
 	if (portrait != NULL && !portrait->flags.invisible &&
 	    portrait->offsetY + portrait->height >= top && portrait->offsetY + portrait->height <= bottom)
@@ -341,13 +138,12 @@ bool GUI_Sidebar_WidgetBegin(const Widget *w)
 	    w->offsetX + w->width >= SIDEBAR_X + SIDEBAR_WIDTH ||
 	    w->offsetY + w->height >= SIDEBAR_Y + SIDEBAR_HEIGHT) return false;
 	if (GUI_Widget_Get_ByIndex(g_widgetLinkedListHead, w->index) != w) return false;
-	GUI_Sidebar_Begin(false);
+	GUI_Sidebar_Begin();
 	s_complete = false;
 	return true;
 }
 
-static void GUI_Sidebar_FillTo(uint16 *dst, uint16 stride, int16 left, int16 top, int16 right,
-                               int16 bottom, uint8 colour)
+void GUI_Sidebar_Fill(int16 left, int16 top, int16 right, int16 bottom, uint8 colour)
 {
 	const uint16 pen = Video_Atari_GetPalettePen(colour);
 
@@ -357,247 +153,8 @@ static void GUI_Sidebar_FillTo(uint16 *dst, uint16 stride, int16 left, int16 top
 	bottom = min(bottom - SIDEBAR_Y, s_clipBottom);
 	if (left > right || top > bottom) return;
 
-	Video_Atari_PaintPlanar(dst, stride, left, top, right - left + 1, bottom - top + 1,
+	Video_Atari_PaintPlanar(s_dst, s_stride, left, top, right - left + 1, bottom - top + 1,
 	    NULL, 0, pen, 0, 0);
-}
-
-typedef struct SidebarFill {
-	int16 left, top, right, bottom;
-	uint8 colour;
-} SidebarFill;
-
-static void GUI_Sidebar_RunFill(const void *data)
-{
-	const SidebarFill *fill = data;
-	GUI_Sidebar_FillTo(s_dst, s_stride, fill->left, fill->top, fill->right, fill->bottom, fill->colour);
-}
-
-void GUI_Sidebar_Fill(int16 left, int16 top, int16 right, int16 bottom, uint8 colour)
-{
-	if (GUI_Sidebar_Assets()) {
-		SidebarFill *fill;
-		if (s_preparing) return;
-		fill = Video_Atari_QueueSidebarCPU(GUI_Sidebar_RunFill, sizeof(*fill));
-		*fill = (SidebarFill){ left, top, right, bottom, colour };
-		return;
-	}
-	GUI_Sidebar_FillTo(s_dst, s_stride, left, top, right, bottom, colour);
-}
-
-bool GUI_Sidebar_WidgetBorder(uint16 widgetIndex, uint16 borderType, bool pressed)
-{
-	const WidgetProperties *w = &g_widgetProperties[widgetIndex];
-	int16 x = w->xBase * 8, y = w->yBase;
-
-	if (!GUI_Sidebar_Assets() || widgetIndex != 6 || borderType != 0 || pressed) return false;
-	s_production.valid = false;
-	if (!s_sidebar.background.ready) {
-		GUI_Sidebar_CaptureBegin();
-		GUI_Widget_DrawBorder(widgetIndex, borderType, pressed);
-		GUI_Sidebar_CaptureEnd();
-		memcpy(s_chrome, s_capture, SIDEBAR_WIDTH * SIDEBAR_HEIGHT);
-		GUI_Sidebar_AssetLoad(&s_sidebar.background, x, y, SIDEBAR_X, SIDEBAR_Y,
-		    SIDEBAR_WIDTH, SIDEBAR_HEIGHT, NULL);
-	}
-	GUI_Sidebar_AssetDraw(&s_sidebar.background, x, y);
-	return true;
-}
-
-static bool GUI_Sidebar_ButtonAsset(const Widget *w, bool flat)
-{
-	SidebarAsset *entry;
-	int16 left = w->offsetX, top = w->offsetY;
-	uint16 width = w->width, height = w->height;
-
-	if (!GUI_Sidebar_Assets() || w->index != 5) return false;
-	entry = &s_sidebar.productionFace[flat];
-	if (!entry->ready) {
-		GUI_Sidebar_CaptureBegin();
-		GUI_Sidebar_RestoreButton(w, top - 1, top + height);
-		if (flat) GUI_DrawWiredRectangle(left, top, left + width - 1, top + height - 1, 20);
-		GUI_Sidebar_CaptureEnd();
-		GUI_Sidebar_AssetLoad(entry, left, top, SIDEBAR_X, top - 1,
-		    SIDEBAR_WIDTH, height + 2, NULL);
-	}
-	GUI_Sidebar_AssetDraw(entry, left, top);
-	return true;
-}
-
-bool GUI_Sidebar_ButtonFrame(const Widget *w, bool down)
-{
-	return GUI_Sidebar_ButtonAsset(w, down);
-}
-
-bool GUI_Sidebar_ProductionImage(const Widget *w, const Structure *s)
-{
-	uint16 mode = g_productionStringID;
-	bool redraw;
-
-	if (!GUI_Sidebar_Assets() || !GUI_Sidebar_FlatButtons(w)) return true;
-	switch (mode) {
-		case STR_PLACE_IT: case STR_COMPLETED: case STR_ON_HOLD:
-		case STR_BUILD_IT: case STR_D_DONE:
-			mode = STR_BUILD_IT;
-			break;
-		default: break;
-	}
-	redraw = !s_production.valid || s_production.index != s->o.index ||
-	    s_production.type != s->o.type || s_production.house != s->o.houseID ||
-	    s_production.objectType != s->objectType || s_production.mode != mode ||
-	    s_production.down != w->state.hover2;
-	s_production.index = s->o.index;
-	s_production.type = s->o.type;
-	s_production.house = s->o.houseID;
-	s_production.objectType = s->objectType;
-	s_production.mode = mode;
-	s_production.down = w->state.hover2;
-	s_production.valid = true;
-	return redraw;
-}
-
-void GUI_Sidebar_ProductionPercent(const Widget *w, bool upgrading)
-{
-	if (!GUI_Sidebar_Assets()) return;
-	GUI_Sidebar_AssetDraw(upgrading ? &g_sidebarCaptions.productionUpgradePercent[w->state.hover2] :
-	    &g_sidebarCaptions.productionPercent[w->state.hover2],
-	    w->offsetX + w->width / 2, w->offsetY + w->height - (upgrading ? 19 : 9));
-}
-
-static void GUI_Sidebar_MaskRect(uint16 *masks, uint16 width, int16 left, int16 top,
-                                int16 x1, int16 y1, int16 x2, int16 y2)
-{
-	for (int16 y = y1; y <= y2; y++)
-		for (int16 x = x1; x <= x2; x++)
-			masks[(y - top) * (width / 16) + ((x - left) >> 4)] |=
-			    0x8000u >> ((x - left) & 15);
-}
-
-static void GUI_Sidebar_MaskBorder(uint16 *masks, uint16 width, int16 left, int16 top,
-                                  int16 x1, int16 y1, int16 x2, int16 y2)
-{
-	GUI_Sidebar_MaskRect(masks, width, left, top, x1, y1, x2, y1);
-	GUI_Sidebar_MaskRect(masks, width, left, top, x1, y2, x2, y2);
-	GUI_Sidebar_MaskRect(masks, width, left, top, x1, y1, x1, y2);
-	GUI_Sidebar_MaskRect(masks, width, left, top, x2, y1, x2, y2);
-}
-
-bool GUI_Sidebar_DamageGauge(void)
-{
-	if (!GUI_Sidebar_Assets()) return false;
-	if (!s_sidebar.damageGauge.ready) {
-		uint16 masks[SIDEBAR_HEIGHT * 2] = {0}, glyphs[16 * 8] = {0};
-		uint8 opacity[32 * SIDEBAR_HEIGHT] = {0};
-		GUITextState text;
-		const char *label = String_Get_ByIndex(STR_DMG);
-		uint16 height;
-		GUI_Sidebar_CaptureBegin();
-		GUI_DrawBorder(292, 51, 26, 9, 1, false);
-		GUI_DrawSpriteToBuffer(s_capture, SIDEBAR_WIDTH, SIDEBAR_HEIGHT, g_sprites[27],
-		    292 - SIDEBAR_X, 60 - SIDEBAR_Y);
-		GUI_DrawText_Wrapper(label, 296, 65, 29, 0, 0x11);
-		GUI_TextState_Get(&text);
-		height = 65 + text.font->height - 51;
-		GUI_Sidebar_MaskBorder(masks, 32, 288, 51, 292, 51, 317, 59);
-		GUI_DrawSpriteOpacity(opacity, 32, height, g_sprites[27], 4, 9);
-		for (uint16 y = 0; y < height; y++)
-			for (uint16 x = 0; x < 32; x++)
-				if (opacity[y * 32 + x] != 0)
-					masks[y * 2 + (x >> 4)] |= 0x8000u >> (x & 15);
-		assert(text.font->height <= 16);
-		GUI_Glyph_Line(text.font, text.colours, label, 8, 2, text.font->height,
-		    glyphs, 8, masks + (65 - 51) * 2, 2);
-		GUI_Sidebar_CaptureEnd();
-		GUI_Sidebar_AssetLoad(&s_sidebar.damageGauge, 292, 51, 288, 51, 32, height, masks);
-	} else {
-		/* Preserve the legacy caption's font/style side effects without redrawing its glyphs. */
-		GUI_DrawText_Wrapper("", 296, 65, 29, 0, 0x11);
-	}
-	GUI_Sidebar_AssetDraw(&s_sidebar.damageGauge, 292, 51);
-	return true;
-}
-
-bool GUI_Sidebar_Progressbar(uint16 width, uint8 colour, uint8 background)
-{
-	if (!GUI_Sidebar_Assets()) return false;
-	if (!s_preparing)
-		Video_Atari_QueueSidebarHealth(s_dst + Video_Atari_PlanarOffset(s_stride, 288 - SIDEBAR_X, 52 - SIDEBAR_Y),
-		    width, Video_Atari_GetPalettePen(colour), Video_Atari_GetPalettePen(background));
-	return true;
-}
-
-bool GUI_Sidebar_PortraitFrame(const Widget *w, bool down)
-{
-	if (!GUI_Sidebar_Assets()) return false;
-	if (!s_sidebar.portraitFrame[down].ready) {
-		uint16 masks[SIDEBAR_HEIGHT * SIDEBAR_GROUPS] = {0};
-		int16 left = (w->offsetX - 1) & ~15, top = w->offsetY - 1;
-		uint16 width = ((w->offsetX + w->width + 16) & ~15) - left;
-		uint16 height = w->height + 2;
-		GUI_Sidebar_CaptureBegin();
-		GUI_DrawWiredRectangle(w->offsetX - 1, w->offsetY - 1,
-		    w->offsetX + w->width, w->offsetY + w->height, 12);
-		if (down) {
-			GUI_DrawWiredRectangle(w->offsetX, w->offsetY,
-			    w->offsetX + w->width - 1, w->offsetY + w->height - 1, 20);
-		} else {
-			GUI_DrawBorder(w->offsetX, w->offsetY, w->width, w->height, 1, false);
-		}
-		GUI_Sidebar_MaskBorder(masks, width, left, top, w->offsetX - 1, top,
-		    w->offsetX + w->width, w->offsetY + w->height);
-		GUI_Sidebar_MaskBorder(masks, width, left, top, w->offsetX, w->offsetY,
-		    w->offsetX + w->width - 1, w->offsetY + w->height - 1);
-		GUI_Sidebar_CaptureEnd();
-		GUI_Sidebar_AssetLoad(&s_sidebar.portraitFrame[down], w->offsetX, w->offsetY,
-		    left, top, width, height, masks);
-	}
-	GUI_Sidebar_AssetDraw(&s_sidebar.portraitFrame[down], w->offsetX, w->offsetY);
-	return true;
-}
-
-bool GUI_Sidebar_Separator(void)
-{
-	if (!GUI_Sidebar_Assets()) return false;
-	if (!s_sidebar.separator.ready) {
-		uint16 masks[SIDEBAR_GROUPS] = {0};
-		GUI_Sidebar_CaptureBegin();
-		GUI_DrawLine(261, 95, 312, 95, 16);
-		GUI_Sidebar_CaptureEnd();
-		GUI_Sidebar_MaskRect(masks, SIDEBAR_WIDTH, SIDEBAR_X, 95, 261, 95, 312, 95);
-		GUI_Sidebar_AssetLoad(&s_sidebar.separator, 261, 95, SIDEBAR_X, 95,
-		    SIDEBAR_WIDTH, 1, masks);
-	}
-	GUI_Sidebar_AssetDraw(&s_sidebar.separator, 261, 95);
-	return true;
-}
-
-void GUI_Sidebar_CaptionBegin(SidebarAsset *image, const Widget *w)
-{
-	assert(s_caption == NULL);
-	if (GUI_Sidebar_Assets()) {
-		s_caption = image;
-		s_captionWidget = w;
-	}
-}
-
-void GUI_Sidebar_CaptionEnd(void)
-{
-	s_caption = NULL;
-	s_captionWidget = NULL;
-}
-
-bool GUI_Sidebar_DrawButtonCaption(int16 centre, int16 top, uint8 foreground, uint8 background)
-{
-	const Widget *w = s_captionWidget;
-	uint8 colours[2] = { background, foreground };
-
-	if (s_caption == NULL || !s_caption->ready || w == NULL || w->index == 5 ||
-	    !GUI_Sidebar_Assets() || background != 0 || !GUI_Glyph_Usable(g_fontCurrent)) return false;
-	if (!GUI_Sidebar_FlatButtons(w) || centre != w->offsetX + w->width / 2 || top != w->offsetY + 1 ||
-	    s_caption->width != SIDEBAR_WIDTH || s_caption->height != w->height + 2 ||
-	    top + g_fontCurrent->height > SIDEBAR_Y + SIDEBAR_HEIGHT) return false;
-	GUI_InitColors(colours, 0, 1);
-	GUI_Sidebar_AssetDraw(s_caption, centre, top);
-	return true;
 }
 
 bool GUI_Sidebar_Border(int16 left, int16 top, uint16 width, uint16 height, const uint8 colours[4], bool fill)
@@ -607,55 +164,8 @@ bool GUI_Sidebar_Border(int16 left, int16 top, uint16 width, uint16 height, cons
 	if (!s_active || !fill || width < 2 || height < 3) return false;
 	if (x0 < s_clipLeft || x0 + (int16)width - 1 > s_clipRight || y0 < s_clipTop || y0 + (int16)height - 1 > s_clipBottom) return false;
 	if (x0 < 0 || y0 < 0 || y0 + (int16)height > SIDEBAR_HEIGHT || x0 + (int16)width > SIDEBAR_GROUPS * 16) return false;
-	if (GUI_Sidebar_Assets()) {
-		return false;
-	}
 	Video_Atari_DrawPlanarBorder(s_dst + y0 * s_stride, s_stride, x0, width, height, colours);
 	return true;
-}
-
-typedef struct SidebarText {
-	Font *font;
-	int16 spacing, x, y;
-	uint8 colours[16];
-	bool character;
-	char string[];
-} SidebarText;
-
-static void GUI_Sidebar_RunText(const void *data)
-{
-	const SidebarText *text = data;
-	Font *font = g_fontCurrent;
-	int16 spacing = g_fontCharOffset;
-	bool batch = s_batch;
-
-	s_batch = false;
-	g_fontCurrent = text->font;
-	g_fontCharOffset = text->spacing;
-	if (text->character) {
-		GUI_Sidebar_Char((unsigned char)text->string[0], text->x, text->y, text->colours);
-	} else if (!GUI_Sidebar_Text(text->string, text->x, text->y, text->colours)) {
-		Error("Unsupported sidebar text at playback\n");
-		exit(1);
-	}
-	g_fontCurrent = font;
-	g_fontCharOffset = spacing;
-	s_batch = batch;
-}
-
-static void GUI_Sidebar_QueueText(const char *string, int16 x, int16 y, const uint8 colours[16], bool character)
-{
-	size_t bytes = strlen(string) + 1;
-	SidebarText *text;
-
-	if (s_preparing) return;
-	text = Video_Atari_QueueSidebarCPU(GUI_Sidebar_RunText, sizeof(*text) + bytes);
-	text->font = g_fontCurrent;
-	text->spacing = g_fontCharOffset;
-	text->x = x; text->y = y;
-	memcpy(text->colours, colours, sizeof(text->colours));
-	text->character = character;
-	memcpy(text->string, string, bytes);
 }
 
 void GUI_Sidebar_Char(unsigned char c, uint16 x, uint16 y, const uint8 colours[16])
@@ -664,10 +174,6 @@ void GUI_Sidebar_Char(unsigned char c, uint16 x, uint16 y, const uint8 colours[1
 	const char text[2] = { (char)c, '\0' };
 	int16 localX = (int16)x - SIDEBAR_X, localY = (int16)y - SIDEBAR_Y;
 	int16 left, right, top, bottom;
-	if (GUI_Sidebar_Assets()) {
-		GUI_Sidebar_QueueText(text, x, y, colours, true);
-		return;
-	}
 	const uint16 groups = GUI_Glyph_Line(g_fontCurrent, colours, text, 0, 1, 16, planes, 4, masks, 1);
 
 	if (groups != 1) return;
@@ -688,89 +194,11 @@ bool GUI_Sidebar_Text(const char *string, int16 left, int16 top, const uint8 col
 
 	if (g_fontCurrent == NULL) return false;
 	height = g_fontCurrent->height;
-	if ((left < SIDEBAR_X && s_caption == NULL) || top < SIDEBAR_Y ||
+	if (left < SIDEBAR_X || top < SIDEBAR_Y ||
 	    top + height > SIDEBAR_Y + SIDEBAR_HEIGHT) return false;
 	px = max(left - SIDEBAR_X, 0);
 	group = px >> 4;
 	if (group >= SIDEBAR_GROUPS) return false;
-	if (GUI_Sidebar_Assets()) {
-		if (!GUI_Glyph_Usable(g_fontCurrent) || colours[0] != 0) return false;
-		if (s_caption != NULL) {
-			/* Text-button images do not need a measured text edge as their drawing anchor. */
-			int16 anchor = s_captionWidget != NULL && s_captionWidget->index != 5 ?
-			    s_captionWidget->offsetX + s_captionWidget->width / 2 : left;
-			if (!s_caption->ready) {
-				int16 bandTop = top, bandBottom;
-				uint16 lines = 1;
-				const char *line = string + strcspn(string, "\n\r");
-
-				while (*line != '\0') {
-					while (*line == '\n' || *line == '\r') line++;
-					if (*line == '\0') break;
-					lines++;
-					line += strcspn(line, "\n\r");
-				}
-				bandBottom = min(top + lines * height - 1, SIDEBAR_Y + SIDEBAR_HEIGHT - 1);
-				if (s_captionWidget != NULL) {
-					const Widget *w = s_captionWidget;
-					bandTop = w->index == 5 ? top : w->offsetY - 1;
-					bandBottom = w->offsetY + w->height;
-				}
-				GUI_Sidebar_CaptureBegin();
-				if (s_captionWidget != NULL) {
-					GUI_Sidebar_RestoreButton(s_captionWidget, bandTop, bandBottom);
-				} else GUI_Sidebar_RestoreChrome(bandTop, bandBottom);
-				if (s_caption == &g_sidebarCaptions.power) GUI_DrawLine(261, 95, 312, 95, 16);
-				/* Native captions skip edge-crossing glyphs instead of wrapping them.
-				 * Draw the same cells with the original chunky text primitive. */
-				{
-					int16 x = left, y = top;
-					for (const char *c = string; *c != '\0'; c++) {
-						char cell[2] = {*c, '\0'};
-						if (*c == '\n' || *c == '\r') {
-							while (*c == '\n' || *c == '\r') c++;
-							if (*c == '\0') break;
-							x = left; y += height;
-							cell[0] = *c;
-						}
-						if (y >= SIDEBAR_Y + SIDEBAR_HEIGHT) break;
-						if (x >= 0 && x + Font_GetCharWidth((unsigned char)*c) <= SCREEN_WIDTH)
-							GUI_DrawText(cell, x, y, colours[1], colours[0]);
-						x += Font_GetCharWidth((unsigned char)*c);
-					}
-				}
-				if (s_captionWidget != NULL && s_captionWidget->state.hover2) {
-					const Widget *w = s_captionWidget;
-					GUI_DrawWiredRectangle(w->offsetX, w->offsetY,
-					    w->offsetX + w->width - 1, w->offsetY + w->height - 1, 20);
-				}
-				GUI_Sidebar_CaptureEnd();
-				GUI_Sidebar_AssetLoad(s_caption, anchor, top, SIDEBAR_X, bandTop,
-				    SIDEBAR_WIDTH, bandBottom - bandTop + 1, NULL);
-			}
-			GUI_Sidebar_AssetDraw(s_caption, anchor, top);
-		} else {
-			GUI_Sidebar_QueueText(string, left, top, colours, false);
-		}
-		return true;
-	}
-	if (left < SIDEBAR_X) {
-		int16 x = left, y = top;
-		for (const char *c = string; *c != '\0'; c++) {
-			uint16 advance;
-			if (*c == '\n' || *c == '\r') {
-				while (*c == '\n' || *c == '\r') c++;
-				if (*c == '\0') break;
-				x = left; y += height;
-			}
-			if (y >= SIDEBAR_Y + SIDEBAR_HEIGHT) break;
-			advance = Font_GetCharWidth((unsigned char)*c);
-			if (x + advance <= SCREEN_WIDTH)
-				GUI_Sidebar_Char((unsigned char)*c, x, y, colours);
-			x += advance;
-		}
-		return true;
-	}
 	/* Glyphs that do not fit before the screen edge are skipped, not clipped. Each line break
 	 * restarts at the same left edge one font line lower; the caller provides the room. */
 	if (GUI_Glyph_Line(g_fontCurrent, colours, string, px & 15, SIDEBAR_GROUPS - group, height,
@@ -863,7 +291,7 @@ void GUI_Sidebar_Sprite(const uint8 *sprite, uint16 spriteID, int16 x, int16 y,
 		}
 		groups = width >> 4;
 		words = groups * height;
-		entry = calloc(1, sizeof(*entry) + words * (sharedMasks ? 4 : 9) * sizeof(uint16));
+		entry = calloc(1, sizeof(*entry) + words * (sharedMasks ? 4 : 5) * sizeof(uint16));
 		if (entry == NULL) {
 			Error("Out of memory for sidebar sprite %u\n", spriteID);
 			exit(1);
@@ -875,202 +303,12 @@ void GUI_Sidebar_Sprite(const uint8 *sprite, uint16 spriteID, int16 x, int16 y,
 			memset(s_opaqueSpriteMasks, 0xff, sizeof(s_opaqueSpriteMasks));
 		GUI_Sidebar_DecodeSprite(sprite, width, height, entry->data,
 		    sharedMasks ? NULL : entry->masks, opaque);
-		if (!sharedMasks)
-			Video_Atari_ExpandSpriteMasks(entry->data, entry->masks + words, entry->masks, width, height);
 		s_sprites[spriteID - SIDEBAR_SPRITE_FIRST] = entry;
 	}
-	groups = entry->width >> 4;
-	words = groups * entry->height;
 	masks = entry->masks;
 	pixels = entry->data;
 	height = entry->height;
 	assert(localX >= 0 && localY >= 0 && localY + height <= SIDEBAR_HEIGHT);
-	if (GUI_Sidebar_Assets()) {
-		uint16 phase = localX & 15;
-		uint16 visibleWidth = min(entry->width, SIDEBAR_WIDTH - localX);
-		VideoAtariSidebarBlit *code = entry->blits[phase];
-		if (code != NULL && entry->blitWidths[phase] != visibleWidth) {
-			Video_Atari_DisplayListFlush();
-			free(code);
-			code = NULL;
-		}
-		if (code == NULL) {
-			code = malloc(sizeof(*code));
-			if (code == NULL) {
-				Error("Out of memory for sidebar sprite command\n");
-				exit(1);
-			}
-			Video_Atari_CompileSidebarBlit(code, pixels,
-			    masks == s_opaqueSpriteMasks ? NULL : masks + words,
-			    entry->width, visibleWidth, height, phase);
-			entry->blits[phase] = code;
-			entry->blitWidths[phase] = visibleWidth;
-		}
-		if (!s_preparing)
-			Video_Atari_QueueSidebarBlit(code->words,
-			    s_dst + Video_Atari_PlanarOffset(s_stride, localX & ~15, localY));
-		return;
-	}
 	Video_Atari_BlitPlanarSprite(s_dst + localY * s_stride, s_stride, SIDEBAR_GROUPS,
 	    pixels, masks, entry->width, height, localX);
-}
-
-static void GUI_Sidebar_PrepareCaption(SidebarAsset *caption, const Widget *w,
-                                      uint16 stringID, int16 x, int16 y, uint8 colour)
-{
-	if (stringID == STR_NULL) return;
-	GUI_Sidebar_UseButtonCaption(*caption, w);
-	GUI_DrawText_Wrapper(String_Get_ByIndex(stringID), x, y, colour, 0, 0x121);
-	GUI_Sidebar_CaptionEnd();
-}
-
-static void GUI_Sidebar_PrepareBlank(SidebarAsset *caption, const Widget *w, int16 y)
-{
-	GUITextState text;
-
-	GUI_DrawText_Wrapper(NULL, 0, 0, 15, 0, 0x121);
-	GUI_TextState_Get(&text);
-	GUI_Sidebar_UseButtonCaption(*caption, w);
-	if (!GUI_Sidebar_Text("", w->offsetX + w->width / 2, y, text.colours)) {
-		Error("Unsupported sidebar percentage background\n");
-		exit(1);
-	}
-	GUI_Sidebar_CaptionEnd();
-}
-
-static void GUI_Sidebar_PrepareAssets(void)
-{
-	Widget *command, *repair, *cancel, *production, *portrait;
-	uint16 i, state;
-
-	command = GUI_Widget_Get_ByIndex(g_widgetLinkedListHead, 8);
-	repair = GUI_Widget_Get_ByIndex(g_widgetLinkedListHead, 4);
-	cancel = GUI_Widget_Get_ByIndex(g_widgetLinkedListHead, 7);
-	production = GUI_Widget_Get_ByIndex(g_widgetLinkedListHead, 5);
-	portrait = GUI_Widget_Get_ByIndex(g_widgetLinkedListHead, 6);
-	GUI_Sidebar_WidgetBorder(6, 0, false);
-	GUI_Sidebar_DamageGauge();
-	GUI_Sidebar_Separator();
-	GUI_Sidebar_UseCaption(g_sidebarCaptions.power);
-	GUI_DrawText_Wrapper(String_Get_ByIndex(STR_POWER_INFONEEDEDOUTPUT), 258, 88, 29, 0, 0x11);
-	GUI_Sidebar_CaptionEnd();
-	GUI_Sidebar_UseCaption(g_sidebarCaptions.starport);
-	GUI_DrawText_Wrapper(String_Get_ByIndex(STR_FRIGATE_INORBIT_ANDAWAITINGORDER), 258, 88, 29, 0, 0x11);
-	GUI_Sidebar_CaptionEnd();
-	for (i = 0; i < 3; i++) {
-		static const uint16 titles[] = { STR_TARGET, STR_MOVEMENT, STR_HARVEST };
-		GUI_Sidebar_UseCaption(g_sidebarCaptions.title[i]);
-		GUI_DrawText_Wrapper(String_Get_ByIndex(titles[i]), 288, 43, 29, 0, 0x111);
-		GUI_Sidebar_CaptionEnd();
-	}
-	for (state = 0; state < 2; state++) {
-		if (portrait != NULL) GUI_Sidebar_PortraitFrame(portrait, state);
-		if (production != NULL) {
-			Widget w = *production;
-			w.state.hover2 = state;
-			GUI_Sidebar_ButtonAsset(production, state);
-			for (i = STR_PLACE_IT; i <= STR_SABOTEUR; i++)
-				GUI_Sidebar_PrepareCaption(&g_sidebarCaptions.production[i - STR_PLACE_IT][state], &w, i,
-				    w.offsetX + w.width / 2, w.offsetY + w.height - 9, i == STR_PLACE_IT ? 239 : 15);
-			GUI_Sidebar_PrepareBlank(&g_sidebarCaptions.productionPercent[state], &w,
-			    w.offsetY + w.height - 9);
-			GUI_Sidebar_PrepareBlank(&g_sidebarCaptions.productionUpgradePercent[state], &w,
-			    w.offsetY + w.height - 19);
-		}
-		if (repair != NULL) {
-			Widget w = *repair;
-			w.state.hover2 = state;
-			GUI_Sidebar_PrepareCaption(&g_sidebarCaptions.repair[state], &w, STR_REPAIR,
-			    w.offsetX + w.width / 2, w.offsetY + 1, 239);
-		}
-	}
-	for (state = 0; state < 3; state++) {
-		Widget w = *command;
-		uint8 colour = state == 1 ? 6 : 15;
-		int16 x = command->offsetX + command->width / 2, y = command->offsetY + 1;
-		w.state.hover2 = state == 2;
-		for (i = 0; i < ACTION_MAX; i++)
-			GUI_Sidebar_PrepareCaption(&g_sidebarCaptions.action[i][state], &w,
-			    g_table_actionInfo[i].stringID, x, y, colour);
-		if (repair != NULL) {
-			w = *repair; w.state.hover2 = state == 2;
-			x = repair->offsetX + repair->width / 2; y = repair->offsetY + 1;
-			GUI_Sidebar_PrepareCaption(&g_sidebarCaptions.repairing[state], &w, STR_REPAIRING, x, y, colour);
-			GUI_Sidebar_PrepareCaption(&g_sidebarCaptions.upgrade[state], &w, STR_UPGRADE, x, y, colour);
-			GUI_Sidebar_PrepareCaption(&g_sidebarCaptions.upgrading[state], &w, STR_UPGRADING, x, y, colour);
-		}
-		if (cancel != NULL) {
-			w = *cancel; w.state.hover2 = state == 2;
-			GUI_Sidebar_PrepareCaption(&g_sidebarCaptions.cancel[state], &w, STR_CANCEL,
-			    cancel->offsetX + cancel->width / 2, cancel->offsetY + 1, colour);
-		}
-	}
-}
-
-static void GCC_OPTIMIZE_SIZE GUI_Sidebar_PrepareBank(void)
-{
-	GUITextState text, chunky;
-	const size_t stripBytes = SIDEBAR_WIDTH * SIDEBAR_HEIGHT;
-	bool borrowed;
-	const Widget *repair;
-
-	if (!Video_Atari_CursorDirect() || !Video_Atari_ViewportBlitter() ||
-	    GUI_Widget_Get_ByIndex(g_widgetLinkedListHead, 8) == NULL) return;
-	if (s_assetUsed != 0) return;
-
-	repair = GUI_Widget_Get_ByIndex(g_widgetLinkedListHead, 4);
-	GUI_TextState_Get(&text);
-	chunky = text;
-	chunky.planarTarget = NULL;
-	GUI_TextState_Set(&chunky);
-	GUI_Sidebar_Free();
-	s_assetPaletteGeneration = Video_Atari_GetPaletteGeneration();
-	s_capture = Video_Atari_BorrowModalScratch();
-	borrowed = s_capture != NULL;
-	if (!borrowed) s_capture = malloc(3 * stripBytes);
-	if (s_capture == NULL) {
-		Error("Out of memory for sidebar chunky workspace\n");
-		exit(1);
-	}
-	memset(s_capture, 0, stripBytes);
-	s_chrome = s_capture + stripBytes;
-	s_buttonTemplate = s_chrome + stripBytes;
-	s_template.ready = false;
-	/* Setup selects asset interception only; it never opens a live screen/list batch. */
-	s_active = s_batch = s_preparing = true;
-	GUI_DrawText_Wrapper(NULL, 0, 0, 15, 0, 0x11);
-	GUI_Sidebar_PrepareAssets();
-	s_active = s_batch = s_preparing = false;
-	for (uint16 band = 0; band < (repair != NULL ? 3 : 2); band++) {
-		uint16 top = band == 0 ? SIDEBAR_STATS_Y : band == 1 ? SIDEBAR_Y : repair->offsetY - 1;
-		uint16 height = band == 0 ? SIDEBAR_STATS_HEIGHT : band == 1 ? 51 - SIDEBAR_Y : repair->height + 2;
-
-		/* The full background is the first fragment; borrow its pixels. */
-		assert(s_sidebar.background.ready);
-		const uint16 *compiled = GUI_Sidebar_StoreAssetBlit(s_assetBank + (top - SIDEBAR_Y) * SIDEBAR_GROUPS * 4,
-		    NULL, SIDEBAR_WIDTH, height);
-		if (band == 0) s_statsBackgroundCode = compiled;
-		else if (band == 1) s_titleBackgroundCode = compiled;
-		else s_repairBackgroundCode = compiled;
-	}
-	if (borrowed) Video_Atari_ReleaseModalScratch();
-	else free(s_capture);
-	s_capture = NULL;
-	s_chrome = NULL;
-	s_buttonTemplate = NULL;
-	s_template.ready = false;
-	GUI_TextState_Set(&text);
-	/* Preparation has not replaced any pixels of the visible panel. */
-	s_valid = false;
-}
-
-void GUI_Sidebar_Preload(void)
-{
-	/* Lazy draws can prepare assets before the battlefield palette is installed.
-	 * Confirm the bank here, after the fade; subsequent modal returns reuse it. */
-	if (s_assetUsed != 0 && !s_assetPaletteConfirmed &&
-	    s_assetPaletteGeneration != Video_Atari_GetPaletteGeneration())
-		GUI_Sidebar_Free();
-	GUI_Sidebar_PrepareBank();
-	s_assetPaletteConfirmed = s_assetUsed != 0;
 }
