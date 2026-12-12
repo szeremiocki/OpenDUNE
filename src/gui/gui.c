@@ -4875,7 +4875,7 @@ static uint16 s_creditsPlanarDisplay[CREDITS_CACHE_WIDTH * CREDITS_CACHE_HEIGHT 
 static bool s_creditsPlanarDisplayReady;
 static uint16 s_creditsPlanarDisplayX, s_creditsPlanarDisplayY;
 
-void GUI_InitCreditsCache(void)
+void GCC_OPTIMIZE_SIZE GUI_InitCreditsCache(void)
 {
 	uint16 i;
 
@@ -4943,7 +4943,7 @@ static void GUI_DrawCreditsGlyph(uint8 *buffer, uint16 glyph, uint16 x, int16 y)
 }
 #endif
 
-static void GUI_BuildCreditsPlanarCache(uint16 paletteGeneration)
+static void GCC_OPTIMIZE_SIZE GUI_BuildCreditsPlanarCache(uint16 paletteGeneration)
 {
 	uint32 chunkyWords[16 * CREDITS_CACHE_GLYPH_SIZE / sizeof(uint32)] = {0};
 	uint8 *chunky = (uint8 *)chunkyWords;

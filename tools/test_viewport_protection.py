@@ -307,7 +307,6 @@ static unsigned metadataUpdates, cursorPrepares;
 #define ATARI_CPU_FOG_MASK
 #define max(a,b) ((a) > (b) ? (a) : (b))
 static uint16 s_viewportFogScreenMask[160][VIEWPORT_MAX_COLUMNS];
-static bool Video_Atari_Mono(void) { return false; }
 static bool s_viewportBlitter, g_videoDisplayListActive;
 static unsigned fogCopies;
 static void Video_Atari_CopyFogMaskRows(uint16 *dst, const uint16 *src,

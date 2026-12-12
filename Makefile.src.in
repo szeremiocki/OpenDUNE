@@ -45,6 +45,12 @@ COLD_OBJS := $(filter $(OBJS_C), \
 	crashlog/crashlog.o cutscene.o file.o ini.o inifile.o load.o save.o \
 	gui/editbox.o gui/mentat.o gui/security.o scenario.o string.o \
 	video/atari_cps.o wsa.o) $(filter saveload/%.o,$(OBJS_C))
+ifneq ($(filter -DATARI_ST_ONLY,$(CFLAGS)),)
+COLD_OBJS += $(filter $(OBJS_C), \
+	audio/driver.o audio/sound.o codec/format80.o config.o \
+	gui/glyph.o gui/sidebar.o gui/widget_click.o input/input.o input/mouse.o \
+	opendune.o pool/team.o script/script_native.o script/structure.o script/team.o sprites.o)
+endif
 endif
 
 # Check if we want to show what we are doing

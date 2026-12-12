@@ -455,7 +455,7 @@ extern void Video_Atari_QueueCpuSprite(const uint16 *pixels, const uint16 *masks
                                      uint16 groups, uint16 rows, uint16 stride, uint16 mono);
 extern void Video_Atari_QueueCpuFogSprite(const uint16 *pixels, const uint16 *masks, uint16 *dst,
                                         uint16 groups, uint16 rows, uint16 stride,
-                                        const uint16 *writable);
+                                        const uint16 *writable, uint16 mono);
 extern void Video_Atari_QueueCpuBullet(const uint16 *code, uint16 *dst);
 /* Returns the emitted size in words; NULL output measures without emitting. */
 extern uint16 Video_Atari_CompileCpuBullet(uint16 *code, const uint16 *pixels, const uint16 *masks,

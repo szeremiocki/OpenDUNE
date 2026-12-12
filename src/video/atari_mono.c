@@ -31,7 +31,7 @@ static uint16 Mono_ExpandOpacity(uint16 bits)
 	return bits | (bits << 1);
 }
 
-void Video_Atari_MonoPreparePackedLookup(AtariMonoPackedLookup *lookup,
+void GCC_OPTIMIZE_SIZE Video_Atari_MonoPreparePackedLookup(AtariMonoPackedLookup *lookup,
 	const AtariDitherLookup *dither, uint16 first, uint16 count, bool whiteIsOne)
 {
 	uint16 y, x, colour;
@@ -55,7 +55,7 @@ void Video_Atari_MonoPreparePackedLookup(AtariMonoPackedLookup *lookup,
 	}
 }
 
-void Video_Atari_MonoPrepareLookup(AtariMonoLookup *lookup,
+void GCC_OPTIMIZE_SIZE Video_Atari_MonoPrepareLookup(AtariMonoLookup *lookup,
 	const AtariDitherPattern patterns[256], bool whiteIsOne)
 {
 	uint16 y, x, colour;
@@ -75,7 +75,7 @@ void Video_Atari_MonoPrepareLookup(AtariMonoLookup *lookup,
 	}
 }
 
-void Video_Atari_MonoPackNative(const AtariDitherSource *source,
+void GCC_OPTIMIZE_SIZE Video_Atari_MonoPackNative(const AtariDitherSource *source,
 	const AtariMonoPackedLookup *lookup, uint16 *pixels, uint16 stride)
 {
 	uint16 row, words, full, tail;
@@ -122,7 +122,7 @@ void Video_Atari_MonoPackNative(const AtariDitherSource *source,
 	}
 }
 
-void Video_Atari_MonoPack(const AtariMonoSource *source,
+void GCC_OPTIMIZE_SIZE Video_Atari_MonoPack(const AtariMonoSource *source,
 	const AtariMonoLookup *lookup, const AtariMonoBitmap *target)
 {
 	uint16 row;
@@ -173,7 +173,7 @@ void Video_Atari_MonoPack(const AtariMonoSource *source,
 	}
 }
 
-void Video_Atari_MonoPackPens(const uint8 *pens, uint16 *pixels,
+void GCC_OPTIMIZE_SIZE Video_Atari_MonoPackPens(const uint8 *pens, uint16 *pixels,
 	uint16 width, uint16 height, uint16 srcStride, uint16 dstStride, bool whiteIsOne)
 {
 	uint16 row;
@@ -251,7 +251,7 @@ void Video_Atari_MonoOutline(uint16 *pixels, const uint16 *masks,
 	}
 }
 
-void Video_Atari_MonoComposeTile(const uint16 *pixels, const uint16 *masks,
+void GCC_OPTIMIZE_SIZE Video_Atari_MonoComposeTile(const uint16 *pixels, const uint16 *masks,
 	const uint16 *overlay, const uint16 *overlayMasks, uint16 *result, uint16 *resultMasks)
 {
 	uint16 row, word;
@@ -316,7 +316,7 @@ uint16 Video_Atari_MonoReadMask(const uint16 *masks, uint16 width,
 	return mask;
 }
 
-void Video_Atari_MonoMaskBitmap(uint16 *pixels, uint16 *expanded,
+void GCC_OPTIMIZE_SIZE Video_Atari_MonoMaskBitmap(uint16 *pixels, uint16 *expanded,
 	const uint16 *compact, uint16 width, uint16 height)
 {
 	uint16 row = height;
@@ -336,6 +336,71 @@ void Video_Atari_MonoMaskBitmap(uint16 *pixels, uint16 *expanded,
 	}
 }
 
+static inline uint32 Mono_BaseLong(const uint16 *row)
+{
+	return ((uint32)row[0] << 16) | row[1];
+}
+
+static inline void Mono_StoreBaseGroup(uint16 *upper, uint16 *lower, uint16 *opacity,
+                                      uint16 mask, uint32 top, uint32 bottom)
+{
+	if (mask != 0xffff) {
+		uint32 expanded = ((uint32)Mono_ExpandOpacity(mask >> 8) << 16) |
+		    Mono_ExpandOpacity(mask & 255);
+		top &= expanded;
+		bottom &= expanded;
+	}
+	*opacity = mask;
+	upper[0] = top >> 16;
+	upper[1] = top;
+	lower[0] = bottom >> 16;
+	lower[1] = bottom;
+}
+
+static void Mono_CopyBaseRows(uint16 *dst, uint16 *opacity, uint16 dstGroups,
+                              const uint16 *src, const uint16 *masks, uint16 groups,
+                              uint16 height, uint16 first, uint16 shift)
+{
+	const uint16 words = groups * 2, dstWords = dstGroups * 2;
+	const uint16 end = first + groups + (shift != 0);
+	uint16 row;
+
+	for (row = 0; row < height; row++) {
+		uint16 col, prevMask = 0;
+		uint32 prevTop = 0, prevBottom = 0;
+		for (col = 0; col < first; col++)
+			Mono_StoreBaseGroup(dst + col * 2, dst + dstWords + col * 2, opacity + col, 0, 0, 0);
+		for (; col < first + groups; col++) {
+			uint16 i = col - first;
+			uint16 mask = masks[i];
+			uint32 top = Mono_BaseLong(src + i * 2);
+			uint32 bottom = Mono_BaseLong(src + words + i * 2);
+			if (shift != 0) {
+				Mono_StoreBaseGroup(dst + col * 2, dst + dstWords + col * 2, opacity + col,
+				    (prevMask << (16 - shift)) | (mask >> shift),
+				    (prevTop << (32 - shift * 2)) | (top >> (shift * 2)),
+				    (prevBottom << (32 - shift * 2)) | (bottom >> (shift * 2)));
+				prevMask = mask;
+				prevTop = top;
+				prevBottom = bottom;
+			} else {
+				Mono_StoreBaseGroup(dst + col * 2, dst + dstWords + col * 2, opacity + col,
+				    mask, top, bottom);
+			}
+		}
+		if (shift != 0)
+			Mono_StoreBaseGroup(dst + col * 2, dst + dstWords + col * 2, opacity + col,
+			    prevMask << (16 - shift), prevTop << (32 - shift * 2),
+			    prevBottom << (32 - shift * 2));
+		for (col = end; col < dstGroups; col++)
+			Mono_StoreBaseGroup(dst + col * 2, dst + dstWords + col * 2, opacity + col, 0, 0, 0);
+		dst += dstWords * 2;
+		opacity += dstGroups;
+		src += words * 2;
+		masks += groups;
+	}
+}
+
 void Video_Atari_CopyMonoSpriteBase(uint16 *dstPixels, uint16 *dstMasks,
                                    uint16 dstWidth, uint16 dstHeight,
                                    const uint16 *pixels, const uint16 *masks,
@@ -348,6 +413,23 @@ void Video_Atari_CopyMonoSpriteBase(uint16 *dstPixels, uint16 *dstMasks,
 	int row;
 
 	assert(width != 0 && (width & 15) == 0 && dstWidth != 0 && (dstWidth & 15) == 0);
+	if (groups <= 2 && first >= 0 && end <= dstGroups &&
+	    y >= 0 && height != 0 && y + height <= dstHeight) {
+		uint16 before = y * dstGroups;
+		uint16 used = height * dstGroups;
+		uint16 after = dstHeight * dstGroups - before - used;
+		if (before != 0) {
+			memset(dstPixels, 0, before * 8);
+			memset(dstMasks, 0, before * 2);
+		}
+		Mono_CopyBaseRows(dstPixels + before * 4, dstMasks + before, dstGroups,
+		    pixels, masks, groups, height, first, (uint16)x & 15);
+		if (after != 0) {
+			memset(dstPixels + (before + used) * 4, 0, after * 8);
+			memset(dstMasks + before + used, 0, after * 2);
+		}
+		return;
+	}
 	if (y < 0 && -y < height) {
 		unsigned skip = -y;
 		pixels += skip * words * 2;

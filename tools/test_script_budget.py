@@ -81,6 +81,7 @@ static void Script_Error(const char *message, ...) {
     assert(message != NULL);
     errors++;
 }
+#define GCC_OPTIMIZE_SIZE
 /* PRODUCTION */
 /* REFERENCE */
 static ScriptInfo info, replacement;

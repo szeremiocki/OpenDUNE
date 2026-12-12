@@ -95,6 +95,7 @@ int main(void)
             "Video_Atari_ReleaseModalScratch", "Video_Atari_BeginRetainedModalPage",
             "Video_Atari_BeginModalPage", "Video_Atari_PrepareModalReturn"))
         run_harness(r"""
+#define GCC_OPTIMIZE_SIZE
 #include <assert.h>
 #include <stdint.h>
 #include <stdbool.h>
@@ -178,6 +179,7 @@ int main(void)
         production = "\n".join(function(source, name) for name in (
             "Video_Atari_FlipModalPage", "Video_Atari_BeginPageFlip", "Video_Atari_FlipPage"))
         run_harness(r"""
+#define GCC_OPTIMIZE_SIZE
 #include <assert.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -369,7 +371,7 @@ int main(void)
 """.replace("/* PRODUCTION */", production))
 
     def test_rows_and_masks(self):
-        source = (ROOT / "src/gui/gui.c").read_text()
+        source = (ROOT / "src/gui/gui.c").read_text().replace("GCC_OPTIMIZE_SIZE ", "")
         start = source.index("enum {\n\tCREDITS_CACHE_WIDTH")
         declarations = source[start:source.index("\nvoid GUI_InitCreditsCache", start)]
         declarations = declarations.replace("static uint16 s_creditsPlanarDisplayX, s_creditsPlanarDisplayY;\n", "")

@@ -300,7 +300,7 @@ queue_masked_rect:
 	move.l	(sp)+,a5
 	rts
 
-; Same ABI as QueueCpuSprite, with a fog mask pointer in place of mono.
+; Same ABI as QueueCpuSprite, with a fog mask pointer before mono.
 _Video_Atari_QueueCpuFogSprite:
 	move.l	a5,-(sp)
 	move.l	_g_videoDisplayListNext,a5
@@ -311,6 +311,9 @@ _Video_Atari_QueueCpuFogSprite:
 	move.l	a5,_g_videoDisplayListNext
 	move.l	(sp)+,a5
 	move.l	#fog_masked_rect_strided,d0
+	tst.w	34(sp)
+	beq.s	queue_masked_rect
+	move.l	#mono_fog_rect_strided,d0
 	bra.s	queue_masked_rect
 
 ; C ABI: cached code, destination. The routine uses a2 as its only input.
@@ -409,15 +412,16 @@ fog_masked_rect_strided:
 	dbra	d4,.row
 	rts
 
-; Mono uses the same commands and compact masks, but a group spans two
-; words on each physical row. a3/a4 track the lower source/screen row.
-mono_masked_rect_code:
-	move.w	d3,d7
-mono_masked_rect_strided:
-	move.w	d7,d6
-	sub.w	d3,d6
-	add.w	d6,d6
-	movea.w	d6,a6
+; A logical group spans one longword on each physical row.
+MONO_SPRITE_ROWS macro
+	ifne	\1
+	movea.l	a3,a6
+	else
+	move.w	d7,d0
+	sub.w	d3,d0
+	add.w	d0,d0
+	movea.w	d0,a6
+	endc
 	lsl.w	#2,d7
 	move.w	d3,d6
 	lsl.w	#2,d6
@@ -431,16 +435,22 @@ mono_masked_rect_strided:
 	lea	80(a2),a4
 	move.w	d3,d5
 .group:
-	tst.w	(a1)
+	move.w	(a1)+,d0
+	ifne	\1
+	and.w	(a6)+,d0
+	endc
 	beq.s	.empty
-	moveq	#0,d0
-	move.b	(a1)+,d0
+	ifne	\1
+	cmpi.w	#$ffff,d0
+	beq.s	.opaque
+	endc
+	moveq	#0,d1
+	move.b	d0,d1
+	add.w	d1,d1
+	lsr.w	#8,d0
 	add.w	d0,d0
 	move.w	(a5,d0.w),d0
 	swap	d0
-	moveq	#0,d1
-	move.b	(a1)+,d1
-	add.w	d1,d1
 	move.w	(a5,d1.w),d0
 	move.l	(a2),d2
 	move.l	(a0)+,d1
@@ -455,21 +465,48 @@ mono_masked_rect_strided:
 	eor.l	d1,d2
 	move.l	d2,(a4)+
 	bra.s	.next
+	ifne	\1
+.opaque:
+	move.l	(a0)+,(a2)+
+	move.l	(a3)+,(a4)+
+	bra.s	.next
+	endc
 .empty:
-	addq.l	#2,a1
 	addq.l	#4,a0
 	addq.l	#4,a3
 	addq.l	#4,a2
 	addq.l	#4,a4
 .next:
 	dbra	d5,.group
+	ifne	\1
+	; d3 is groups - 1, d7 is the physical source row size in bytes.
+	moveq	#38,d1
+	sub.w	d3,d1
+	sub.w	d3,d1
+	adda.w	d1,a6
+	move.w	d7,d1
+	lsr.w	#1,d1
+	sub.w	d3,d1
+	sub.w	d3,d1
+	subq.w	#2,d1
+	else
 	move.w	a6,d1
+	endc
 	adda.w	d1,a1
 	add.w	d1,d1
 	lea	(a3,d1.w),a0
 	lea	(a4,d6.w),a2
 	dbra	d4,.row
 	rts
+	endm
+
+mono_masked_rect_code:
+	move.w	d3,d7
+mono_masked_rect_strided:
+	MONO_SPRITE_ROWS 0
+
+mono_fog_rect_strided:
+	MONO_SPRITE_ROWS 1
 
 mono_opacity:
 mask_byte	set	0

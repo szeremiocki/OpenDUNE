@@ -3037,7 +3037,7 @@ extern void Video_Atari_CopyFogMaskRows(uint16 *dst, const uint16 *src, uint16 l
 
 static inline bool Video_Atari_UsesScreenFogMask(void)
 {
-	return !s_viewportBlitter && !Video_Atari_Mono();
+	return !s_viewportBlitter;
 }
 
 static void __attribute__((noinline)) Video_Atari_UpdateFogScreenCell(
@@ -3502,7 +3502,7 @@ static uint8 *Video_Atari_PlanarBase(void)
 	return (uint8 *)Logbase() + s_center_image_offset;
 }
 
-static void Video_Atari_SelectModalTarget(uint8 *page)
+static void GCC_OPTIMIZE_SIZE Video_Atari_SelectModalTarget(uint8 *page)
 {
 	Video_Atari_DisplayListFlush();
 	if (g_videoScrollPending) Video_Atari_FinishScroll();
@@ -3514,7 +3514,7 @@ static void Video_Atari_SelectModalTarget(uint8 *page)
 	Atari_SupervisorExec(Video_Atari_InitBlitterDestination);
 }
 
-static void Video_Atari_FlipModalPage(uint8 *page)
+static void GCC_OPTIMIZE_SIZE Video_Atari_FlipModalPage(uint8 *page)
 {
 	/* Program just after a frame boundary, then wait for the Shifter to
 	 * latch the complete address before returning. */
@@ -3549,25 +3549,25 @@ uint8 *Video_Atari_BorrowModalScratch(void)
 	return s_modalPage;
 }
 
-void Video_Atari_ReleaseModalScratch(void)
+void GCC_OPTIMIZE_SIZE Video_Atari_ReleaseModalScratch(void)
 {
 	assert(s_modalScratch);
 	s_modalScratch = false;
 }
 
-void Video_Atari_ForgetModalPage(void)
+void GCC_OPTIMIZE_SIZE Video_Atari_ForgetModalPage(void)
 {
 	s_modalRetained = ATARI_MODAL_NONE;
 }
 
-void Video_Atari_RetainModalPage(AtariModalPage owner)
+void GCC_OPTIMIZE_SIZE Video_Atari_RetainModalPage(AtariModalPage owner)
 {
 	assert(s_modalGameplayPage != NULL && s_planarBase == s_modalPage);
 	s_modalRetained = owner;
 	s_modalRetainedPalette = Video_Atari_GetPaletteGeneration();
 }
 
-bool Video_Atari_BeginRetainedModalPage(AtariModalPage owner, bool *reused)
+bool GCC_OPTIMIZE_SIZE Video_Atari_BeginRetainedModalPage(AtariModalPage owner, bool *reused)
 {
 	*reused = false;
 	if (s_modalPage == NULL || s_modalGameplayPage != NULL || s_modalScratch) return false;
@@ -3584,13 +3584,13 @@ bool Video_Atari_BeginRetainedModalPage(AtariModalPage owner, bool *reused)
 	return true;
 }
 
-bool Video_Atari_BeginModalPage(void)
+bool GCC_OPTIMIZE_SIZE Video_Atari_BeginModalPage(void)
 {
 	bool reused;
 	return Video_Atari_BeginRetainedModalPage(ATARI_MODAL_NONE, &reused);
 }
 
-void Video_Atari_ShowModalPage(bool forceSlide)
+void GCC_OPTIMIZE_SIZE Video_Atari_ShowModalPage(bool forceSlide)
 {
 	Video_Atari_DisplayListFlush();
 	if (g_videoScrollPending) Video_Atari_FinishScroll();
@@ -3626,13 +3626,13 @@ void Video_Atari_FlipPage(void)
 }
 
 /* Retarget drawing without revealing the gameplay page. */
-void Video_Atari_PrepareModalReturn(void)
+void GCC_OPTIMIZE_SIZE Video_Atari_PrepareModalReturn(void)
 {
 	assert(s_modalGameplayPage != NULL);
 	Video_Atari_SelectModalTarget(s_modalGameplayPage);
 }
 
-void Video_Atari_EndModalPage(void)
+void GCC_OPTIMIZE_SIZE Video_Atari_EndModalPage(void)
 {
 	Video_Atari_SelectModalTarget(s_modalGameplayPage);
 	GFX_Screen_SetClean(SCREEN_0);
@@ -5939,13 +5939,14 @@ void Video_Atari_PresentCachedCpuSprite(const uint16 *pixels, const uint16 *mask
 #ifdef ATARI_CPU_FOG_MASK
 	if (g_videoDisplayListActive && s_spriteHighlightEffect == 0) {
 		bool fog = Video_Atari_ViewportProtectionOverlap(x, y, width, height);
-		if ((!fog || (!s_viewportBlitter && !Video_Atari_Mono())) &&
+		if ((!fog || Video_Atari_UsesScreenFogMask()) &&
 		    !Video_Atari_PlanarOverlaysOverlap(base, x, y, width, height)) {
 			uint16 *dst = (uint16 *)base + (uint32)y * 80 + (x >> 4) * Video_Atari_GroupWords();
 			if (fog) {
 				Video_Atari_DisplayListCheck(VIDEO_ATARI_DISPLAY_CPU_FOG_SPRITE_BYTES);
 				Video_Atari_QueueCpuFogSprite(pixels, masks, dst, width >> 4, height,
-				    sourceWidth >> 4, &s_viewportFogScreenMask[y - 40][x >> 4]);
+				    sourceWidth >> 4, &s_viewportFogScreenMask[y - 40][x >> 4],
+				    Video_Atari_Mono());
 			} else {
 				Video_Atari_DisplayListCheck(VIDEO_ATARI_DISPLAY_CPU_SPRITE_BYTES);
 				Video_Atari_QueueCpuSprite(pixels, masks, dst, width >> 4, height, sourceWidth >> 4,

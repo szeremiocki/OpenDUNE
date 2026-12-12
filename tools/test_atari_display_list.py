@@ -569,7 +569,7 @@ int main(void) {
                     # Two overlapping commands exercise stream continuation and ordering.
                     for offset in (0, 16):
                         call("_Video_Atari_QueueCpuFogSprite", pixels + offset + 8, opacity + offset // 4 + 2,
-                             screen + col * 8, 2, 3, 4, writable + col * 2)
+                             screen + col * 8, 2, 3, 4, writable + col * 2, 0)
                         for row in range(3):
                             for group in range(2):
                                 dest = row * 80 + (col + group) * 4
@@ -582,6 +582,43 @@ int main(void) {
                     cpu.mem_write(stream + 84, b"\x4e\x75")
                     call("_Video_Atari_RunDisplayList", stream)
                     self.assertEqual(cpu.mem_read(screen, 480), struct.pack(">240H", *expected))
+
+            source_masks = (0xffff, 0x96a5, 0, 0xffff, 0xffff, 0x3c8f)
+            fog_rows = [(0xffff, 0x33cc), (0xffff, 0), (0x0ff0, 0xc3f0)]
+            cpu.mem_write(opacity, struct.pack(">9H", 0, *source_masks[:2], 0,
+                                              *source_masks[2:4], 0, *source_masks[4:]))
+            fog = [0x1234] * 60
+            for row, pair in enumerate(fog_rows):
+                fog[row * 20 + 17:row * 20 + 19] = pair
+            cpu.mem_write(writable, struct.pack(">60H", *fog))
+            for masked in (False, True):
+                with self.subTest(mono_fog=masked):
+                    expected = [0xa35c] * 240
+                    cpu.mem_write(screen, struct.pack(">240H", *expected))
+                    cpu.mem_write(next_ptr, struct.pack(">I", stream))
+                    args = (pixels + 4, opacity + 2, screen + 17 * 4, 2, 3, 3)
+                    if masked:
+                        call("_Video_Atari_QueueCpuFogSprite", *args, writable + 17 * 2, 1)
+                    else:
+                        call("_Video_Atari_QueueCpuSprite", *args, 1)
+                    end = int.from_bytes(cpu.mem_read(next_ptr, 4), "big")
+                    cpu.mem_write(end, b"\x4e\x75")
+                    cpu.ctl_remove_cache(stream, end + 2)
+                    call("_Video_Atari_RunDisplayList", stream)
+                    for row in range(3):
+                        for group in range(2):
+                            mask = source_masks[row * 2 + group]
+                            if masked:
+                                mask &= fog_rows[row][group]
+                            for half in range(2):
+                                for x in range(16):
+                                    if not mask & (0x8000 >> x):
+                                        continue
+                                    dst = (row * 2 + half) * 40 + (17 + group) * 2 + x // 8
+                                    src = (row * 2 + half) * 6 + (1 + group) * 2 + x // 8
+                                    bits = 0xc000 >> (2 * (x % 8))
+                                    expected[dst] = (expected[dst] & ~bits) | (words[src] & bits)
+                    self.assertEqual(bytes(cpu.mem_read(screen, 480)), struct.pack(">240H", *expected))
 
             original = bytes((i * 53 + i // 40) & 255 for i in range(240))
             for cols in (14, 19):

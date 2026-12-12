@@ -156,7 +156,7 @@ const ScriptFunction g_scriptFunctionsTeam[SCRIPT_FUNCTIONS_COUNT] = {
  * Show a script error with additional information (Type, Index, ..).
  * @param error The error to show.
  */
-static void Script_Error(const char *error, ...)
+static void GCC_OPTIMIZE_SIZE Script_Error(const char *error, ...)
 {
 	static const char *l_types[4] = { "Unit", "Structure", "Team", "Unknown" };
 	const char *type = l_types[3];
@@ -582,7 +582,7 @@ bool Script_RunNativeFallback(ScriptEngine *script, uint16 budget, bool stopOnDe
 	return Script_RunInternal(script, budget, stopOnDelay);
 }
 
-bool Script_NativeError(ScriptEngine *script, uint16 opcode, uint16 parameter)
+bool GCC_OPTIMIZE_SIZE Script_NativeError(ScriptEngine *script, uint16 opcode, uint16 parameter)
 {
 	if (opcode == 32) {
 		Script_Error("Script instruction outside DATA");
@@ -644,7 +644,7 @@ void Script_LoadAsSubroutine(ScriptEngine *script, uint8 typeID)
  *
  * @param scriptInfo The scriptInfo to clear.
  */
-void Script_ClearInfo(ScriptInfo *scriptInfo)
+void GCC_OPTIMIZE_SIZE Script_ClearInfo(ScriptInfo *scriptInfo)
 {
 	if (scriptInfo == NULL) return;
 
@@ -671,7 +671,7 @@ void Script_ClearInfo(ScriptInfo *scriptInfo)
  * @param functions Pointer to the functions to call via script.
  * @param data Pointer to preallocated space to load data.
  */
-uint16 Script_LoadFromFile(const char *filename, ScriptInfo *scriptInfo, const ScriptFunction *functions, uint8 *data)
+uint16 GCC_OPTIMIZE_SIZE Script_LoadFromFile(const char *filename, ScriptInfo *scriptInfo, const ScriptFunction *functions, uint8 *data)
 {
 	uint32 total = 0;
 	uint32 length = 0;

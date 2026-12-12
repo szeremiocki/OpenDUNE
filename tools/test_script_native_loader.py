@@ -387,7 +387,7 @@ int main(void) {
             for stats in (False, True):
                 with self.subTest(stats=stats):
                     subprocess.run([*compiler, "-std=c99", "-O2", "-Wall", "-Wextra",
-                                    "-Werror", "-DTOS", *flags,
+                                    "-Werror", "-DTOS", "-DGCC_OPTIMIZE_SIZE=", *flags,
                                     *(["-DSCRIPT_NATIVE_PAIR_STATS"] if stats else []),
                                     str(c_file), "-o", str(binary)], check=True)
                     subprocess.run([str(binary)], check=True)
