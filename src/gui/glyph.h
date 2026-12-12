@@ -33,6 +33,12 @@ extern uint16 GUI_Glyph_LineAtY(const Font *font, const uint8 colours[16], const
                                uint16 maxGroups, uint16 rows, uint16 *planes, uint16 planeStride,
                                uint16 *masks, uint16 maskStride, uint16 originY);
 extern bool GUI_Glyph_Usable(const Font *font);
+
+/* Viewport messages use an immutable key with fixed style and position. */
+enum { GUI_GLYPH_VIEWPORT_WIDTH = 240 };
+extern bool GUI_Glyph_PresentViewportMessage(const char *key);
+extern bool GUI_Glyph_CacheViewportMessage(const char *key, const Font *font, const uint8 colours[16],
+                                           const char *string, int16 left, int16 top);
 #endif
 
 #endif

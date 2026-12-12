@@ -467,7 +467,7 @@ static void GUI_Widget_Undraw(Widget *w, uint8 colour)
 	}
 }
 
-static void GUI_Window_Create(WindowDesc *desc)
+static void GCC_OPTIMIZE_SIZE GUI_Window_Create(WindowDesc *desc)
 {
 	uint8 i;
 	bool planar = false;
@@ -630,7 +630,7 @@ static void GUI_Window_AlignPlanar(const WindowDesc *desc)
 }
 #endif
 
-static bool GUI_Window_BackupScreen(WindowDesc *desc)
+static bool GCC_OPTIMIZE_SIZE GUI_Window_BackupScreen(WindowDesc *desc)
 {
 	uint8 *buffer;
 
@@ -812,7 +812,7 @@ static bool GUI_YesNo(uint16 stringID)
 
 	return ret;
 }
-static bool GUI_Widget_SaveLoad(bool save, bool *loadAttempted);
+static bool GCC_OPTIMIZE_SIZE GUI_Widget_SaveLoad(bool save, bool *loadAttempted);
 
 /**
  * Handles Click event for "Options" button.
@@ -820,7 +820,7 @@ static bool GUI_Widget_SaveLoad(bool save, bool *loadAttempted);
  * @param w The widget.
  * @return False, always.
  */
-bool GUI_Widget_Options_Click(Widget *w)
+bool GCC_OPTIMIZE_SIZE GUI_Widget_Options_Click(Widget *w)
 {
 	WindowDesc *desc = &g_optionsWindowDesc;
 	Widget *optionsButton = w;
@@ -1101,7 +1101,7 @@ static void UpdateArrows(bool save, bool force)
 }
 
 #ifdef TOS
-static bool GUI_SaveLoad_MeasureCaptions(Widget *list, uint16 widths[5])
+static bool GCC_OPTIMIZE_SIZE GUI_SaveLoad_MeasureCaptions(Widget *list, uint16 widths[5])
 {
 	for (uint16 i = 0; i < 5; i++) {
 		const Widget *slot = &g_table_windowWidgets[i];
@@ -1127,7 +1127,7 @@ static bool GUI_SaveLoad_MeasureCaptions(Widget *list, uint16 widths[5])
 	return true;
 }
 
-static void GUI_SaveLoad_RepaintCaptions(const uint16 widths[5])
+static void GCC_OPTIMIZE_SIZE GUI_SaveLoad_RepaintCaptions(const uint16 widths[5])
 {
 	GUI_Mouse_Hide_Safe();
 	Video_Atari_CursorEraseHidden();
@@ -1146,7 +1146,7 @@ static void GUI_SaveLoad_RepaintCaptions(const uint16 widths[5])
 }
 #endif
 
-static void GUI_SaveLoad_Scroll(Widget *list, uint16 base, bool save)
+static void GCC_OPTIMIZE_SIZE GUI_SaveLoad_Scroll(Widget *list, uint16 base, bool save)
 {
 #ifdef TOS
 	if (Video_Atari_CursorDirect() && GFX_Screen_IsActive(SCREEN_0)) {
@@ -1171,7 +1171,7 @@ static void GUI_SaveLoad_Scroll(Widget *list, uint16 base, bool save)
 	GUI_Widget_DrawAll(list);
 }
 
-static bool GUI_Widget_SaveLoad(bool save, bool *loadAttempted)
+static bool GCC_OPTIMIZE_SIZE GUI_Widget_SaveLoad(bool save, bool *loadAttempted)
 {
 	WindowDesc *desc = &g_saveLoadWindowDesc;
 	bool loop;
@@ -1519,7 +1519,7 @@ bool GUI_Production_Up_Click(Widget *w)
 	return true;
 }
 
-static void GUI_Purchase_ShowInvoice(void)
+static void GCC_OPTIMIZE_SIZE GUI_Purchase_ShowInvoice(void)
 {
 	Widget *w = g_widgetInvoiceTail;
 	Screen oldScreenID;

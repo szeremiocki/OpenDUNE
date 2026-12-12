@@ -117,8 +117,9 @@ int main(void) {
     def test_retained_page_matches_factory_type_and_current_catalog(self):
         source = (ROOT / "src/gui/gui.c").read_text()
         start = source.index("typedef struct FactoryPageKey")
-        end = source.index("static bool GUI_FactoryWindow_MatchPage", start)
-        production = source[start:end] + function(source, "GUI_FactoryWindow_MatchPage")
+        match_page = function(source, "GUI_FactoryWindow_MatchPage")
+        end = source.index(match_page, start)
+        production = source[start:end] + match_page
         run_harness(r"""
 #include <assert.h>
 #include <string.h>
@@ -673,7 +674,7 @@ int main(void) {
             ):
                 binary = Path(directory) / name
                 subprocess.run(
-                    compiler + ["-std=c17", "-O1", "-g", "-Wall", "-Wextra",
+                    compiler + ["-std=c17", "-DGCC_OPTIMIZE_SIZE=", "-O1", "-g", "-Wall", "-Wextra",
                                 "-Werror", "-fsanitize=address,undefined",
                                 "-fno-pie", "-no-pie"] +
                     flags + [str(source), "-o", str(binary)],

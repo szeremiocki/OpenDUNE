@@ -108,7 +108,6 @@ static uint16 s_textFontFlags = -1, s_textStyleFlags = -1;
 
 #ifdef TOS
 static uint16 *s_planarTarget;
-static bool s_textPlanarAllowed;
 
 void GUI_TextState_Get(GUITextState *state)
 {
@@ -118,7 +117,6 @@ void GUI_TextState_Get(GUITextState *state)
 	state->fontFlags = s_textFontFlags;
 	state->styleFlags = s_textStyleFlags;
 	state->planarTarget = s_planarTarget;
-	state->planarAllowed = s_textPlanarAllowed;
 }
 
 void GUI_TextState_Set(const GUITextState *state)
@@ -129,7 +127,6 @@ void GUI_TextState_Set(const GUITextState *state)
 	s_textFontFlags = state->fontFlags;
 	s_textStyleFlags = state->styleFlags;
 	s_planarTarget = state->planarTarget;
-	s_textPlanarAllowed = state->planarAllowed;
 }
 #endif
 static ClippingArea g_clipping = { 0, 0, SCREEN_WIDTH - 1, SCREEN_HEIGHT - 1 };
@@ -821,7 +818,7 @@ static void GUI_RenderGlyph(const FontChar *fc, uint8 *screen, uint16 x, uint16 
 }
 
 #ifdef TOS
-/* Unsupported whole-line cache cases still queue persistent, phase-baked glyphs. */
+/* Use persistent scratch because the display list can retain the glyph. */
 static void GUI_TextPlanar_PresentGlyph(const uint8 *src, uint16 width, uint16 height,
                                        uint16 x, uint16 y)
 {
@@ -831,6 +828,7 @@ static void GUI_TextPlanar_PresentGlyph(const uint8 *src, uint16 width, uint16 h
 	uint16 groups = alignedWidth >> 4, row, col;
 
 	assert(width <= 32 && height <= 32);
+	if (width == 0 || height == 0) return;
 	Video_Atari_DisplayListFlush();
 	memset(chunky.bytes, 0, (size_t)alignedWidth * height);
 	memset(masks, 0, (size_t)groups * height * sizeof(*masks));
@@ -858,7 +856,7 @@ static void GUI_TextPlanar_PresentGlyph(const uint8 *src, uint16 width, uint16 h
  * @param x The most left position where to draw the string.
  * @param y The most top position where to draw the string.
  */
-static void GUI_DrawChar(unsigned char c, uint16 x, uint16 y)
+static void GUI_DrawChar(unsigned char c, uint16 x, uint16 y, bool viewportMessage)
 {
 	uint8 *screen;
 
@@ -867,6 +865,9 @@ static void GUI_DrawChar(unsigned char c, uint16 x, uint16 y)
 	uint16 remainingWidth;
 	uint16 startX = x;
 	uint16 startY = y;
+#if !defined(TOS) || defined(ATARI_ST_ONLY)
+	VARIABLE_NOT_USED(viewportMessage);
+#endif
 #ifdef TOS
 	/* EXPERIMENT: sized generously above any font this codebase actually
 	 * loads (6p/8p UI fonts, the larger intro font); guarded by the size
@@ -929,16 +930,7 @@ static void GUI_DrawChar(unsigned char c, uint16 x, uint16 y)
 	           fc->width <= 32 && g_fontCurrent->height <= 32;
 
 	if (toPlanar) {
-		/* Write into a small private scratch buffer instead of SCREEN_0.
-		 * SCREEN_0 is not reliably maintained any more (most writers skip
-		 * it entirely), so "leave this byte untouched" can no longer mean
-		 * "transparent, background shows through" -- the byte could be
-		 * stale garbage. A freshly zeroed private buffer restores that
-		 * guarantee: 0 really does mean "not drawn here" for
-		 * Video_Atari_PresentChunkyTransparent() below, which merges only
-		 * the non-zero (opaque) pixels into the planar screen and leaves
-		 * every other pixel alone -- no dirty mark needed either, since
-		 * the merge already happened. */
+		/* Zero marks untouched pixels in the glyph's opacity mask. */
 		memset(glyphBuf, 0, (size_t)fc->width * g_fontCurrent->height);
 		screen = glyphBuf;
 		x = 0;
@@ -962,35 +954,22 @@ static void GUI_DrawChar(unsigned char c, uint16 x, uint16 y)
 
 #ifdef TOS
 	if (toPlanar) {
-		if (s_textPlanarAllowed && g_videoDisplayListActive) {
+#ifdef ATARI_ST_ONLY
+		GUI_TextPlanar_PresentGlyph(glyphBuf, fc->width, g_fontCurrent->height, startX, startY);
+#else
+		if (viewportMessage && g_videoDisplayListActive) {
 			GUI_TextPlanar_PresentGlyph(glyphBuf, fc->width, g_fontCurrent->height, startX, startY);
 		} else {
 			Video_Atari_PresentChunkyTransparent(glyphBuf, fc->width,
 			                                     startX, startY, fc->width, g_fontCurrent->height);
 		}
+#endif
 	}
 #endif
 	return;
 }
 
 #ifdef TOS
-#define TEXT_PLANAR_ENTRIES 4
-#define TEXT_PLANAR_STRIP_WIDTH 80
-#define TEXT_PLANAR_STRIP_WORDS (TEXT_PLANAR_STRIP_WIDTH / 16 * TEXT_PLANAR_HEIGHT * 5)
-#define TEXT_PLANAR_MAX_WIDTH 240
-#define TEXT_PLANAR_HEIGHT 16
-
-typedef struct TextPlanarEntry {
-	const char *text; /* key: String_Get_ByIndex() pointers are stable after String_Init() */
-	uint16 x, top, width, height;
-	/* Per strip: native pixels, then one logical opacity word per group. */
-	uint16 store[TEXT_PLANAR_MAX_WIDTH / 16 * TEXT_PLANAR_HEIGHT * 5];
-} TextPlanarEntry;
-
-static TextPlanarEntry s_textPlanar[TEXT_PLANAR_ENTRIES];
-static uint16 s_textPlanarNext;
-static const char *s_textPlanarKey;
-
 static bool GUI_TextPlanar_Usable(void)
 {
 	return GFX_Screen_IsActive(SCREEN_0) && Video_Atari_CursorDirect() && !GUI_Sidebar_Active() && s_planarTarget == NULL;
@@ -1033,89 +1012,6 @@ static bool GUI_DrawTextPlanarLive(const char *string, uint16 left, uint16 top)
 	return true;
 }
 
-static void GUI_TextPlanar_Present(const TextPlanarEntry *entry)
-{
-	uint16 i, strips = (entry->width + TEXT_PLANAR_STRIP_WIDTH - 1) / TEXT_PLANAR_STRIP_WIDTH;
-
-	for (i = 0; i < strips; i++) {
-		uint16 stripWidth = min(TEXT_PLANAR_STRIP_WIDTH, entry->width - i * TEXT_PLANAR_STRIP_WIDTH);
-		const uint16 *pixels = entry->store + i * TEXT_PLANAR_STRIP_WORDS;
-
-		Video_Atari_PresentPlanarText(pixels, pixels + (stripWidth >> 4) * entry->height * 4,
-		                              stripWidth, entry->height, entry->x + i * TEXT_PLANAR_STRIP_WIDTH, entry->top);
-	}
-}
-
-/* Builds the planar image of the viewport message and presents it. The slot is keyed by
- * s_textPlanarKey, the original message pointer: unlike the formatted copy that reaches
- * GUI_DrawText(), it points into the string table, which is never written after String_Init(). */
-static bool GUI_DrawTextPlanarCached(const char *string, int16 left, int16 top)
-{
-	static struct {
-		uint16 pixels[TEXT_PLANAR_MAX_WIDTH / 16 * TEXT_PLANAR_HEIGHT * 4];
-		uint16 masks[TEXT_PLANAR_MAX_WIDTH / 16 * TEXT_PLANAR_HEIGHT];
-	} canvas;
-	const Font *font = g_fontCurrent;
-	TextPlanarEntry *entry, *victim;
-	uint16 i, height, strips;
-
-	if (!s_textPlanarAllowed || !GUI_TextPlanar_Usable()) return false;
-	height = font->height;
-	if (height == 0 || height > TEXT_PLANAR_HEIGHT || !GUI_Glyph_Usable(font) || left < 0 || top < 40 || top + height > 200) return false;
-
-	{
-		const char *s;
-		uint16 phase = left & 15, x = phase, extent = phase, count = 0, width;
-
-		for (s = string; *s != '\0'; s++) {
-			const FontChar *fc = &font->chars[(unsigned char)*s];
-			int advance = (int)fc->width + g_fontCharOffset;
-
-			if (*s == '\n' || *s == '\r' || advance < 0) return false;
-			if (fc->data != NULL) {
-				if (++count > GLYPH_MAX_CHARS) return false;
-				if (x + fc->width > extent) extent = x + fc->width;
-			}
-			x += advance;
-			if (x > 240) return false;
-		}
-		if (extent == phase || (left & ~15) + ((extent + 15) & ~15) > TEXT_PLANAR_MAX_WIDTH) return false;
-		memset(canvas.masks, 0, sizeof(canvas.masks));
-		width = GUI_Glyph_Line(font, g_colours, string, phase, TEXT_PLANAR_MAX_WIDTH / 16, height, canvas.pixels,
-		                       TEXT_PLANAR_MAX_WIDTH / 4, canvas.masks, TEXT_PLANAR_MAX_WIDTH / 16);
-		if (width == 0 || width == GLYPH_LINE_UNSUPPORTED) return false;
-		width *= 16;
-
-		victim = &s_textPlanar[s_textPlanarNext];
-		if (victim->text != NULL) Video_Atari_DisplayListFlush();
-		s_textPlanarNext = (s_textPlanarNext + 1) % TEXT_PLANAR_ENTRIES;
-
-		strips = (width + TEXT_PLANAR_STRIP_WIDTH - 1) / TEXT_PLANAR_STRIP_WIDTH;
-		for (i = 0; i < strips; i++) {
-			uint16 stripWidth = min(TEXT_PLANAR_STRIP_WIDTH, width - i * TEXT_PLANAR_STRIP_WIDTH);
-			uint16 groups = stripWidth >> 4, row;
-			uint16 *pixels = victim->store + i * TEXT_PLANAR_STRIP_WORDS;
-			uint16 *masks = pixels + groups * height * 4;
-			const uint16 firstGroup = i * (TEXT_PLANAR_STRIP_WIDTH >> 4);
-
-			Video_Atari_CopyPlanar(pixels, groups * 4, 0, 0,
-			    canvas.pixels, TEXT_PLANAR_MAX_WIDTH / 4, firstGroup * 16, 0, stripWidth, height);
-			for (row = 0; row < height; row++) {
-				memcpy(masks + row * groups, canvas.masks + row * (TEXT_PLANAR_MAX_WIDTH / 16) + firstGroup,
-				       (size_t)groups * sizeof(uint16));
-			}
-		}
-		victim->text = s_textPlanarKey;
-		victim->x = left & ~15;
-		victim->top = top;
-		victim->width = width;
-		victim->height = height;
-		entry = victim;
-	}
-
-	GUI_TextPlanar_Present(entry);
-	return true;
-}
 #endif
 
 /**
@@ -1127,7 +1023,8 @@ static bool GUI_DrawTextPlanarCached(const char *string, int16 left, int16 top)
  * @param fgColour The foreground colour of the text.
  * @param bgColour The background colour of the text.
  */
-void GUI_DrawText(const char *string, int16 left, int16 top, uint8 fgColour, uint8 bgColour)
+static void GUI_DrawTextInternal(const char *string, int16 left, int16 top, uint8 fgColour, uint8 bgColour,
+                                 const char *viewportKey)
 {
 	uint8 colours[2];
 	uint16 x;
@@ -1159,7 +1056,8 @@ void GUI_DrawText(const char *string, int16 left, int16 top, uint8 fgColour, uin
 	if (g_sidebarChunkyCapture == NULL) {
 		if (GUI_Sidebar_Active()) {
 			if (GUI_Sidebar_Text(string, left, top, g_colours)) return;
-		} else if (GUI_DrawTextPlanarCached(string, left, top)) return;
+		} else if (viewportKey != NULL && GUI_TextPlanar_Usable() &&
+		           GUI_Glyph_CacheViewportMessage(viewportKey, g_fontCurrent, g_colours, string, left, top)) return;
 		if (s_planarTarget != NULL && GUI_PlanarTarget_Line(string, left, top)) return;
 		if (GUI_DrawTextPlanarLive(string, left, top)) return;
 	}
@@ -1190,14 +1088,19 @@ void GUI_DrawText(const char *string, int16 left, int16 top, uint8 fgColour, uin
 		if (g_sidebarChunkyCapture == NULL && bgColour == 0) {
 			/* A wrapped line still uses native glyphs when the whole run did not fit. */
 			const char glyph[2] = { *s, '\0' };
-			if (!GUI_DrawTextPlanarLive(glyph, x, y)) GUI_DrawChar(*s, x, y);
+			if (!GUI_DrawTextPlanarLive(glyph, x, y)) GUI_DrawChar(*s, x, y, viewportKey != NULL);
 		} else
 #endif
-			GUI_DrawChar(*s, x, y);
+			GUI_DrawChar(*s, x, y, viewportKey != NULL);
 
 		x += width;
 		s++;
 	}
+}
+
+void GUI_DrawText(const char *string, int16 left, int16 top, uint8 fgColour, uint8 bgColour)
+{
+	GUI_DrawTextInternal(string, left, top, fgColour, bgColour, NULL);
 }
 
 /**
@@ -1220,7 +1123,8 @@ void GUI_DrawText(const char *string, int16 left, int16 top, uint8 fgColour, uin
  * 0x0100 : align center
  * 0x0200 : align right
  */
-void GUI_DrawText_Wrapper(const char *string, int16 left, int16 top, uint8 fgColour, uint8 bgColour, int flags, ...)
+static void GUI_DrawTextWrapped(const char *string, int16 left, int16 top, uint8 fgColour, uint8 bgColour,
+                                int flags, va_list *args, const char *viewportKey)
 {
 	char textBuffer[240];
 	const char *text = textBuffer;
@@ -1282,15 +1186,9 @@ void GUI_DrawText_Wrapper(const char *string, int16 left, int16 top, uint8 fgCol
 	if (flags == 0x121 && GUI_Sidebar_DrawButtonCaption(left, top, fgColour, bgColour)) return;
 #endif
 
-	if (strchr(string, '%') == NULL && strlen(string) < sizeof(textBuffer)) {
-		text = string;
-	} else {
-		va_list ap;
-
-		va_start(ap, flags);
-		vsnprintf(textBuffer, sizeof(textBuffer), string, ap);
-		va_end(ap);
-	}
+	if (args != NULL && (strchr(string, '%') != NULL || strlen(string) >= sizeof(textBuffer)))
+		vsnprintf(textBuffer, sizeof(textBuffer), string, *args);
+	else text = string;
 
 	switch (flags & 0x0F00) {
 		case 0x100:
@@ -1302,7 +1200,16 @@ void GUI_DrawText_Wrapper(const char *string, int16 left, int16 top, uint8 fgCol
 			break;
 	}
 
-	GUI_DrawText(text, left, top, fgColour, bgColour);
+	GUI_DrawTextInternal(text, left, top, fgColour, bgColour, viewportKey);
+}
+
+void GUI_DrawText_Wrapper(const char *string, int16 left, int16 top, uint8 fgColour, uint8 bgColour, int flags, ...)
+{
+	va_list args;
+
+	va_start(args, flags);
+	GUI_DrawTextWrapped(string, left, top, fgColour, bgColour, flags, &args, NULL);
+	va_end(args);
 }
 
 #ifdef TOS
@@ -1310,21 +1217,9 @@ void GUI_DrawText_Wrapper(const char *string, int16 left, int16 top, uint8 fgCol
  * is safe because the caller always passes the same position, flags and colours for a given string. */
 void GUI_DrawText_Planar(const char *string, int16 left, int16 top, uint8 fgColour, uint8 bgColour, int flags)
 {
-	uint16 i;
+	if (string != NULL && GUI_TextPlanar_Usable() && GUI_Glyph_PresentViewportMessage(string)) return;
 
-	if (string != NULL && GUI_TextPlanar_Usable()) {
-		for (i = 0; i < TEXT_PLANAR_ENTRIES; i++) {
-			if (s_textPlanar[i].text == string) {
-				GUI_TextPlanar_Present(&s_textPlanar[i]);
-				return;
-			}
-		}
-	}
-
-	s_textPlanarKey = string;
-	s_textPlanarAllowed = true;
-	GUI_DrawText_Wrapper(string, left, top, fgColour, bgColour, flags);
-	s_textPlanarAllowed = false;
+	GUI_DrawTextWrapped(string, left, top, fgColour, bgColour, flags, NULL, string);
 }
 #endif
 
@@ -2156,8 +2051,8 @@ bool GUI_ViewportSpriteCacheReady(void)
 	return s_viewportSpriteReady;
 }
 
-static void GUI_InitViewportResidentSprites(void);
-static void GUI_InitViewportCpuResidents(bool bulletsOnly);
+static void GCC_OPTIMIZE_SIZE GUI_InitViewportResidentSprites(void);
+static void GCC_OPTIMIZE_SIZE GUI_InitViewportCpuResidents(bool bulletsOnly);
 
 void GUI_SetViewportPlanar(bool active)
 {
@@ -2204,7 +2099,7 @@ void GUI_DrawSpriteOpacity(uint8 *buffer, uint16 width, uint16 height,
 	GUI_DrawSpriteMask(buffer, width, height, sprite, x, y, DRAWSPRITE_FLAG_REMAP, opaque, 1);
 }
 
-void GUI_InitViewportSpriteCache(void)
+void GCC_OPTIMIZE_SIZE GUI_InitViewportSpriteCache(void)
 {
 	uint8 opaque[256], pixels[32 * 32];
 	uint32 words = 0;
@@ -2330,7 +2225,7 @@ static void GUI_ViewportEncodePlanar(const uint8 *chunky, uint16 *pixels,
 	else Video_Atari_PreparePlanar(&source, NULL, pixels);
 }
 
-static void GUI_InitViewportResidentSprites(void)
+static void GCC_OPTIMIZE_SIZE GUI_InitViewportResidentSprites(void)
 {
 	uint32 bytes = 0;
 	uint16 slot, flags;
@@ -2484,7 +2379,7 @@ static void GUI_CompileViewportCpuBullets(void)
 	Debug("Compiled CPU bullets: %u words\n", words);
 }
 
-static void GUI_InitViewportCpuResidents(bool bulletsOnly)
+static void GCC_OPTIMIZE_SIZE GUI_InitViewportCpuResidents(bool bulletsOnly)
 {
 	enum { phases = VIEWPORT_CPU_PROJECTILE_PHASES * 2 };
 	uint32 bytes = 0;
@@ -4034,7 +3929,7 @@ static void GUI_DrawTextOnFilledRectangle(const char *string, uint16 top)
 	GUI_DrawText_Wrapper(string, SCREEN_WIDTH / 2, top, 0xF, 0, 0x121);
 }
 
-static uint16 GUI_HallOfFame_GetRank(uint16 score)
+static uint16 GCC_OPTIMIZE_SIZE GUI_HallOfFame_GetRank(uint16 score)
 {
 	uint8 i;
 
@@ -4050,7 +3945,7 @@ static bool GUI_Screen_FadeInInternal(uint16 xSrc, uint16 ySrc, uint16 xDst, uin
     uint16 width, uint16 height, Screen screenSrc, Screen screenDst,
     void *planarWSA, const uint16 *planarPage, uint16 cellUnits);
 
-static void GUI_EndStats_RevealPlanarRank(const char *rank)
+static void GCC_OPTIMIZE_SIZE GUI_EndStats_RevealPlanarRank(const char *rank)
 {
 	enum { X = 80, Y = 49, WIDTH = 160, HEIGHT = 12, STRIDE = SCREEN_WIDTH / 4 };
 	uint16 pixels[STRIDE * HEIGHT] = {0};
@@ -4076,7 +3971,7 @@ static void GUI_EndStats_RevealPlanarRank(const char *rank)
 }
 #endif
 
-static void GUI_HallOfFame_DrawRank(uint16 score, bool fadeIn)
+static void GCC_OPTIMIZE_SIZE GUI_HallOfFame_DrawRank(uint16 score, bool fadeIn)
 {
 	const char *rank = String_Get_ByIndex(_rankScores[GUI_HallOfFame_GetRank(score)].rankString);
 #ifdef TOS
@@ -4092,7 +3987,7 @@ static void GUI_HallOfFame_DrawRank(uint16 score, bool fadeIn)
 	GUI_Screen_FadeIn(10, 49, 10, 49, 20, 12, SCREEN_1, SCREEN_0);
 }
 
-static bool GUI_HallOfFame_PulseEnabled(void)
+static bool GCC_OPTIMIZE_SIZE GUI_HallOfFame_PulseEnabled(void)
 {
 #ifdef TOS
 	return !Video_Atari_CursorDirect();
@@ -4106,7 +4001,7 @@ static void GUI_CopyPlanarTrim(uint16 *page, bool mono, uint16 sx, uint16 sy,
     uint16 dx, uint16 dy, uint16 width, uint16 height);
 #endif
 
-static void GUI_HallOfFame_DrawBackground(uint16 score, bool hallOfFame, Screen target)
+static void GCC_OPTIMIZE_SIZE GUI_HallOfFame_DrawBackground(uint16 score, bool hallOfFame, Screen target)
 {
 	Screen oldScreenID;
 	uint16 leftSrc, rightSrc;
@@ -4185,7 +4080,7 @@ static void GUI_HallOfFame_DrawBackground(uint16 score, bool hallOfFame, Screen 
 	GFX_Screen_SetActive(oldScreenID);
 }
 
-static void GUI_EndStats_Sleep(uint16 delay)
+static void GCC_OPTIMIZE_SIZE GUI_EndStats_Sleep(uint16 delay)
 {
 	for (g_timerTimeout = delay; g_timerTimeout != 0; sleepIdle()) {
 		GUI_HallOfFame_Tick();
@@ -4203,7 +4098,7 @@ static void GUI_EndStats_Sleep(uint16 delay)
  * @param score The base score.
  * @param houseID The houseID of the player.
  */
-void GUI_EndStats_Show(uint16 killedAllied, uint16 killedEnemy, uint16 destroyedAllied, uint16 destroyedEnemy, uint16 harvestedAllied, uint16 harvestedEnemy, int16 score, uint8 houseID)
+void GCC_OPTIMIZE_SIZE GUI_EndStats_Show(uint16 killedAllied, uint16 killedEnemy, uint16 destroyedAllied, uint16 destroyedEnemy, uint16 harvestedAllied, uint16 harvestedEnemy, int16 score, uint8 houseID)
 {
 	Screen target = SCREEN_1;
 	Screen oldScreenID;
@@ -6028,7 +5923,7 @@ void GUI_Screen_Copy(int16 xSrc, int16 ySrc, int16 xDst, int16 yDst, int16 width
 	GFX_Screen_Copy(xSrc * 8, ySrc, xDst * 8, yDst, width * 8, height, screenSrc, screenDst);
 }
 
-static uint32 GUI_FactoryWindow_CreateWidgets(void)
+static uint32 GCC_OPTIMIZE_SIZE GUI_FactoryWindow_CreateWidgets(void)
 {
 	uint16 i;
 	uint16 count = 0;
@@ -6090,7 +5985,7 @@ static uint32 GUI_FactoryWindow_CreateWidgets(void)
 	return count * sizeof(Widget);
 }
 
-static uint32 GUI_FactoryWindow_LoadGraymapTbl(void)
+static uint32 GCC_OPTIMIZE_SIZE GUI_FactoryWindow_LoadGraymapTbl(void)
 {
 	uint8 fileID;
 
@@ -6101,14 +5996,14 @@ static uint32 GUI_FactoryWindow_LoadGraymapTbl(void)
 	return 256;
 }
 
-static uint16 GUI_FactoryWindow_CalculateStarportPrice(uint16 credits)
+static uint16 GCC_OPTIMIZE_SIZE GUI_FactoryWindow_CalculateStarportPrice(uint16 credits)
 {
 	credits = (credits / 10) * 4 + (credits / 10) * (Tools_RandomLCG_Range(0, 6) + Tools_RandomLCG_Range(0, 6));
 
 	return min(credits, 999);
 }
 
-static int GUI_FactoryWindow_Sorter(const void *a, const void *b)
+static int GCC_OPTIMIZE_SIZE GUI_FactoryWindow_Sorter(const void *a, const void *b)
 {
 	const FactoryWindowItem *pa = a;
 	const FactoryWindowItem *pb = b;
@@ -6116,7 +6011,7 @@ static int GUI_FactoryWindow_Sorter(const void *a, const void *b)
 	return pb->sortPriority - pa->sortPriority;
 }
 
-static void GUI_FactoryWindow_InitItems(void)
+static void GCC_OPTIMIZE_SIZE GUI_FactoryWindow_InitItems(void)
 {
 	g_factoryWindowTotal = 0;
 	g_factoryWindowSelected = 0;
@@ -6238,7 +6133,7 @@ enum {
 	FACTORY_SCROLL_STRIDE = FACTORY_SCROLL_PADDED / 4
 };
 
-static void GUI_FactoryWindow_PreparePlanarIcon(GUI_PlanarSprite *frame, const ObjectInfo *oi, uint16 x, uint16 y)
+static void GCC_OPTIMIZE_SIZE GUI_FactoryWindow_PreparePlanarIcon(GUI_PlanarSprite *frame, const ObjectInfo *oi, uint16 x, uint16 y)
 {
 	const uint8 *remap = oi->available == -1 ? s_factoryWindowGraymapTbl : NULL;
 
@@ -6248,7 +6143,7 @@ static void GUI_FactoryWindow_PreparePlanarIcon(GUI_PlanarSprite *frame, const O
 }
 #endif
 
-static void GUI_FactoryWindow_DrawInitialIcons(Screen screen)
+static void GCC_OPTIMIZE_SIZE GUI_FactoryWindow_DrawInitialIcons(Screen screen)
 {
 #ifdef TOS
 	if (screen == SCREEN_0) GUI_Mouse_Hide_Safe();
@@ -6286,7 +6181,7 @@ static void GUI_FactoryWindow_DrawInitialIcons(Screen screen)
 #endif
 }
 
-static void GUI_FactoryWindow_Init(void)
+static void GCC_OPTIMIZE_SIZE GUI_FactoryWindow_Init(void)
 {
 	Screen oldScreenID;
 	Screen drawScreen = SCREEN_1;
@@ -6370,7 +6265,7 @@ typedef struct FactoryPageKey {
 
 static FactoryPageKey s_factoryPageKey;
 
-static bool GUI_FactoryWindow_MatchPage(FactoryPageKey *key, uint8 structureType)
+static bool GCC_OPTIMIZE_SIZE GUI_FactoryWindow_MatchPage(FactoryPageKey *key, uint8 structureType)
 {
 	uint16 count = g_factoryWindowConstructionYard ? STRUCTURE_MAX : UNIT_MAX;
 
@@ -6388,7 +6283,7 @@ static bool GUI_FactoryWindow_MatchPage(FactoryPageKey *key, uint8 structureType
 	    memcmp(key->available, s_factoryPageKey.available, count) == 0;
 }
 
-static void GUI_FactoryWindow_ResumePage(void)
+static void GCC_OPTIMIZE_SIZE GUI_FactoryWindow_ResumePage(void)
 {
 	for (uint16 i = 0; i < g_factoryWindowTotal; i++) g_factoryWindowItems[i].amount = 0;
 
@@ -6402,7 +6297,7 @@ static void GUI_FactoryWindow_ResumePage(void)
 #endif
 
 /** Display the production window for a structure of the given type. */
-FactoryResult GUI_DisplayFactoryWindow(uint8 structureType, uint16 upgradeCost)
+FactoryResult GCC_OPTIMIZE_SIZE GUI_DisplayFactoryWindow(uint8 structureType, uint16 upgradeCost)
 {
 	const bool isStarPort = structureType == STRUCTURE_STARPORT;
 	Screen oldScreenID;
@@ -6488,7 +6383,7 @@ FactoryResult GUI_DisplayFactoryWindow(uint8 structureType, uint16 upgradeCost)
 	return g_factoryWindowResult;
 }
 
-void GUI_FactoryWindow_RestoreSelection(void)
+void GCC_OPTIMIZE_SIZE GUI_FactoryWindow_RestoreSelection(void)
 {
 #ifdef TOS
 	if (s_factoryReturnPreserved) Video_Atari_PrepareModalReturn();
@@ -6499,7 +6394,7 @@ void GUI_FactoryWindow_RestoreSelection(void)
 }
 
 #ifdef TOS
-void GUI_FactoryWindow_FinishReturn(void)
+void GCC_OPTIMIZE_SIZE GUI_FactoryWindow_FinishReturn(void)
 {
 	if (!s_factoryReturnPreserved) return;
 	s_factoryReturnPreserved = false;
@@ -6556,7 +6451,7 @@ char *GUI_String_Get_ByIndex(int16 stringID)
 	return String_Get_ByIndex(stringID);
 }
 
-static void GUI_StrategicMap_AnimateArrows(void)
+static void GCC_OPTIMIZE_SIZE GUI_StrategicMap_AnimateArrows(void)
 {
 #ifndef TOS
 	if (s_arrowAnimationTimeout >= g_timerGUI) return;
@@ -6570,7 +6465,7 @@ static void GUI_StrategicMap_AnimateArrows(void)
 #endif
 }
 
-static void GUI_StrategicMap_BuildArrowRemap(uint8 remap[256])
+static void GCC_OPTIMIZE_SIZE GUI_StrategicMap_BuildArrowRemap(uint8 remap[256])
 {
 	GUI_Palette_CreateRemap(g_playerHouseID);
 	memcpy(remap, g_remap, 256);
@@ -6581,14 +6476,14 @@ static void GUI_StrategicMap_BuildArrowRemap(uint8 remap[256])
 }
 
 #ifdef TOS
-static void GUI_StrategicMap_ShowPlanarRect(const uint16 *page, uint16 x, uint16 y, uint16 width, uint16 height)
+static void GCC_OPTIMIZE_SIZE GUI_StrategicMap_ShowPlanarRect(const uint16 *page, uint16 x, uint16 y, uint16 width, uint16 height)
 {
 	if (!Video_Atari_PresentPlanarSubRect(page + y * (SCREEN_WIDTH / 4),
 	        SCREEN_WIDTH / 2, x, x, y, width, height))
 		GUI_Atari_ArtworkError("Cannot display strategic map artwork.", NULL);
 }
 
-static void GUI_StrategicMap_CapturePlanarFrame(uint16 *page)
+static void GCC_OPTIMIZE_SIZE GUI_StrategicMap_CapturePlanarFrame(uint16 *page)
 {
 	enum { STRIDE = SCREEN_WIDTH / 4, TOP = 24, BOTTOM = 144 };
 	const uint16 *live = Video_Atari_LiveBegin(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT);
@@ -6617,7 +6512,7 @@ static void GUI_StrategicMap_CapturePlanarFrame(uint16 *page)
 }
 
 /* A NULL page targets the visible page (with the mouse already hidden). */
-static void GUI_StrategicMap_DrawPlanarSprite(uint16 *page, uint8 *sprite, uint16 x, uint16 y, const uint8 *remap)
+static void GCC_OPTIMIZE_SIZE GUI_StrategicMap_DrawPlanarSprite(uint16 *page, uint8 *sprite, uint16 x, uint16 y, const uint8 *remap)
 {
 	GUI_PlanarSprite frame = {0};
 	uint16 left = x & ~15;
@@ -6633,7 +6528,7 @@ static void GUI_StrategicMap_DrawPlanarSprite(uint16 *page, uint8 *sprite, uint1
 	free(frame.pixels);
 }
 
-static void GUI_StrategicMap_FlashPlanar(uint16 *page, uint16 selected, const StrategicMapData *data,
+static void GCC_OPTIMIZE_SIZE GUI_StrategicMap_FlashPlanar(uint16 *page, uint16 selected, const StrategicMapData *data,
     uint8 *sprite, uint16 x, uint16 y, uint16 width, uint16 height, const uint8 *arrowRemap)
 {
 	uint16 left, span, stride;
@@ -6667,7 +6562,7 @@ static void GUI_StrategicMap_FlashPlanar(uint16 *page, uint16 selected, const St
 }
 #endif
 
-static void GUI_StrategicMap_AnimateSelected(uint16 selected, StrategicMapData *data, uint16 *page)
+static void GCC_OPTIMIZE_SIZE GUI_StrategicMap_AnimateSelected(uint16 selected, StrategicMapData *data, uint16 *page)
 {
 	uint8 arrowRemap[256];
 	char key[4];
@@ -6759,7 +6654,7 @@ static void GUI_StrategicMap_AnimateSelected(uint16 selected, StrategicMapData *
  * @param region Region to obtain.
  * @return True if and only if the region has already been done.
  */
-static bool GUI_StrategicMap_IsRegionDone(uint16 region)
+static bool GCC_OPTIMIZE_SIZE GUI_StrategicMap_IsRegionDone(uint16 region)
 {
 	return (g_strategicRegionBits & (1 << region)) != 0;
 }
@@ -6769,7 +6664,7 @@ static bool GUI_StrategicMap_IsRegionDone(uint16 region)
  * @param region Region to change.
  * @param set Region must be set or reset.
  */
-static void GUI_StrategicMap_SetRegionDone(uint16 region, bool set)
+static void GCC_OPTIMIZE_SIZE GUI_StrategicMap_SetRegionDone(uint16 region, bool set)
 {
 	if (set) {
 		g_strategicRegionBits |= (1 << region);
@@ -6778,7 +6673,7 @@ static void GUI_StrategicMap_SetRegionDone(uint16 region, bool set)
 	}
 }
 
-static int16 GUI_StrategicMap_ClickedRegion(void)
+static int16 GCC_OPTIMIZE_SIZE GUI_StrategicMap_ClickedRegion(void)
 {
 	uint16 key;
 
@@ -6792,7 +6687,7 @@ static int16 GUI_StrategicMap_ClickedRegion(void)
 	return Sprites_CPS_RegionAt(g_mouseClickX, g_mouseClickY);
 }
 
-static bool GUI_StrategicMap_FastForwardToggleWithESC(void)
+static bool GCC_OPTIMIZE_SIZE GUI_StrategicMap_FastForwardToggleWithESC(void)
 {
 	if (Input_Keyboard_NextKey() == 0) return s_strategicMapFastForward;
 
@@ -6812,7 +6707,7 @@ enum {
 };
 
 #ifdef TOS
-static void GUI_StrategicMap_PreparePlanarText(uint16 *strip, const char *string)
+static void GCC_OPTIMIZE_SIZE GUI_StrategicMap_PreparePlanarText(uint16 *strip, const char *string)
 {
 	enum { STRIDE = STRATEGIC_TEXT_WIDTH / 4 };
 	uint16 *oldTarget = s_planarTarget;
@@ -6847,7 +6742,7 @@ static void GUI_StrategicMap_PreparePlanarText(uint16 *strip, const char *string
 }
 #endif
 
-static void GUI_StrategicMap_DrawText(const char *string)
+static void GCC_OPTIMIZE_SIZE GUI_StrategicMap_DrawText(const char *string)
 {
 	static uint32 l_timerNext = 0;
 	Screen oldScreenID = SCREEN_ACTIVE;
@@ -6892,7 +6787,7 @@ static void GUI_StrategicMap_DrawText(const char *string)
 	if (oldScreenID != SCREEN_ACTIVE) GFX_Screen_SetActive(oldScreenID);
 }
 
-static uint16 GUI_StrategicMap_ScenarioSelection(uint16 campaignID, uint16 *page)
+static uint16 GCC_OPTIMIZE_SIZE GUI_StrategicMap_ScenarioSelection(uint16 campaignID, uint16 *page)
 {
 	uint8 arrowRemap[256];
 	uint16 count;
@@ -6991,7 +6886,7 @@ static uint16 GUI_StrategicMap_ScenarioSelection(uint16 campaignID, uint16 *page
 	return scenarioID;
 }
 
-static void GUI_StrategicMap_ReadHouseRegions(uint8 houseID, uint16 campaignID)
+static void GCC_OPTIMIZE_SIZE GUI_StrategicMap_ReadHouseRegions(uint8 houseID, uint16 campaignID)
 {
 	char key[4];
 	char buffer[100];
@@ -7016,7 +6911,7 @@ static void GUI_StrategicMap_ReadHouseRegions(uint8 houseID, uint16 campaignID)
 	}
 }
 
-static void GUI_StrategicMap_DrawRegion(uint8 houseId, uint16 region, bool progressive, uint16 *page)
+static void GCC_OPTIMIZE_SIZE GUI_StrategicMap_DrawRegion(uint8 houseId, uint16 region, bool progressive, uint16 *page)
 {
 	char key[4];
 	char buffer[81];
@@ -7060,7 +6955,7 @@ static void GUI_StrategicMap_DrawRegion(uint8 houseId, uint16 region, bool progr
 	GUI_Screen_FadeIn2(x + 8, y + 24, Sprite_GetWidth(sprite), Sprite_GetHeight(sprite), SCREEN_1, SCREEN_0, GUI_StrategicMap_FastForwardToggleWithESC() ? 0 : 1, false);
 }
 
-static void GUI_StrategicMap_PrepareRegions(uint16 campaignID, uint16 *page)
+static void GCC_OPTIMIZE_SIZE GUI_StrategicMap_PrepareRegions(uint16 campaignID, uint16 *page)
 {
 	uint16 i;
 
@@ -7078,7 +6973,7 @@ static void GUI_StrategicMap_PrepareRegions(uint16 campaignID, uint16 *page)
 	}
 }
 
-static void GUI_StrategicMap_ShowProgression(uint16 campaignID, uint16 *page)
+static void GCC_OPTIMIZE_SIZE GUI_StrategicMap_ShowProgression(uint16 campaignID, uint16 *page)
 {
 	char key[10];
 	char category[10];
@@ -7120,7 +7015,7 @@ static void GUI_StrategicMap_ShowProgression(uint16 campaignID, uint16 *page)
 	GUI_StrategicMap_DrawText("");
 }
 
-static bool GUI_StrategicMap_ComposeBackground(Screen screen, uint8 *palette)
+static bool GCC_OPTIMIZE_SIZE GUI_StrategicMap_ComposeBackground(Screen screen, uint8 *palette)
 {
 	uint16 x, y;
 	Screen oldScreenID;
@@ -7206,7 +7101,7 @@ static void GUI_CopyPlanarTrim(uint16 *page, bool mono, uint16 sx, uint16 sy,
 	}
 }
 
-static void GUI_StrategicMap_ClearPanel(uint16 *page, bool mono)
+static void GCC_OPTIMIZE_SIZE GUI_StrategicMap_ClearPanel(uint16 *page, bool mono)
 {
 	enum { STRIDE = SCREEN_WIDTH / 4 };
 	if (!mono) {
@@ -7226,7 +7121,7 @@ static void GUI_StrategicMap_ClearPanel(uint16 *page, bool mono)
 	}
 }
 
-static void GUI_StrategicMap_PresentBackground(void)
+static void GCC_OPTIMIZE_SIZE GUI_StrategicMap_PresentBackground(void)
 {
 	uint16 *page = (uint16 *)Video_Atari_BorrowModalScratch();
 	bool mono = Video_Atari_Mono(), presented;
@@ -7269,7 +7164,7 @@ static void GUI_StrategicMap_PresentBackground(void)
 static bool GUI_Screen_FadeInPlanarPage(const uint16 *page, uint16 x, uint16 y, uint16 width, uint16 height);
 #endif
 
-static void GUI_StrategicMap_Reveal(const char *source, uint16 text, bool canSkip)
+static void GCC_OPTIMIZE_SIZE GUI_StrategicMap_Reveal(const char *source, uint16 text, bool canSkip)
 {
 #ifdef TOS
 	if (Video_Atari_CursorDirect()) {
@@ -7301,7 +7196,7 @@ static void GUI_StrategicMap_Reveal(const char *source, uint16 text, bool canSki
 	    canSkip && !GUI_StrategicMap_FastForwardToggleWithESC() ? 1 : 0, false);
 }
 
-uint16 GUI_StrategicMap_Show(uint16 campaignID, bool win)
+uint16 GCC_OPTIMIZE_SIZE GUI_StrategicMap_Show(uint16 campaignID, bool win)
 {
 	uint16 scenarioID;
 	uint16 previousCampaignID;
@@ -7478,7 +7373,7 @@ void GUI_DrawText_Monospace(char *string, uint16 left, uint16 top, uint8 fgColou
 	}
 }
 
-void GUI_FactoryWindow_B495_0F30(void)
+void GCC_OPTIMIZE_SIZE GUI_FactoryWindow_B495_0F30(void)
 {
 	GUI_Mouse_Hide_Safe();
 	uint16 y = g_factoryWindowSelected * 32 + 24;
@@ -7496,7 +7391,7 @@ FactoryWindowItem *GUI_FactoryWindow_GetItem(int16 offset)
 }
 
 #ifndef ATARI_ST_ONLY
-static void GUI_FactoryWindow_DrawFootprint(const FactoryWindowItem *item, Screen screen)
+static void GCC_OPTIMIZE_SIZE GUI_FactoryWindow_DrawFootprint(const FactoryWindowItem *item, Screen screen)
 {
 	const StructureInfo *si = &g_table_structureInfo[item->objectType];
 	uint8 *sprite = g_sprites[24];
@@ -7513,7 +7408,7 @@ static void GUI_FactoryWindow_DrawFootprint(const FactoryWindowItem *item, Scree
 #endif
 
 #ifdef TOS
-static void GUI_FactoryWindow_DrawPlanarFootprint(const FactoryWindowItem *item)
+static void GCC_OPTIMIZE_SIZE GUI_FactoryWindow_DrawPlanarFootprint(const FactoryWindowItem *item)
 {
 	enum { LEFT = 288, TOP = 136, STRIDE = SCREEN_WIDTH / 4 };
 	const StructureInfo *si = &g_table_structureInfo[item->objectType];
@@ -7551,7 +7446,7 @@ static void GUI_FactoryWindow_DrawPlanarFootprint(const FactoryWindowItem *item)
 }
 #endif
 
-static void GUI_FactoryWindow_DrawUnavailable(void)
+static void GCC_OPTIMIZE_SIZE GUI_FactoryWindow_DrawUnavailable(void)
 {
 	if (g_factoryWindowStarport) {
 		GUI_DrawText_Wrapper(String_Get_ByIndex(STR_OUT_OF_STOCK), 220, 99, 6, 0, 0x132);
@@ -7564,7 +7459,7 @@ static void GUI_FactoryWindow_DrawUnavailable(void)
 		GUI_DrawText_Wrapper(String_Get_ByIndex(STR_REPAIR_STRUCTURE_FIRST), 220, 104, 6, 0, 0x132);
 }
 
-static int16 GUI_FactoryWindow_StockNoticeRow(const FactoryWindowItem *item)
+static int16 GCC_OPTIMIZE_SIZE GUI_FactoryWindow_StockNoticeRow(const FactoryWindowItem *item)
 {
 	uint16 type = item->objectType;
 
@@ -7576,7 +7471,7 @@ static int16 GUI_FactoryWindow_StockNoticeRow(const FactoryWindowItem *item)
 }
 
 #ifdef TOS
-static void GUI_FactoryWindow_DrawStockNotice(int16 row)
+static void GCC_OPTIMIZE_SIZE GUI_FactoryWindow_DrawStockNotice(int16 row)
 {
 	if (row == 169)
 		GUI_DrawText_Wrapper(String_Get_ByIndex(STR_OUT_OF_STOCK), 220, 99, 6, 0, 0x132);
@@ -7584,7 +7479,7 @@ static void GUI_FactoryWindow_DrawStockNotice(int16 row)
 		GUI_DrawText_Wrapper(String_Get_ByIndex(STR_UNABLE_TO_CREATE_MORE), 220, 99, 6, 0, 0x132);
 }
 
-static void GUI_FactoryWindow_DrawPlanarDetails(const FactoryWindowItem *item)
+static void GCC_OPTIMIZE_SIZE GUI_FactoryWindow_DrawPlanarDetails(const FactoryWindowItem *item)
 {
 	const ObjectInfo *oi = item->objectInfo;
 
@@ -7604,7 +7499,7 @@ static void GUI_FactoryWindow_DrawPlanarDetails(const FactoryWindowItem *item)
 }
 #endif
 
-void GUI_FactoryWindow_DrawDetails(void)
+void GCC_OPTIMIZE_SIZE GUI_FactoryWindow_DrawDetails(void)
 {
 	Screen oldScreenID;
 	FactoryWindowItem *item = GUI_FactoryWindow_GetItem(g_factoryWindowSelected);
@@ -7662,7 +7557,7 @@ void GUI_FactoryWindow_DrawDetails(void)
 }
 
 #ifdef TOS
-static void GUI_FactoryWindow_DrawMonoCaptionBackground(void)
+static void GCC_OPTIMIZE_SIZE GUI_FactoryWindow_DrawMonoCaptionBackground(void)
 {
 	enum { LEFT = 128, TOP = 21, WIDTH = 182, HEIGHT = 14, STRIDE = 192 / 4 };
 	uint16 pixels[HEIGHT][STRIDE];
@@ -7683,7 +7578,7 @@ static void GUI_FactoryWindow_DrawMonoCaptionBackground(void)
 }
 #endif
 
-void GUI_FactoryWindow_DrawCaption(const char *caption)
+void GCC_OPTIMIZE_SIZE GUI_FactoryWindow_DrawCaption(const char *caption)
 {
 	Screen oldScreenID;
 	bool planar = false;
@@ -7729,7 +7624,7 @@ void GUI_FactoryWindow_DrawCaption(const char *caption)
 	GFX_Screen_SetActive(oldScreenID);
 }
 
-void GUI_FactoryWindow_UpdateDetails(const FactoryWindowItem *item)
+void GCC_OPTIMIZE_SIZE GUI_FactoryWindow_UpdateDetails(const FactoryWindowItem *item)
 {
 	int16 y;
 
@@ -7764,7 +7659,7 @@ void GUI_FactoryWindow_UpdateDetails(const FactoryWindowItem *item)
  * recurring palette remapping and planar cursor-cache rebuilds.
  * @param selectionChanged User has selected a new thing to build.
  */
-void GUI_FactoryWindow_UpdateSelection(bool selectionChanged)
+void GCC_OPTIMIZE_SIZE GUI_FactoryWindow_UpdateSelection(bool selectionChanged)
 {
 #ifndef TOS
 	static uint32 paletteChangeTimer;
@@ -7967,7 +7862,7 @@ static bool GUI_Screen_FadeInPlanarPage(const uint16 *page, uint16 x, uint16 y, 
 }
 #endif
 
-void GUI_FactoryWindow_PrepareScrollList(void)
+void GCC_OPTIMIZE_SIZE GUI_FactoryWindow_PrepareScrollList(void)
 {
 	Screen oldScreenID;
 	int16 i;
@@ -8003,7 +7898,7 @@ void GUI_FactoryWindow_PrepareScrollList(void)
 }
 
 #ifdef TOS
-static void GUI_FactoryWindow_BuildPlanarScroll(uint16 *pixels)
+static void GCC_OPTIMIZE_SIZE GUI_FactoryWindow_BuildPlanarScroll(uint16 *pixels)
 {
 	uint16 background[FACTORY_SCROLL_PADDED];
 
@@ -8029,7 +7924,7 @@ static void GUI_FactoryWindow_BuildPlanarScroll(uint16 *pixels)
 }
 #endif
 
-void GUI_FactoryWindow_PresentScrollFrame(uint16 sourceY)
+void GCC_OPTIMIZE_SIZE GUI_FactoryWindow_PresentScrollFrame(uint16 sourceY)
 {
 #ifdef TOS
 	if (Video_Atari_CursorDirect()) {
@@ -8510,7 +8405,7 @@ void GUI_Palette_RemapScreen(uint16 left, uint16 top, uint16 width, uint16 heigh
 	}
 }
 
-uint16 GUI_HallOfFame_Tick(void)
+uint16 GCC_OPTIMIZE_SIZE GUI_HallOfFame_Tick(void)
 {
 	static uint32 l_timerNext = 0;
 	static int16 colouringDirection = 1;
@@ -8579,7 +8474,7 @@ static Widget *GUI_HallOfFame_CreateButtons(HallOfFameStruct *data)
 	return GUI_Widget_Insert(wClear, wResume);
 }
 
-static void GUI_HallOfFame_DeleteButtons(Widget *w)
+static void GCC_OPTIMIZE_SIZE GUI_HallOfFame_DeleteButtons(Widget *w)
 {
 	while (w != NULL) {
 		Widget *next = w->next;
@@ -8592,7 +8487,7 @@ static void GUI_HallOfFame_DeleteButtons(Widget *w)
 	memcpy(s_colourBorderSchema, s_temporaryColourBorderSchema, sizeof(s_temporaryColourBorderSchema));
 }
 
-static void GUI_HallOfFame_Encode(HallOfFameStruct *data)
+static void GCC_OPTIMIZE_SIZE GUI_HallOfFame_Encode(HallOfFameStruct *data)
 {
 	uint8 i;
 	uint8 *d;
@@ -8600,7 +8495,7 @@ static void GUI_HallOfFame_Encode(HallOfFameStruct *data)
 	for (d = (uint8 *)data, i = 0; i < 128; i++, d++) *d = (*d + i) ^ 0xA7;
 }
 
-static void GUI_HallOfFame_Decode(HallOfFameStruct *data)
+static void GCC_OPTIMIZE_SIZE GUI_HallOfFame_Decode(HallOfFameStruct *data)
 {
 	uint8 i;
 	uint8 *d;
@@ -8610,7 +8505,7 @@ static void GUI_HallOfFame_Decode(HallOfFameStruct *data)
 
 enum { HALL_OF_FAME_ENTRIES = 8 };
 
-static uint16 GUI_HallOfFame_InsertScore(HallOfFameStruct *data, uint16 score)
+static uint16 GCC_OPTIMIZE_SIZE GUI_HallOfFame_InsertScore(HallOfFameStruct *data, uint16 score)
 {
 	uint16 i;
 	for (i = 0; i < HALL_OF_FAME_ENTRIES; i++, data++) {
@@ -8629,7 +8524,7 @@ static uint16 GUI_HallOfFame_InsertScore(HallOfFameStruct *data, uint16 score)
 	return 0;
 }
 
-void GUI_HallOfFame_Show(uint16 score)
+void GCC_OPTIMIZE_SIZE GUI_HallOfFame_Show(uint16 score)
 {
 	uint16 width;
 	uint16 editLine;
@@ -8717,9 +8612,9 @@ void GUI_HallOfFame_Show(uint16 score)
 		g_widgetProperties[19].fgColourBlink = 6;
 		g_widgetProperties[19].fgColourNormal = 116;
 #ifdef TOS
-		if (target == SCREEN_0 && Video_Atari_Mono()) {
-			g_widgetProperties[19].fgColourBlink = 15;
+		if (target == SCREEN_0) {
 			redrawField = true;
+			if (Video_Atari_Mono()) g_widgetProperties[19].fgColourBlink = 15;
 		}
 #endif
 
@@ -8767,7 +8662,7 @@ void GUI_HallOfFame_Show(uint16 score)
 	if (score != 0xFFFF && GUI_HallOfFame_PulseEnabled()) memset(g_palette1 + 255 * 3, 0, 3);
 }
 
-uint16 GUI_HallOfFame_DrawData(HallOfFameStruct *data, bool show)
+uint16 GCC_OPTIMIZE_SIZE GUI_HallOfFame_DrawData(HallOfFameStruct *data, bool show)
 {
 	Screen target = SCREEN_1;
 	Screen oldScreenID;
@@ -8920,7 +8815,7 @@ void GUI_InvalidateViewportMessage(void)
 
 		if (!s_viewportMessageDrawn) return;
 		/* The retained pixels still belong to the last displayed origin. */
-		for (x = 0; x < TEXT_PLANAR_MAX_WIDTH / 16; x++) Map_Update(g_minimapPosition + x + 6 * 64, 0, true);
+		for (x = 0; x < GUI_GLYPH_VIEWPORT_WIDTH / 16; x++) Map_Update(g_minimapPosition + x + 6 * 64, 0, true);
 		return;
 	}
 #endif
@@ -9024,7 +8919,7 @@ void GUI_DrawScreen(Screen screenID)
 		if (!Video_Atari_CursorDirect() || s_viewportMessageDrawn)
 #endif
 #ifdef TOS
-		for (xpos = 0; xpos < (nativeViewport ? TEXT_PLANAR_MAX_WIDTH / 16 : 14); xpos++) {
+		for (xpos = 0; xpos < (nativeViewport ? GUI_GLYPH_VIEWPORT_WIDTH / 16 : 14); xpos++) {
 #else
 		for (xpos = 0; xpos < 14; xpos++) {
 #endif
@@ -9055,7 +8950,7 @@ void GUI_DrawScreen(Screen screenID)
 		    ((g_viewportMessageCounter & 1) != 0 && g_viewportMessageText != NULL))
 #endif
 #ifdef TOS
-		for (xpos = 0; xpos < (nativeViewport ? TEXT_PLANAR_MAX_WIDTH / 16 : 14); xpos++) {
+		for (xpos = 0; xpos < (nativeViewport ? GUI_GLYPH_VIEWPORT_WIDTH / 16 : 14); xpos++) {
 #else
 		for (xpos = 0; xpos < 14; xpos++) {
 #endif

@@ -66,7 +66,7 @@ static const uint16 *s_statsBackgroundCode, *s_repairBackgroundCode, *s_titleBac
 static size_t s_assetUsed;
 static uint16 s_assetPaletteGeneration;
 static bool s_assetPaletteConfirmed;
-static void GUI_Sidebar_PrepareBank(void);
+static void GCC_OPTIMIZE_SIZE GUI_Sidebar_PrepareBank(void);
 static SidebarAsset *s_caption;
 static const Widget *s_captionWidget;
 static bool s_batch, s_capturing, s_preparing;
@@ -807,7 +807,7 @@ bool GUI_Sidebar_PortraitOpaque(uint16 spriteID)
 	return width == 32 && GUI_Sidebar_SpriteOpaque(spriteID, width, sprite[2]);
 }
 
-static void GUI_Sidebar_DecodeSprite(const uint8 *sprite, uint16 width, uint16 height,
+static void GCC_OPTIMIZE_SIZE GUI_Sidebar_DecodeSprite(const uint8 *sprite, uint16 width, uint16 height,
                                     uint16 *pixels, uint16 *masks, bool opaque)
 {
 	union { uint32 align; uint8 bytes[64 * 48]; } chunky;
@@ -1007,7 +1007,7 @@ static void GUI_Sidebar_PrepareAssets(void)
 	}
 }
 
-static void GUI_Sidebar_PrepareBank(void)
+static void GCC_OPTIMIZE_SIZE GUI_Sidebar_PrepareBank(void)
 {
 	GUITextState text, chunky;
 	const size_t stripBytes = SIDEBAR_WIDTH * SIDEBAR_HEIGHT;
@@ -1022,7 +1022,6 @@ static void GUI_Sidebar_PrepareBank(void)
 	GUI_TextState_Get(&text);
 	chunky = text;
 	chunky.planarTarget = NULL;
-	chunky.planarAllowed = false;
 	GUI_TextState_Set(&chunky);
 	GUI_Sidebar_Free();
 	s_assetPaletteGeneration = Video_Atari_GetPaletteGeneration();

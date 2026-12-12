@@ -715,7 +715,7 @@ int main(int argc, char **argv) {
             c_file, binary = Path(directory) / "test.c", Path(directory) / "test"
             c_file.write_text(harness.replace("/* MAP */", production))
             compiler = shlex.split(os.environ.get("CC", "cc"))
-            subprocess.run(compiler + ["-std=c99", "-O2", "-Wall", "-Wextra", "-Werror",
+            subprocess.run(compiler + ["-std=c99", "-DGCC_OPTIMIZE_SIZE=", "-O2", "-Wall", "-Wextra", "-Werror",
                                        str(c_file), "-o", str(binary)], check=True)
             subprocess.run([str(binary)], cwd=directory, check=True)
             self.assertEqual(subprocess.run([str(binary), "missing"], cwd=directory).returncode, 17)

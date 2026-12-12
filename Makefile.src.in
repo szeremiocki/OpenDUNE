@@ -39,6 +39,14 @@ RES      := $(shell mkdir -p $(BIN_DIR) $(sort $(dir $(OBJS))))
 CFLAGS += -I $(SRC_OBJS_DIR)
 CFLAGS_MAKEDEP += -I $(SRC_OBJS_DIR)
 
+ifneq ($(filter -O2 -O3 -Ofast,$(CFLAGS)),)
+COLD_OBJS := $(filter $(OBJS_C), \
+	audio/dsp_atari.o audio/midi_atari.o audio/mt32mpu.o \
+	crashlog/crashlog.o cutscene.o file.o ini.o inifile.o load.o save.o \
+	gui/editbox.o gui/mentat.o gui/security.o scenario.o string.o \
+	video/atari_cps.o wsa.o) $(filter saveload/%.o,$(OBJS_C))
+endif
+
 # Check if we want to show what we are doing
 ifdef VERBOSE
 	Q =
@@ -91,7 +99,7 @@ REV_NR := 0
 endif
 
 # This helps to recompile if flags change
-RES := $(shell if [ "`cat $(CONFIG_CACHE_COMPILER) 2>/dev/null`" != "$(CFLAGS) $(ASFLAGS)" ]; then echo "$(CFLAGS) $(ASFLAGS)" > $(CONFIG_CACHE_COMPILER); fi )
+RES := $(shell if [ "`cat $(CONFIG_CACHE_COMPILER) 2>/dev/null`" != "$(CFLAGS) $(ASFLAGS) $(strip $(COLD_OBJS))" ]; then echo "$(CFLAGS) $(ASFLAGS) $(strip $(COLD_OBJS))" > $(CONFIG_CACHE_COMPILER); fi )
 RES := $(shell if [ "`cat $(CONFIG_CACHE_LINKER) 2>/dev/null`" != "$(LDFLAGS) $(LIBS)" ]; then echo "$(LDFLAGS) $(LIBS)" > $(CONFIG_CACHE_LINKER); fi )
 
 # If there is a change in the source-file-list, make sure we recheck the deps
@@ -203,7 +211,7 @@ endif
 
 $(OBJS_C): %.o: $(SRC_DIR)/%.c $(DEP_MASK) $(FILE_DEP)
 	$(E) '$(STAGE) Compiling $(<:$(SRC_DIR)/%.c=%.c)'
-	$(Q)$(CC_HOST) $(CFLAGS) -c -o $@ $<
+	$(Q)$(CC_HOST) $(if $(filter $@,$(COLD_OBJS)),$(filter-out -O%,$(CFLAGS)) -Os,$(CFLAGS)) -c -o $@ $<
 
 $(OBJS_CXX): %.o: $(SRC_DIR)/%.cpp $(DEP_MASK) $(FILE_DEP)
 	$(E) '$(STAGE) Compiling $(<:$(SRC_DIR)/%.cpp=%.cpp)'

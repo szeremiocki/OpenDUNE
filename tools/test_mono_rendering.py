@@ -608,7 +608,7 @@ int main(void)
 
     def test_native_text_target_and_individual_glyph_fallback(self):
         gui = (ROOT / "src/gui/gui.c").read_text()
-        glyph = "\n".join(line for line in (ROOT / "src/gui/glyph.c").read_text().splitlines()
+        glyph = "\n".join(line for line in (ROOT / "src/gui/glyph.c").read_text().split("#define TEXT_PLANAR_ENTRIES", 1)[0].splitlines()
                           if not line.startswith("#include "))
         harness = COMMON + r"""
 #include "../gui/glyph.h"
@@ -906,7 +906,7 @@ int main(void)
                     function(VIDEO, "Video_Init") + "\n" + function(VIDEO, "Video_Uninit")))
 
     def test_glyph_phases_clipping_overlap_and_transparency(self):
-        glyph = "\n".join(line for line in (ROOT / "src/gui/glyph.c").read_text().splitlines()
+        glyph = "\n".join(line for line in (ROOT / "src/gui/glyph.c").read_text().split("#define TEXT_PLANAR_ENTRIES", 1)[0].splitlines()
                           if not line.startswith("#include "))
         harness = COMMON + r"""
 #include "../gui/glyph.h"

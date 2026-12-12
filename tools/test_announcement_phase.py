@@ -146,7 +146,10 @@ void *GFX_Screen_Get_ByIndex(Screen screenID) {
     (void)screenID; assert(false); return NULL;
 }
 void Video_Atari_EncodePlanar(const uint8 *src, uint16 *dst, uint16 w, uint16 h) {
-    (void)src; (void)dst; (void)w; (void)h; assert(false);
+    assert(Video_Atari_Mono() && w == SCREEN_WIDTH && h == 2);
+    for (unsigned y=0; y<h; y++)
+        for (unsigned x=0; x<w; x+=16)
+            Video_Atari_MonoPenWords(src[y*w+x], x, y, dst+y*(w/4)+x/4);
 }
 static bool direct;
 static uint16 *s_planarTarget;
@@ -635,10 +638,14 @@ int main(void) {
         video = (ROOT / "src/video/video_atari.c").read_text()
         harness = harness.replace("/* MONO PEN */",
                                   function(video, "Video_Atari_MonoPenWords") + surface_backend(video))
-        harness = harness.replace("/* TEXT WRAPPER */", function(gui, "GUI_DrawText_Wrapper"))
+        wrapped = function(gui, "GUI_DrawTextWrapped").replace(
+            "GUI_DrawTextInternal(text, left, top, fgColour, bgColour, viewportKey);",
+            "assert(viewportKey == NULL);\n\tGUI_DrawText(text, left, top, fgColour, bgColour);")
+        harness = harness.replace("/* TEXT WRAPPER */", wrapped + "\n" + function(gui, "GUI_DrawText_Wrapper"))
         state = gui[gui.index("static uint32 s_displayTextTimer;"):
                     gui.index("\nbool GUI_KeepDisplayTextLiteral")]
-        harness = harness.replace("/* ANIMATOR */", state + "\n" + "\n".join(
+        mono_background = "#ifdef TOS\n" + function(gui, "GUI_BuildMonoBannerBackground") + "\n#endif\n"
+        harness = harness.replace("/* ANIMATOR */", state + "\n" + mono_background + "\n".join(
             function(gui, name) for name in (
                 "GUI_KeepDisplayTextLiteral", "GUI_DisplayTextBuffer",
                 "GUI_DisplayText", "GUI_DisplayTextLiteral")))

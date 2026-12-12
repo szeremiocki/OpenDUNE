@@ -22,16 +22,18 @@ class ViewportMessagesTest(unittest.TestCase):
         start = draw.index("\tif (planarViewport && s_tileCursorShown")
         finish = draw.index("\n#endif\n\tif (updateDisplay)", start)
         tail = draw[start:finish]
-        cache = gui[gui.index("#define TEXT_PLANAR_ENTRIES"):
-                    gui.index("\n#endif", gui.index("#define TEXT_PLANAR_ENTRIES"))]
+        glyph = (ROOT / "src/gui/glyph.c").read_text()
+        cache = glyph[glyph.index("#define TEXT_PLANAR_ENTRIES"):]
         production = "\n".join(function(video, name) for name in (
             "Video_Atari_PlanarMergePlain", "Video_Atari_PlanarCopyGroup",
             "Video_Atari_PublishViewportCursorRect", "Video_Atari_PresentPlanarText"))
         production += "\n" + function(gui, "GUI_TextPlanar_PresentGlyph")
-        production += "\n" + cache + "\n" + function(gui, "GUI_DrawText_Planar")
+        production += "\n" + cache + "\n" + "\n".join(function(gui, name) for name in (
+            "GUI_TextPlanar_Usable", "GUI_DrawTextPlanarLive", "GUI_DrawText_Planar"))
         harness = r"""
 #include <assert.h>
 #include <stdlib.h>
+#include <stdarg.h>
 #include <string.h>
 #include "types.h"
 #include "src/gfx.h"
@@ -41,11 +43,13 @@ class ViewportMessagesTest(unittest.TestCase):
 #include "src/os/endian.h"
 #define ST_PLANAR_LINE_BYTES 160
 #define min(a,b) ((a)<(b)?(a):(b))
+#define max(a,b) ((a)>(b)?(a):(b))
 bool g_videoViewportBlitter = true;
 bool g_videoAtariMono;
 bool g_screenViewportPlanar = true;
+uint16 g_viewportColumns = VIEWPORT_CLASSIC_COLUMNS;
 static uint16 screen[16000], saved[16000];
-static bool overlays, s_textPlanarAllowed, cursorDamaged = true;
+static bool overlays, cursorDamaged = true;
 static uint16 *s_planarTarget;
 static unsigned executions, commands, tails, rasterizations, restores, refreshed, monoQueued;
 static uint8 fontData;
@@ -186,11 +190,16 @@ void Video_Atari_CopyPlanar(uint16 *dst, uint16 dstStride, uint16 dx, uint16 dy,
     for (unsigned row=0;row<height;row++)
         memcpy(dst+row*dstStride, src+row*srcStride+sx/4, width/2);
 }
-void GUI_DrawText_Wrapper(const char *text, int16 left, int16 top, uint8 fg, uint8 bg, int flags, ...);
+static void GUI_DrawTextWrapped(const char *text, int16 left, int16 top, uint8 fg, uint8 bg,
+                               int flags, va_list *args, const char *viewportKey);
+#define ATARI_ST_ONLY
 /* PRODUCTION */
-void GUI_DrawText_Wrapper(const char *text, int16 left, int16 top, uint8 fg, uint8 bg, int flags, ...) {
+static void GUI_DrawTextWrapped(const char *text, int16 left, int16 top, uint8 fg, uint8 bg,
+                               int flags, va_list *args, const char *viewportKey) {
     assert(left == 112 && top == 139 && fg == 15 && bg == 0 && flags == 0x132);
-    assert(GUI_DrawTextPlanarCached(text,64,top) || GUI_DrawTextPlanarLive(text,64,top));
+    assert(args == NULL && viewportKey == text);
+    assert(GUI_Glyph_CacheViewportMessage(viewportKey,&font,g_colours,text,64,top) ||
+           GUI_DrawTextPlanarLive(text,64,top));
 }
 static void finish(bool planarViewport) {
     /* RENDERER */
@@ -247,6 +256,15 @@ int main(void) {
                    !!(((colour*7)&15) & (1u<<p)));
     }
     Video_Atari_DisplayListEnd();
+    /* With no list open, the same presenter merges immediately. */
+    const uint8 immediate[]={1,0,2};
+    GUI_TextPlanar_PresentGlyph(immediate,3,1,15,198);
+    assert(!Video_Atari_DisplayListPending());
+    for (unsigned p=0;p<4;p++) {
+        assert((screen[198*80+p] & 1) == ((7u>>p)&1));
+        assert((screen[198*80+4+p] & 0x8000) == (0x2468 & 0x8000));
+        assert(!!(screen[198*80+4+p] & 0x4000) == !!(14u & (1u<<p)));
+    }
     /* Non-list publication and real backup overlaps retain the immediate path. */
     uint16 pixel[4]={0xffff,0,0xffff,0}, mask=0xa55a;
     overlays=true; before=commands;
@@ -286,6 +304,7 @@ int main(void) {
 #include <stdlib.h>
 #include <string.h>
 typedef uint8_t uint8;
+typedef int8_t int8;
 typedef uint16_t uint16;
 typedef int16_t int16;
 typedef uint32_t uint32;
@@ -610,7 +629,7 @@ int main(void) {
         harness = harness.replace("/* UPDATE */", function(
             (ROOT / "src/map.c").read_text(), "Map_Update"))
         harness = harness.replace(
-            "/* INVALIDATE */", "#define TEXT_PLANAR_MAX_WIDTH 240\n" +
+            "/* INVALIDATE */", '#include "src/gui/glyph.h"\n' +
             function(gui, "GUI_InvalidateViewportMessage"))
         harness = harness.replace("/* SCREEN */", function(gui, "GUI_DrawScreen"))
         harness = harness.replace("/* SCROLL */", function(

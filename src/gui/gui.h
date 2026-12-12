@@ -15,7 +15,6 @@ typedef struct GUITextState {
 	uint8 colours[16];
 	uint16 fontFlags, styleFlags;
 	uint16 *planarTarget;
-	bool planarAllowed;
 } GUITextState;
 extern void GUI_TextState_Get(GUITextState *state);
 extern void GUI_TextState_Set(const GUITextState *state);

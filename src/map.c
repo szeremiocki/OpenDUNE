@@ -1738,7 +1738,7 @@ static const uint16 _offsetTable[2][21][4] = {
  * Creates the landscape using the given seed.
  * @param seed The seed.
  */
-void Map_CreateLandscape(uint32 seed)
+void GCC_OPTIMIZE_SIZE Map_CreateLandscape(uint32 seed)
 {
 	static const int8 around[] = {0, -1, 1, -16, 16, -17, 17, -15, 15, -2, 2, -32, 32, -4, 4, -64, 64, -30, 30, -34, 34};
 

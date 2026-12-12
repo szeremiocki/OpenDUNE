@@ -496,7 +496,7 @@ void GFX_DrawPlanarSelectionTile(uint16 tileID, uint16 overlayID, uint16 x, uint
 	    s_selectionTiles[slot].opaque ? s_selectionTiles[slot].pixels : NULL);
 }
 
-void GFX_InitPlanarTiles(uint32 tilesDataLength, const uint8 *palette)
+void GCC_OPTIMIZE_SIZE GFX_InitPlanarTiles(uint32 tilesDataLength, const uint8 *palette)
 {
 	uint16 tile, house, variants;
 
@@ -607,7 +607,7 @@ static bool   s_tileLutInit = false;
 /**
  * Expand a 16-colour palette into the two nibble lookup tables.
  */
-static void GFX_BuildTileLut(TileLut *lut, const uint8 *palette)
+static void GCC_OPTIMIZE_SIZE GFX_BuildTileLut(TileLut *lut, const uint8 *palette)
 {
 	union { uint8 b[4]; uint32 l; } q;
 	uint32 *hi, *lo;

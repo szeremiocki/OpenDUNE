@@ -61,8 +61,8 @@ class SidebarPlanarTest(unittest.TestCase):
             for source, names in (
                 (font, ("Font_Select", "Font_GetCharWidth", "Font_GetStringWidth")),
                 (gui, ("GUI_InitColors", "GUI_TextState_Get", "GUI_TextState_Set",
-                       "GUI_RenderGlyph", "GUI_DrawChar", "GUI_DrawText",
-                       "GUI_DrawText_Wrapper", "GUI_DrawFilledRectangle",
+                       "GUI_RenderGlyph", "GUI_DrawChar", "GUI_DrawTextInternal", "GUI_DrawText",
+                       "GUI_DrawTextWrapped", "GUI_DrawText_Wrapper", "GUI_DrawFilledRectangle",
                        "GUI_DrawWiredRectangle", "GUI_DrawBorder", "GUI_DrawBorderRepeating", "GUI_DrawProgressbar",
                        "GUI_UpdateProductionStringID", "GUI_Palette_CreateRemap",
                        "GUI_DrawCreditsCaption", "GUI_Palette_RemapScreen")),
@@ -81,7 +81,7 @@ class SidebarPlanarTest(unittest.TestCase):
         sidebar = sidebar.replace(sprite_merge, "\tsidebarCompositions++;\n" + sprite_merge)
         measure = function(font, "Font_GetStringWidth")
         functions = functions.replace(measure, measure.replace("{", "{\ntextMeasurements++;", 1))
-        layout = "\tif (strchr(string, '%') == NULL"
+        layout = "\tif (args != NULL && (strchr(string, '%')"
         assert layout in functions
         functions = functions.replace(layout, "\ttextLayouts++;\n" + layout, 1)
         harness = r"""
@@ -120,7 +120,10 @@ static bool direct;
 bool g_videoViewportBlitter, g_videoDisplayListActive, g_videoBlitterTileSetup;
 uint16 endian_bswap16(uint16 value) { return __builtin_bswap16(value); }
 uint32 endian_bswap32(uint32 value) { return __builtin_bswap32(value); }
-static bool s_textPlanarAllowed;
+uint16 g_viewportColumns = VIEWPORT_CLASSIC_COLUMNS;
+bool GUI_DrawMonoTextField(uint16 x, uint16 y, uint16 width, uint16 height) {
+    (void)x; (void)y; (void)width; (void)height; return false;
+}
 static void GUI_TextPlanar_PresentGlyph(const uint8 *p,uint16 w,uint16 h,uint16 x,uint16 y) {
     (void)p;(void)w;(void)h;(void)x;(void)y; abort();
 }
@@ -251,7 +254,11 @@ int8 g_fontCharOffset;
 static uint16 *s_planarTarget;
 static uint16 s_planarGroups;
 static bool s_planarLineDone;
-static bool GUI_DrawTextPlanarCached(const char *s, int16 l, int16 t) { (void)s; (void)l; (void)t; return false; }
+static bool GUI_TextPlanar_Usable(void) { abort(); }
+bool GUI_Glyph_CacheViewportMessage(const char *key, const Font *font, const uint8 colours[16],
+                                   const char *s, int16 l, int16 t) {
+    (void)key; (void)font; (void)colours; (void)s; (void)l; (void)t; abort();
+}
 static bool GUI_DrawTextPlanarLive(const char *s, uint16 l, uint16 t) { (void)s; (void)l; (void)t; return false; }
 static bool GUI_PlanarTarget_Line(const char *s, uint16 l, uint16 t) { (void)s; (void)l; (void)t; return false; }
 static uint16 GUI_PlanarTarget_Text(const char *s, uint16 l, uint16 t) { (void)s; (void)l; (void)t; return 0xFFFF; }
@@ -936,7 +943,6 @@ int main(int argc, char **argv) {
     static Widget widgetBefore[9];
     memcpy(widgetBefore,widgets,sizeof(widgets));
     s_planarTarget=reference;
-    s_textPlanarAllowed=true;
     GUI_TextState_Get(&textBefore);
     GUI_Sidebar_Preload();
     assert(!modalBorrowed && modalBorrows == (unsigned)g_videoViewportBlitter);
@@ -944,9 +950,8 @@ int main(int argc, char **argv) {
     assert(textBefore.font==textAfter.font && textBefore.spacing==textAfter.spacing);
     assert(textBefore.fontFlags==textAfter.fontFlags && textBefore.styleFlags==textAfter.styleFlags);
     assert(!memcmp(textBefore.colours,textAfter.colours,sizeof(textBefore.colours)));
-    assert(textBefore.planarTarget==textAfter.planarTarget && textBefore.planarAllowed==textAfter.planarAllowed);
+    assert(textBefore.planarTarget==textAfter.planarTarget);
     s_planarTarget=NULL;
-    s_textPlanarAllowed=false;
     assert(g_screenActiveID==SCREEN_0 && !memcmp(workspaceBefore,screens[1],sizeof(workspaceBefore)));
     assert(!memcmp(widgetBefore,widgets,sizeof(widgets)) && g_curWidgetIndex==setupWidget);
     assert(g_curWidgetXBase==setupX && g_curWidgetYBase==setupY);
@@ -1528,7 +1533,7 @@ int main(int argc, char **argv) {
         harness = harness.replace("/* SCROLL CAPTIONS */", "\n".join(
             function(click, name) for name in (
                 "GUI_SaveLoad_MeasureCaptions", "GUI_SaveLoad_RepaintCaptions")))
-        glyph = "\n".join(line for line in (ROOT / "src/gui/glyph.c").read_text().splitlines()
+        glyph = "\n".join(line for line in (ROOT / "src/gui/glyph.c").read_text().split("#define TEXT_PLANAR_ENTRIES", 1)[0].splitlines()
                           if not line.startswith("#include "))
         harness = harness.replace("/* GLYPH */", glyph_backend(video) + glyph)
         planar = "\n".join(line for line in (ROOT / "src/video/atari_planar.c").read_text().splitlines()

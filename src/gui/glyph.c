@@ -5,6 +5,8 @@
 #include "types.h"
 #include "glyph.h"
 #include "font.h"
+#include "../gfx.h"
+#include "../os/math.h"
 #include "../video/video.h"
 
 enum { GLYPH_MAX_VALUES = 8 };
@@ -127,4 +129,108 @@ uint16 GUI_Glyph_Line(const Font *font, const uint8 colours[16], const char *str
 {
 	return GUI_Glyph_LineAtY(font, colours, string, phase, maxGroups, rows, planes, planeStride,
 	                        masks, maskStride, 0);
+}
+
+#define TEXT_PLANAR_ENTRIES 4
+#define TEXT_PLANAR_STRIP_WIDTH 80
+#define TEXT_PLANAR_STRIP_WORDS (TEXT_PLANAR_STRIP_WIDTH / 16 * TEXT_PLANAR_HEIGHT * 5)
+#define TEXT_PLANAR_HEIGHT 16
+
+typedef struct TextPlanarEntry {
+	const char *key;
+	uint16 x, top, width, height;
+	/* Per strip: native pixels, then one logical opacity word per group. */
+	uint16 store[GUI_GLYPH_VIEWPORT_WIDTH / 16 * TEXT_PLANAR_HEIGHT * 5];
+} TextPlanarEntry;
+
+static TextPlanarEntry s_textPlanar[TEXT_PLANAR_ENTRIES];
+static uint16 s_textPlanarNext;
+
+static void GUI_Glyph_PresentCacheEntry(const TextPlanarEntry *entry)
+{
+	uint16 i, strips = (entry->width + TEXT_PLANAR_STRIP_WIDTH - 1) / TEXT_PLANAR_STRIP_WIDTH;
+
+	for (i = 0; i < strips; i++) {
+		uint16 stripWidth = min(TEXT_PLANAR_STRIP_WIDTH, entry->width - i * TEXT_PLANAR_STRIP_WIDTH);
+		const uint16 *pixels = entry->store + i * TEXT_PLANAR_STRIP_WORDS;
+
+		Video_Atari_PresentPlanarText(pixels, pixels + (stripWidth >> 4) * entry->height * 4,
+		                              stripWidth, entry->height, entry->x + i * TEXT_PLANAR_STRIP_WIDTH, entry->top);
+	}
+}
+
+bool GUI_Glyph_PresentViewportMessage(const char *key)
+{
+	uint16 i;
+
+	for (i = 0; i < TEXT_PLANAR_ENTRIES; i++) {
+		if (s_textPlanar[i].key == key) {
+			GUI_Glyph_PresentCacheEntry(&s_textPlanar[i]);
+			return true;
+		}
+	}
+	return false;
+}
+
+bool GUI_Glyph_CacheViewportMessage(const char *key, const Font *font, const uint8 colours[16],
+                                    const char *string, int16 left, int16 top)
+{
+	static struct {
+		uint16 pixels[GUI_GLYPH_VIEWPORT_WIDTH / 16 * TEXT_PLANAR_HEIGHT * 4];
+		uint16 masks[GUI_GLYPH_VIEWPORT_WIDTH / 16 * TEXT_PLANAR_HEIGHT];
+	} canvas;
+	const uint16 height = font->height, phase = left & 15;
+	TextPlanarEntry *victim;
+	const char *s;
+	uint16 x = phase, extent = phase, count = 0, width, i, strips;
+
+	if (height == 0 || height > TEXT_PLANAR_HEIGHT || !GUI_Glyph_Usable(font) ||
+	    left < 0 || top < 40 || top + height > SCREEN_HEIGHT) return false;
+
+	for (s = string; *s != '\0'; s++) {
+		const FontChar *fc = &font->chars[(unsigned char)*s];
+		int advance = (int)fc->width + g_fontCharOffset;
+
+		if (*s == '\n' || *s == '\r' || advance < 0) return false;
+		if (fc->data != NULL) {
+			if (++count > GLYPH_MAX_CHARS) return false;
+			if (x + fc->width > extent) extent = x + fc->width;
+		}
+		x += advance;
+		if (x > GUI_GLYPH_VIEWPORT_WIDTH) return false;
+	}
+	if (extent == phase || (left & ~15) + ((extent + 15) & ~15) > GUI_GLYPH_VIEWPORT_WIDTH) return false;
+	memset(canvas.masks, 0, sizeof(canvas.masks));
+	width = GUI_Glyph_Line(font, colours, string, phase, GUI_GLYPH_VIEWPORT_WIDTH / 16, height, canvas.pixels,
+	                       GUI_GLYPH_VIEWPORT_WIDTH / 4, canvas.masks, GUI_GLYPH_VIEWPORT_WIDTH / 16);
+	if (width == 0 || width == GLYPH_LINE_UNSUPPORTED) return false;
+	width *= 16;
+
+	victim = &s_textPlanar[s_textPlanarNext];
+	if (victim->key != NULL) Video_Atari_DisplayListFlush();
+	s_textPlanarNext = (s_textPlanarNext + 1) % TEXT_PLANAR_ENTRIES;
+
+	strips = (width + TEXT_PLANAR_STRIP_WIDTH - 1) / TEXT_PLANAR_STRIP_WIDTH;
+	for (i = 0; i < strips; i++) {
+		uint16 stripWidth = min(TEXT_PLANAR_STRIP_WIDTH, width - i * TEXT_PLANAR_STRIP_WIDTH);
+		uint16 groups = stripWidth >> 4, row;
+		uint16 *pixels = victim->store + i * TEXT_PLANAR_STRIP_WORDS;
+		uint16 *masks = pixels + groups * height * 4;
+		const uint16 firstGroup = i * (TEXT_PLANAR_STRIP_WIDTH >> 4);
+
+		Video_Atari_CopyPlanar(pixels, groups * 4, 0, 0,
+		    canvas.pixels, GUI_GLYPH_VIEWPORT_WIDTH / 4, firstGroup * 16, 0, stripWidth, height);
+		for (row = 0; row < height; row++) {
+			memcpy(masks + row * groups, canvas.masks + row * (GUI_GLYPH_VIEWPORT_WIDTH / 16) + firstGroup,
+			       (size_t)groups * sizeof(uint16));
+		}
+	}
+	victim->key = key;
+	victim->x = left & ~15;
+	victim->top = top;
+	victim->width = width;
+	victim->height = height;
+
+	GUI_Glyph_PresentCacheEntry(victim);
+	return true;
 }

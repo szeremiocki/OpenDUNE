@@ -24,6 +24,13 @@
 
 #define VARIABLE_NOT_USED(variable) (void)variable;
 
+#if defined(__GNUC__) && !defined(__clang__) && !defined(__TINYC__) && !defined(__INTEL_COMPILER) && \
+    (__GNUC__ > 4 || (__GNUC__ == 4 && __GNUC_MINOR__ >= 4))
+	#define GCC_OPTIMIZE_SIZE __attribute__((optimize("Os")))
+#else
+	#define GCC_OPTIMIZE_SIZE
+#endif
+
 #if defined(__GNUC__)
 	#undef GCC_PACKED
 	#define GCC_PACKED __attribute__((packed))

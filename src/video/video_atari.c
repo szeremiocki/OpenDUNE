@@ -684,7 +684,7 @@ static const AtariPlanarBackend s_monoBackend = {
 	Video_Atari_CopyMonoRun, Video_Atari_MonoComposeTile, Video_Atari_PaintMono, 2, 1, false, 1, false, false
 };
 static const AtariPlanarBackend *s_planarBackend = &s_colourBackend;
-static void Video_Atari_InitTileCursorBackend(void);
+static void GCC_OPTIMIZE_SIZE Video_Atari_InitTileCursorBackend(void);
 
 static void Video_Atari_CopyColourRun(uint8 *dst, uint16 dstStride, const uint8 *src,
 	uint16 srcStride, uint16 groups, uint16 height)
@@ -1561,7 +1561,7 @@ static bool Video_Atari_BlitterDestinationFits(uint32 base)
 	    (base >> 16) == ((base + (SCREEN_HEIGHT + 1) * ST_PLANAR_LINE_BYTES - 1) >> 16);
 }
 
-static void Video_Atari_InitBlitterDestination(void)
+static void GCC_OPTIMIZE_SIZE Video_Atari_InitBlitterDestination(void)
 {
 	uint32 base = (uint32)(size_t)s_planarBase;
 
@@ -1578,7 +1578,7 @@ static void Video_Atari_InitBlitterDestination(void)
  */
 static void Video_Atari_CursorInitStorage(void);
 
-bool Video_Init(int screen_magnification, VideoScaleFilter filter)
+bool GCC_OPTIMIZE_SIZE Video_Init(int screen_magnification, VideoScaleFilter filter)
 {
 	VARIABLE_NOT_USED(filter);
 	VARIABLE_NOT_USED(screen_magnification);
@@ -1718,7 +1718,7 @@ bool Video_Init(int screen_magnification, VideoScaleFilter filter)
 /**
  * Uninitialize the video driver.
  */
-void Video_Uninit(void)
+void GCC_OPTIMIZE_SIZE Video_Uninit(void)
 {
 	Video_Atari_DisplayListFree();
 	(void)Cursconf(1, 0);	/* switch cursor On */
@@ -3245,7 +3245,7 @@ static void (*s_drawPreparedTileCursor)(void);
 static void Video_Atari_BuildSpriteBlitPlan(Video_Atari_SpriteBlitPlan *,
 	uint16, uint16, uint16, uint16);
 
-static void Video_Atari_InitTileCursorBackend(void)
+static void GCC_OPTIMIZE_SIZE Video_Atari_InitTileCursorBackend(void)
 {
 	s_tileCursorBackend = Video_Atari_Mono() ? &s_monoTileCursorBackend : &s_colourTileCursorBackend;
 	s_drawPreparedTileCursor = s_viewportBlitter ? s_tileCursorBackend->blit : Video_Atari_DrawTileCursorCPU;
@@ -3865,6 +3865,7 @@ void Video_Atari_PublishNativeRect(const uint16 *pixels, const uint16 *masks,
 	GFX_Screen_ClearDirtyRect(left & ~15, top, (right + 15) & ~15, bottom);
 }
 
+#ifndef ATARI_ST_ONLY
 static void Video_Atari_MonoChunky(const uint8 *src, uint16 stride,
 	uint16 x, uint16 y, uint16 width, uint16 height, bool transparent,
 	int16 originX, int16 originY)
@@ -3886,6 +3887,7 @@ static void Video_Atari_MonoChunky(const uint8 *src, uint16 stride,
 		Video_Atari_PublishNativeRect(pixels, masks, padded, 0, width, lines, x, y + row);
 	}
 }
+#endif
 
 /* Flat-colour planar fill. Unlike the c2p path this handles rectangles
  * that do not start/end on a 16 pixel group boundary, by masking the
@@ -4196,6 +4198,7 @@ static void Video_Atari_PresentRunMasked(const uint8 *src, uint16 srcStride,
 	}
 }
 
+#ifndef ATARI_ST_ONLY
 /* Like Video_Atari_PresentGroupMasked(), but a source byte of 0 means
  * "transparent" (skip this pixel, leave the existing planar bit alone)
  * instead of being a real colour to draw. Unlike the alignment-only mask
@@ -4278,6 +4281,7 @@ static void Video_Atari_PresentTransparent(const uint8 *src, uint16 srcStride,
 		src += srcStride;
 	}
 }
+#endif
 
 /* GFX_CopyToBuffer()/GFX_CopyFromBuffer() (modal message boxes, the drag
  * preview and, in principle, the mouse cursor fallback) save a rectangle
@@ -4754,6 +4758,7 @@ bool Video_Atari_PresentPlanarRect(const uint16 *pixels, uint16 srcStride,
 	return Video_Atari_PresentPlanarSubRect(pixels, srcStride, 0, x, y, width, height);
 }
 
+#ifndef ATARI_ST_ONLY
 bool Video_Atari_PresentChunkyTransparent(const void *src, uint16 srcStride,
                                           int16 x, int16 y, uint16 width, uint16 height)
 {
@@ -4790,13 +4795,14 @@ bool Video_Atari_PresentChunkyTransparent(const void *src, uint16 srcStride,
 
 	return true;
 }
+#endif
 
 bool Video_Atari_PresentActive(void)
 {
 	return s_presentMode;
 }
 
-void Video_Atari_InitTileMapping(const uint8 *palette)
+void GCC_OPTIMIZE_SIZE Video_Atari_InitTileMapping(const uint8 *palette)
 {
 	unsigned hi;
 
