@@ -6554,6 +6554,11 @@ void Video_Atari_DrawFactoryOutline(uint16 y)
 	Video_Atari_PlanarFill(104, y, 1, 24, 4);
 }
 
+extern void Video_Atari_ScrollFwd(uint8 *dst, const uint8 *src, uint16 rows,
+    uint16 longwords, int16 gap);
+extern void Video_Atari_ScrollBack(uint8 *dst, const uint8 *src, uint16 rows,
+    uint16 longwords, int16 gap);
+
 /**
  * Shift a rectangle of the ST/STE planar screen buffer in place by
  * (dx, dy) pixels, without touching the chunky shadow or running c2p.
@@ -6565,7 +6570,7 @@ void Video_Atari_DrawFactoryOutline(uint16 y)
  * The enabled viewport BLiTTER copies the rectangle in shared-bus mode,
  * allowing display-list construction to overlap the copy. The first
  * flush or immediate screen access finishes it in HOG mode. Otherwise
- * the copy uses memmove per scanline.
+ * a native CPU loop copies the scanlines in overlap-safe order.
  * No bit-level shifting across word boundaries is needed.
  * The already-converted pixels being moved need no further c2p work;
  * only whatever the caller newly draws at the exposed edge does.
@@ -6641,24 +6646,20 @@ static bool Video_Atari_ShiftPlanarRect(int16 x, int16 y, uint16 width, uint16 h
 		s_planarBlit.plan = &plan;
 		Atari_SupervisorExec(Video_Atari_BlitScroll);
 		s_planarBlit.plan = NULL;
-	} else if (dstY > srcY) {
-		/* Destination rows are below source rows: copy bottom row first
-		 * so a lower destination row never clobbers a source row a
-		 * higher iteration still needs to read. memmove() per row
-		 * already handles horizontal overlap either way. */
-		src += (uint32)(rows - 1) * physicalStride;
-		dst += (uint32)(rows - 1) * physicalStride;
-		while (rows-- != 0) {
-			memmove(dst, src, bytes);
-			src -= physicalStride;
-			dst -= physicalStride;
-		}
+	} else if (dy == 0 && dx > 0) {
+		Video_Atari_ScrollBack(dst + bytes, src + bytes, rows,
+		    bytes / 4, physicalStride + bytes);
 	} else {
-		while (rows-- != 0) {
-			memmove(dst, src, bytes);
-			src += physicalStride;
-			dst += physicalStride;
+		int16 step = physicalStride;
+		/* For a downward pan, preserve unread rows by starting at the bottom.
+		 * Distinct source/destination scanlines can always copy left to right. */
+		if (dy > 0) {
+			uint32 last = (uint32)(rows - 1) * physicalStride;
+			src += last;
+			dst += last;
+			step = -step;
 		}
+		Video_Atari_ScrollFwd(dst, src, rows, bytes / 4, step - bytes);
 	}
 
 	s_placeVisible = placementVisible;

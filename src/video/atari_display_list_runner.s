@@ -11,6 +11,8 @@
 	xdef	_Video_Atari_QueueCpuSprite
 	xdef	_Video_Atari_QueueCpuFogSprite
 	xdef	_Video_Atari_CopyFogMaskRows
+	xdef	_Video_Atari_ScrollFwd
+	xdef	_Video_Atari_ScrollBack
 	xdef	_Video_Atari_QueueCpuBullet
 	xdef	_Video_Atari_MaskedRectCode
 	xdef	_Video_Atari_BlitTileCode
@@ -60,6 +62,45 @@ _Video_Atari_CopyFogMaskRows:
 .done:
 	movem.l	(sp)+,d2-d7/a2-a5
 	rts
+
+; C ABI: dst, src, positive rows, positive longwords/row, signed gap.
+; Backward pointers start one past the right edge. The gap is measured
+; from the end of one copy to the starting pointer for the next row.
+COPY_SCROLL_ROWS macro
+	movem.l	d2-d3/a2,-(sp)
+	movea.l	16(sp),a1
+	movea.l	20(sp),a0
+	move.w	26(sp),d3
+	subq.w	#1,d3
+	move.w	30(sp),d2
+	move.w	d2,d0
+	neg.w	d0
+	andi.w	#3,d0
+	add.w	d0,d0
+	lea	.copy(pc,d0.w),a2	; enter partway through the first group
+	subq.w	#1,d2
+	lsr.w	#2,d2
+	move.w	34(sp),d1
+.row:
+	move.w	d2,d0
+	jmp	(a2)
+.copy:
+	rept	4
+	move.l	\1,\2
+	endr
+	dbra	d0,.copy
+	adda.w	d1,a0
+	adda.w	d1,a1
+	dbra	d3,.row
+	movem.l	(sp)+,d2-d3/a2
+	rts
+	endm
+
+_Video_Atari_ScrollFwd:
+	COPY_SCROLL_ROWS (a0)+,(a1)+
+
+_Video_Atari_ScrollBack:
+	COPY_SCROLL_ROWS -(a0),-(a1)
 
 ; Same register ABI as BlitSpriteCode. The viewport has checked capacity.
 ; Geometry values become instructions, never pointers to temporary plans.

@@ -511,7 +511,7 @@ int main(void) {
                             self.assertEqual(cpu.reg_read(regs.UC_M68K_REG_A1),
                                              0x40000 + (40 + 16 * row) * 160 + col * 8)
 
-    def test_native_cpu_fog_kernels(self):
+    def test_native_cpu_fog_and_scroll_kernels(self):
         try:
             import unicorn
             from unicorn import m68k_const as regs
@@ -602,6 +602,33 @@ int main(void) {
                             call("_Video_Atari_CopyFogMaskRows", writable + dst, writable + src,
                                  3, stride & 0xffffffff, cols)
                             self.assertEqual(bytes(cpu.mem_read(writable, len(original))), expected)
+
+            for stride, widths in ((160, (8, 24, 112, 120, 128, 152, 160)),
+                                   (80, (4, 12, 56, 60, 64, 76, 80))):
+                original = bytes((i * 53 + i // 7 + i // stride) & 255 for i in range(5 * stride))
+                group = stride // 20
+                for width in widths:
+                    for dx, dy in ((-group, 0), (group, 0), (0, -1), (0, 1),
+                                   (-group, 1), (group, -1)):
+                        if width + abs(dx) > stride:
+                            continue
+                        with self.subTest(stride=stride, width=width, dx=dx, dy=dy):
+                            src = stride + max(-dx, 0)
+                            dst = src + dy * stride + dx
+                            expected = bytearray(original)
+                            for row in range(3):
+                                s, d = src + row * stride, dst + row * stride
+                                expected[d:d + width] = original[s:s + width]
+                            cpu.mem_write(screen, original)
+                            if dy == 0 and dx > 0:
+                                call("_Video_Atari_ScrollBack", screen + dst + width,
+                                     screen + src + width, 3, width // 4, stride + width)
+                            else:
+                                step = -stride if dy > 0 else stride
+                                last = 2 * stride if dy > 0 else 0
+                                call("_Video_Atari_ScrollFwd", screen + dst + last, screen + src + last,
+                                     3, width // 4, (step - width) & 0xffffffff)
+                            self.assertEqual(bytes(cpu.mem_read(screen, len(original))), expected)
 
     def test_native_flat_stream_and_pixels(self):
         try:
