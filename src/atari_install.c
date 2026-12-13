@@ -6,6 +6,7 @@
 #include <sys/stat.h>
 #include <mint/osbind.h>
 #include "types.h"
+#include "audio/atari_pcm.h"
 #include "os/error.h"
 #include "os/strings.h"
 #include "file.h"
@@ -25,6 +26,7 @@ typedef struct InstallState {
 	unsigned total, failed;
 	unsigned cpsTotal, cpsFailed;
 	unsigned pictureTotal, pictureFailed;
+	unsigned voiceTotal, voiceFailed;
 } InstallState;
 
 enum { BIOS_CONSOLE = 2 };
@@ -159,6 +161,73 @@ static bool Install_CreditsPicture(const char *name, InstallState *state)
 	return true;
 }
 
+static bool Install_ConvertVoice(const char *name)
+{
+	static const char signature[] = "Creative Voice File\x1a";
+	char output[13];
+	uint32 len, offset, count, rate, samples, i, phase;
+	uint8 size[4] = {0}, *voc, *pcm, *dst;
+	uint8 input;
+	FILE *file;
+	bool silence, ok = false;
+
+	if (!AtariPCM_Name(name, output)) return false;
+	input = File_Open(name, FILE_MODE_READ);
+	if (input == FILE_INVALID) return false;
+	len = File_GetSize(input);
+	voc = len >= 32 ? malloc(len) : NULL;
+	if (voc == NULL || File_Read(input, voc, len) != len) {
+		File_Close(input);
+		goto done;
+	}
+	File_Close(input);
+	offset = voc[20] | (voc[21] << 8);
+	if (memcmp(voc, signature, sizeof(signature) - 1) != 0 ||
+	    offset < 26 || offset > len - 6) goto done;
+	count = voc[offset + 1] | ((uint32)voc[offset + 2] << 8) | ((uint32)voc[offset + 3] << 16);
+	if (count <= 2 || count > len - offset - 4) goto done;
+	silence = voc[offset] == 3;
+	if (silence) {
+		if (count != 3) goto done;
+		/* VOC silence stores the number of source samples minus one. */
+		count = 1u + (voc[offset + 4] | (voc[offset + 5] << 8));
+		rate = 1000000UL / (256 - voc[offset + 6]);
+	} else {
+		if (voc[offset] != 1 || voc[offset + 5] != 0) goto done;
+		count -= 2;
+		rate = 1000000UL / (256 - voc[offset + 4]);
+	}
+	/* Bound the multiplication before sizing DMA-visible output. */
+	if (count > (0xffffffffUL - rate) / ATARI_PCM_RATE) goto done;
+	samples = ((count * ATARI_PCM_RATE + rate - 1) / rate + 1) & ~1UL;
+	if (samples > ATARI_PCM_MAX) goto done;
+	pcm = silence ? calloc(samples, 1) : malloc(samples);
+	if (pcm == NULL) goto done;
+	if (!silence) {
+		dst = pcm;
+		for (i = phase = 0; i < count; i++) {
+			uint32 end = (i + 1) * ATARI_PCM_RATE;
+			uint8 sample = voc[offset + 6 + i] ^ 0x80;
+			for (; phase < end; phase += rate) *dst++ = sample;
+		}
+		if (dst != pcm + samples) *dst = 0;
+	}
+	file = fopendatadir(SEARCHDIR_PERSONAL_DATA_DIR, output, "wb");
+	if (file != NULL) {
+		size[2] = samples >> 8;
+		size[3] = samples & 0xFF;
+		ok = fwrite(ATARI_PCM_MAGIC, 1, 4, file) == 4 &&
+		    fwrite(size, 1, sizeof(size), file) == sizeof(size) &&
+		    fwrite(pcm, 1, samples, file) == samples;
+		if (fclose(file) != 0) ok = false;
+		if (!ok) File_Delete_Personal(output);
+	}
+	free(pcm);
+done:
+	free(voc);
+	return ok;
+}
+
 static bool Install_Asset(const char *name, void *context)
 {
 	static const char *const localized[] = {"AND", "HERALD", "MISC", "TITLE"};
@@ -170,6 +239,19 @@ static bool Install_Asset(const char *name, void *context)
 	char pictureName[13];
 
 	if (extension == NULL) return true;
+	if (!strcasecmp(extension, ".VOC")) {
+		if (Install_StopRequested()) return false;
+		printf("%.12s (STE audio)... ", name);
+		fflush(stdout);
+		ok = Install_ConvertVoice(name);
+		puts(ok ? "OK" : "FAILED");
+		state->voiceTotal++;
+		if (!ok) {
+			state->voiceFailed++;
+			if (g_errlog != NULL) fprintf(g_errlog, "%.12s: audio conversion failed\n", name);
+		}
+		return !Install_StopRequested();
+	}
 	if (!strcasecmp(extension, ".WSA")) return Install_WSA(name, context);
 	if (AtariCPS_CreditsPictureName(name, false, pictureName)) return Install_CreditsPicture(name, state);
 	cps = !strcasecmp(extension, ".CPS");
@@ -275,11 +357,12 @@ int main(void)
 	printf("WSAs: %u installed, %u failed.\n", state.total - state.failed, state.failed);
 	printf("CPS artwork: %u installed, %u failed.\n", state.cpsTotal - state.cpsFailed, state.cpsFailed);
 	printf("Credits pictures: %u installed, %u failed.\n", state.pictureTotal - state.pictureFailed, state.pictureFailed);
+	printf("STE audio: %u installed, %u failed.\n", state.voiceTotal - state.voiceFailed, state.voiceFailed);
 	if (state.total == 0) {
 		puts("No WSA files found in DATA or its PAKs.");
 		goto done;
 	}
-	if (state.failed != 0 || state.cpsFailed != 0 || state.pictureFailed != 0) goto done;
+	if (state.failed != 0 || state.cpsFailed != 0 || state.pictureFailed != 0 || state.voiceFailed != 0) goto done;
 	if (stat("OPENDUNE.STE", &info) == 0) {
 		if (stat("OPENDUNE.TOS", &info) == 0) {
 			puts("Existing OPENDUNE.TOS left unchanged.");

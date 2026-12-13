@@ -957,10 +957,12 @@ void *File_ReadWholeFile(const char *filename)
 
 	buffer = malloc(length + 1);
 	if (buffer == NULL) {
-		Error("Failed to allocate %lu bytes of memory.\n", (unsigned long)length + 1);
+		Error("Out of memory loading %s (%lu bytes)\n", filename, (unsigned long)length + 1);
+		File_Close(index);
 		return NULL;
 	}
 	if (File_Read(index, buffer, length) != length) {
+		File_Close(index);
 		free(buffer);
 		return NULL;
 	}
@@ -991,10 +993,18 @@ uint16 *File_ReadWholeFileLE16(const char *filename, uint32 *wordCount)
 #endif
 
 	index = File_Open(filename, FILE_MODE_READ);
+	if (index == FILE_INVALID) return NULL;
 	count = File_GetSize(index) / sizeof(uint16);
 
 	buffer = malloc(count * sizeof(uint16));
+	if (buffer == NULL) {
+		Error("Out of memory loading %s (%lu bytes)\n", filename,
+		      (unsigned long)(count * sizeof(uint16)));
+		File_Close(index);
+		return NULL;
+	}
 	if (File_Read(index, buffer, count * sizeof(uint16)) != count * sizeof(uint16)) {
+		File_Close(index);
 		free(buffer);
 		return NULL;
 	}

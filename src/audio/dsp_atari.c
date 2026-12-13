@@ -3,6 +3,7 @@
 #include <mint/osbind.h>
 #include <mint/ostruct.h>
 #include <mint/cookie.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "types.h"
@@ -12,6 +13,11 @@
 
 #include "dsp.h"
 
+#ifdef ATARI_ST_ONLY
+#include "atari_pcm.h"
+#include "../file.h"
+#endif
+
 extern void set_dma_sound(const void *buffer, uint32 len, uint32 mode);
 #if ATARI_SUPERVISOR_RESIDENT
 extern void set_dma_sound_supervisor(const void *buffer, uint32 len, uint32 mode);
@@ -19,6 +25,7 @@ extern void set_dma_sound_supervisor(const void *buffer, uint32 len, uint32 mode
 extern void stop_dma_sound(void);	/* needs to be called in supervisor mode */
 extern uint32 get_dma_status(void);	/* needs to be called in supervisor mode */
 
+#ifndef ATARI_ST_ONLY
 /* STE/TT/Falcon DMA Sound is able to play at :
  * 50066Hz 25033Hz 12517Hz 6258Hz
  * (6258Hz is not available on Falcon -- see the note further down about
@@ -82,6 +89,9 @@ extern uint32 get_dma_status(void);	/* needs to be called in supervisor mode */
 
 static uint8 *s_stRamBuffer;
 static uint32 s_stRamBufferSize;
+#else
+#define DMASOUND_MODE 0 /* STE 6258 Hz */
+#endif
 static const uint8 *s_playingSample;
 
 bool DSP_IsSamplePlaying(const void *sample)
@@ -98,8 +108,14 @@ void DSP_Stop(void)
 
 void *DSP_AllocSample(uint32 length)
 {
+#ifdef ATARI_ST_ONLY
+	/* Stock ST/STE heap memory is DMA-visible and libcmini aligns it. */
+	void *sample = malloc(length);
+	if (sample == NULL) {
+#else
 	void *sample = (void *)Mxalloc(length, MX_STRAM);
 	if ((long)sample <= 0) {
+#endif
 		Warning("Failed to allocate %u bytes of ST RAM for voice sample.\n", length);
 		return NULL;
 	}
@@ -110,17 +126,23 @@ void DSP_FreeSample(void *sample)
 {
 	if (sample == NULL) return;
 	if (sample == s_playingSample) DSP_Stop();
+#ifdef ATARI_ST_ONLY
+	free(sample);
+#else
 	Mfree(sample);
+#endif
 }
 
 void DSP_Uninit(void)
 {
 	DSP_Stop();
+#ifndef ATARI_ST_ONLY
 	if (s_stRamBuffer != NULL) {
 		Mfree(s_stRamBuffer);
 		s_stRamBuffer = NULL;
 	}
 	s_stRamBufferSize = 0;
+#endif
 }
 
 bool DSP_Init(void) 
@@ -136,6 +158,7 @@ bool DSP_Init(void)
 		return false;
 	}
 
+#ifndef ATARI_ST_ONLY
 	/* allocate ST RAM buffer for audio */
 	s_stRamBufferSize = DMASOUND_BUFFER_SIZE;
 	s_stRamBuffer = (uint8 *)Mxalloc(s_stRamBufferSize, MX_STRAM);
@@ -146,9 +169,48 @@ bool DSP_Init(void)
 		s_stRamBuffer = NULL;
 		return false;
 	}
+#endif
 	return true;
 }
 
+#ifdef ATARI_ST_ONLY
+void *DSP_LoadInstalled(const char *filename, uint32 *outLength)
+{
+	char name[13];
+	uint8 header[ATARI_PCM_HEADER];
+	uint32 bytes, *sample = NULL;
+	uint8 file;
+
+	*outLength = 0;
+	if (!AtariPCM_Name(filename, name)) return NULL;
+	file = File_Open_Personal(name, FILE_MODE_READ);
+	if (file == FILE_INVALID) {
+		if (File_Exists(filename)) Warning("Missing %s; run INSTALL.TOS for STE audio.\n", name);
+		return NULL;
+	}
+	bytes = File_GetSize(file);
+	if (bytes <= ATARI_PCM_HEADER || bytes > ATARI_PCM_HEADER + ATARI_PCM_MAX ||
+	    (bytes & 1) != 0 || File_Read(file, header, sizeof(header)) != sizeof(header) ||
+	    memcmp(header, ATARI_PCM_MAGIC, 4) != 0 ||
+	    bytes - ATARI_PCM_HEADER != READ_BE_UINT32(header + 4)) {
+		Warning("Invalid installed audio %s; rerun INSTALL.TOS.\n", name);
+		goto done;
+	}
+	sample = DSP_AllocSample(sizeof(*sample) + bytes - ATARI_PCM_HEADER);
+	if (sample == NULL) goto done;
+	*sample = bytes - ATARI_PCM_HEADER;
+	if (File_Read(file, sample + 1, *sample) != *sample) {
+		Warning("Short read of installed audio %s.\n", name);
+		DSP_FreeSample(sample);
+		sample = NULL;
+	} else {
+		*outLength = sizeof(*sample) + *sample;
+	}
+done:
+	File_Close(file);
+	return sample;
+}
+#else
 /**
  * Check that "needed" bytes fit in s_stRamBuffer (the DMA-visible ST RAM
  * conversion scratch buffer).
@@ -334,12 +396,18 @@ const uint8 *DSP_ConvertSample(const uint8 *data, uint32 length, uint32 *outLeng
 	*outLength = written;
 	return s_stRamBuffer;
 }
+#endif
 
 
 void DSP_Play(const uint8 *data)
 {
-	uint32 len;
 	const uint8 *sample = data;
+#ifdef ATARI_ST_ONLY
+	uint32 len = *(const uint32 *)data;
+	const uint8 *pcm = data + sizeof(uint32);
+#else
+	uint32 len;
+	const uint8 *pcm;
 
 	/* skip Create Voice File header */
 	data += READ_LE_UINT16(data + 20);
@@ -382,14 +450,15 @@ void DSP_Play(const uint8 *data)
 		return;
 	}
 	if (len == 0) return;
+	pcm = data + 2;
+#endif
 
-	/* All TOS callers use retained ST RAM or the ST RAM conversion scratch.
-	 * Neither source may be freed/overwritten until DMA has stopped. */
+	/* Keep the source alive until DMA has stopped. */
 #if ATARI_SUPERVISOR_RESIDENT
-	if (g_atariSupervisorResident) set_dma_sound_supervisor(data + 2, len, DMASOUND_MODE);
+	if (g_atariSupervisorResident) set_dma_sound_supervisor(pcm, len, DMASOUND_MODE);
 	else
 #endif
-	set_dma_sound(data + 2, len, DMASOUND_MODE);
+	set_dma_sound(pcm, len, DMASOUND_MODE);
 	s_playingSample = sample;
 }
 

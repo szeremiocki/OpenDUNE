@@ -51,18 +51,9 @@ extern int16 g_musicInBattle;
  * buffer to several different sizes (12000/20000/28000) depending on the
  * part of the game and whether voices were enabled; that churn fragmented
  * the heap for no real benefit, and the 28000-byte intro variant was
- * actually too small: on TOS every VOC is resampled to DMASOUND_FREQ at
- * load time, which *upsamples* the low-rate sound effects, so
- * WIND2BP.VOC grows from 26241 bytes to 31729 bytes and overran the
- * buffer, corrupting the heap.
- *
- * 32KB covers that worst-case resampled sample and matches
- * DMASOUND_BUFFER_SIZE, the ST RAM DMA buffer it is copied into. The
- * margin is real but thin (31729 of 32768 bytes, ~1KB spare), and it
- * only holds for the current DMASOUND_FREQ of 6258Hz: raising that
- * frequency scales every resampled sample proportionally, so 12517Hz
- * would need ~64KB here. dsp_atari.c static-asserts the two sizes stay
- * consistent; if that assert fires, raise this value.
+ * actually too small for some voice samples. The Atari DMA backends no
+ * longer use this buffer for playback; other backends check its size
+ * before copying samples here.
  */
 #define READ_BUFFER_SIZE 32768
 

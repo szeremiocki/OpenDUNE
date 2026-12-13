@@ -52,7 +52,8 @@ Run `INSTALL.TOS` from the directory containing the game and `DATA`.
 Choose `C` for colour (`.PWS`), `M` for mono (`.PWM`), or `B` for both.
 Enter selects only the current display mode. The installer prepares
 loose and archived WSAs, CPS artwork, and credits pictures for the selected mode(s), showing
-progress for each asset. It leaves assets for unselected modes untouched. The output goes to
+progress for each asset. It also converts loose and archived VOC samples to `.S6P` once,
+shared by both display modes. It leaves artwork for unselected modes untouched. The output goes to
 `SAVES` by default, or the `savedir` set in `opendune.ini`. Press Esc or
 Ctrl+C to stop after the current cache file; completed caches are kept.
 Detailed diagnostics go to `INSTALL.LOG` in the current directory.
@@ -876,9 +877,10 @@ The original canvases and load-time opaque bounds are retained. Each frame
 shares compiled launch code across its flips; vertical flips share phase
 plans. The resident arena is 35,528 bytes with the standard assets, plus a
 464-byte lookup directory and 1,536 bytes of persistent drawing descriptors
-in the existing composite cache. Images use the shared palette-mapping c2p
-encoder and are built once at first native viewport activation, after the
-game palette is installed, then freed with the sprite caches.
+in the existing composite cache. The ST/STE-only game reserves the resident
+image buffers before preloading battle voices. Images still use the shared
+palette-mapping c2p encoder at first native viewport activation, after the
+game palette is installed, and are freed with the sprite caches.
 CPU mode prebuilds eight even horizontal phases for each bullet/rocket
 variant above. Odd X positions round down by one logical pixel; Y is
 unchanged. The three moving unit-smoke frames (180-182) retain all sixteen
@@ -1335,11 +1337,15 @@ http://www.atari-forum.com/viewtopic.php?f=26&t=29873
 or MT32 compatible expander to hear music. Set mt32midi=1 in OPENDUNE.INI
 to enable the MT32 songs.
 
-- DMA sound samples are converted once when loaded and retained in explicit
-ST-RAM allocations. Playback reads their PCM payloads directly, without
-per-play sample copies. This includes word-aligned starts and silent padding
-for odd sample lengths. The 32 KB conversion scratch also supplies on-demand
-speech; it is not a staging copy for resident effects.
+- The dedicated ST/STE game uses installer-prepared `.S6P` files for STE DMA
+  sound. Rerun `INSTALL.TOS` if these files are missing or if the original
+  VOCs change. Samples load directly into DMA-visible ST RAM on the same
+  libcmini heap as other game assets; on-demand
+  speech retains only its most recently loaded clip. Playback needs no
+  resampling or staging copy. Generic TOS builds still convert VOCs on load.
+  On ST/STE, gameplay voices stay resident through the mission and its
+  debriefing. The intro and campaign movies load only the clips referenced
+  by their narration and effect tables and free them when the movie ends.
 
 - 320x200 (RGB) or 320x240 (VGA) 8bpp modes are used on Falcon.
 TT Low (320x480 8bpp) is used on TT.

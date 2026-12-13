@@ -41,6 +41,7 @@ class ViewportProjectileTest(unittest.TestCase):
             "GUI_ViewportResidentSpriteID", "GUI_InitViewportResidentSprites",
             "GUI_ViewportCpuRocketBounds", "GUI_CompileViewportCpuBullets",
             "GUI_InitViewportCpuResidents", "GUI_ViewportSubmitCpuBullet",
+            "GUI_ReserveViewportEffects",
             "GUI_ViewportResidentSprite", "GUI_ViewportComposeResidentSmoke", "GUI_SetViewportPlanar",
             "GUI_ViewportBuildCompositeKey", "GUI_ViewportBuildCompositeKeyCPU",
             "GUI_ViewportBuildCompositeKeyBlitter",
@@ -107,7 +108,6 @@ static const uint16 s_blitterLeftMasks[16] = {
 static const uint16 s_blitterRightMasks[16] = {
     0xffff,0x8000,0xc000,0xe000,0xf000,0xf800,0xfc00,0xfe00,
     0xff00,0xff80,0xffc0,0xffe0,0xfff0,0xfff8,0xfffc,0xfffe};
-static void GUI_InitViewportResidentSprites(void);
 bool Video_Atari_CursorDirect(void) { return true; }
 static void Error(const char *format, ...) {
     va_list ap; va_start(ap, format); vfprintf(stderr, format, ap); va_end(ap);
@@ -216,9 +216,15 @@ int main(int argc, char **argv) {
     shapes();
     GUI_InitViewportSpriteCache();
     assert(allocations == 4 && !s_viewportResidentsReady);
-    paletteReady = true;
     g_videoViewportBlitter = argc <= 1 || strcmp(argv[1], "cpu-fail");
     failAllocation = argc > 1;
+    GUI_ReserveViewportEffects();
+    assert(allocations == 6 && encodes == 0 && compiles == 0);
+    assert(s_viewportResidentStorage && s_viewportCpuResidentStorage);
+    assert(!s_viewportResidentsReady && !s_viewportPlanar && !s_viewportCpuBulletStorage);
+    GUI_ReserveViewportEffects();
+    assert(allocations == 6);
+    paletteReady = true;
     GUI_SetViewportPlanar(true);
     assert(allocations == 7 && encodes == 69 && compiles == 27);
     assert(s_viewportResidentsReady);
@@ -338,7 +344,14 @@ int main(int argc, char **argv) {
     assert(!s_viewportResidentStorage && !s_viewportResidentsReady);
     g_videoViewportBlitter = false;
     GUI_InitViewportSpriteCache();
+    paletteReady = false;
+    unsigned beforeReserve = allocations;
+    GUI_ReserveViewportEffects();
+    assert(allocations == beforeReserve + 1 && encodes == 138 && compiles == 54);
+    assert(s_viewportCpuResidentStorage && !s_viewportResidentStorage && !s_viewportResidentsReady);
+    paletteReady = true;
     GUI_SetViewportPlanar(true);
+    assert(allocations == beforeReserve + 2);
     assert(encodes == 203 && compiles == 54);
     assert(s_viewportCpuBulletStorage);
     assert(!GUI_ViewportResidentSprite(153,0,15));

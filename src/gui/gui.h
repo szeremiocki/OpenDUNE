@@ -248,6 +248,7 @@ extern void GUI_FreeMinimapIconCache(void);
 extern const uint8 *GUI_GetMinimapIcon(uint16 spriteID, uint16 *size, uint16 *mask);
 extern void GUI_InitViewportSpriteCache(void);
 extern void GUI_FreeViewportSpriteCache(void);
+extern void GUI_ReserveViewportEffects(void);
 extern bool GUI_ViewportSpriteCacheReady(void);
 extern const uint16 *GUI_ViewportSpriteOpacity(uint16 spriteID, uint16 *width, uint16 *height);
 extern void GUI_SetViewportPlanar(bool active);

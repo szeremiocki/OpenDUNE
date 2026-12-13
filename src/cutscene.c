@@ -76,6 +76,15 @@ static void GameLoop_PrepareAnimation(const HouseAnimation_Subtitle *subtitle, u
 	uint8 i;
 	uint8 colors[16];
 
+#ifdef ATARI_ST_ONLY
+	Voice_UnloadVoices();
+	for (i = 0; i < 90 && soundEffect[i].voiceID != 0xFF; i++)
+		Voice_PreloadEffect(soundEffect[i].voiceID);
+	if (feedback_base_index != 0xFFFF && g_config.language == LANGUAGE_ENGLISH) {
+		for (i = 1; i < 32 && subtitle[i].stringID != 0xFFFF; i++)
+			Voice_PreloadFeedback(feedback_base_index + i, HOUSE_INVALID);
+	}
+#endif
 	s_staticSubtitlePalette = false;
 #ifdef TOS
 	s_staticSubtitlePalette = staticSubtitlePalette && Video_Atari_CursorDirect();
@@ -135,7 +144,9 @@ static void GameLoop_FinishAnimation(void)
 
 	Input_History_Clear();
 
-#ifndef ATARI_ST_ONLY
+#ifdef ATARI_ST_ONLY
+	Voice_UnloadVoices();
+#else
 	GFX_ClearBlock(SCREEN_3);
 #endif
 }
@@ -1452,7 +1463,9 @@ void GameLoop_GameEndAnimation(void)
 	const HouseAnimation_SoundEffect *soundEffect;
 	uint16 sound;
 
+#ifndef ATARI_ST_ONLY
 	Voice_LoadVoices(0xFFFE);
+#endif
 
 	switch (g_playerHouseID) {
 		case HOUSE_HARKONNEN:
@@ -1597,7 +1610,9 @@ static void Gameloop_Logos(void)
 	} else {
 		g_timerTimeout = 0;
 	}
+#ifndef ATARI_ST_ONLY
 	Voice_LoadVoices(0xFFFF);
+#endif
 
 	for (; g_timerTimeout != 0; sleepIdle()) {
 		if (Input_Keyboard_NextKey() != 0 && g_canSkipIntro) goto logos_exit;

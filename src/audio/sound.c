@@ -33,6 +33,10 @@ static uint16 s_spokenWords[NUM_SPEECH_PARTS];   /*!< Buffer with speech to play
 static int16 s_currentVoicePriority;            /*!< Priority of the currently playing Speech */
 
 static void *Sound_LoadVoc(const char *filename, uint32 *retFileSize);
+#ifdef ATARI_ST_ONLY
+static void *s_onDemandVoice;
+static uint16 s_battleVoiceHouse = HOUSE_INVALID;
+#endif
 
 static void Driver_Music_Play(int16 index, uint16 volume)
 {
@@ -227,6 +231,78 @@ static void Voice_UnloadVoice(uint16 voice)
 	}
 }
 
+#ifdef ATARI_ST_ONLY
+static void Voice_PreloadSample(uint16 voice, uint16 houseID)
+{
+	char filename[16];
+	const char *name;
+	int prefix;
+
+	if (voice >= NUM_VOICES || g_voiceData[voice] != NULL) return;
+	name = g_table_voices[voice].string;
+	switch (*name) {
+		case '%':
+		case '+':
+			if (g_config.language == LANGUAGE_FRENCH) prefix = 'F';
+			else if (g_config.language == LANGUAGE_GERMAN) prefix = 'G';
+			else if (*name == '+') prefix = 'Z';
+			else if (houseID < HOUSE_MAX) prefix = g_table_houseInfo[houseID].prefixChar;
+			else return;
+
+			snprintf(filename, sizeof(filename), *name == '+' ? name + 1 : name, prefix);
+			if (*name == '+' && name[1] == '%' && !File_Exists(filename)) {
+				/* Some 1.07 US files omit the language prefix. */
+				memmove(filename, filename + 1, strlen(filename));
+			}
+			name = filename;
+			break;
+		case '?':
+			name++;
+			if (*name == '%') {
+				if (houseID >= HOUSE_MAX) return;
+				snprintf(filename, sizeof(filename), name, g_table_houseInfo[houseID].prefixChar);
+				name = filename;
+			}
+			break;
+		case '-':
+		case '/':
+			name++;
+			break;
+		default: break;
+	}
+	g_voiceData[voice] = Sound_LoadVoc(name, &g_voiceDataSize[voice]);
+}
+
+void Voice_PreloadEffect(uint16 effect)
+{
+	if (g_enableVoices != 0 && effect < 120)
+		Voice_PreloadSample(g_table_voiceMapping[effect], HOUSE_INVALID);
+}
+
+void Voice_PreloadFeedback(uint16 feedback, uint16 houseID)
+{
+	const uint16 *words = g_config.language == LANGUAGE_ENGLISH ?
+	    g_feedback[feedback].voiceId : g_translatedVoice[feedback];
+
+	if (g_enableVoices == 0) return;
+	for (uint16 i = 0; i < NUM_SPEECH_PARTS; i++) Voice_PreloadSample(words[i], houseID);
+}
+
+void Voice_LoadVoices(uint16 houseID)
+{
+	if (g_enableVoices == 0 || houseID >= HOUSE_MAX || s_battleVoiceHouse == houseID) return;
+	Voice_UnloadVoices();
+	for (uint16 voice = 0; voice < NUM_VOICES; voice++) {
+		char prefix = g_table_voices[voice].string[0];
+		if (prefix == '-' || prefix == '/' || prefix == '?') continue;
+		Voice_PreloadSample(voice, houseID);
+		sleepIdle();
+	}
+	/* Unit/carryall scripts also use this effect from the intro set. */
+	Voice_PreloadEffect(24);
+	s_battleVoiceHouse = houseID;
+}
+#else
 /**
  * Load voices.
  * voiceSet 0xFFFE is for Game Intro.
@@ -357,6 +433,7 @@ void Voice_LoadVoices(uint16 voiceSet)
 	}
 	currentVoiceSet = voiceSet;
 }
+#endif
 
 /**
  * Unload voices.
@@ -365,6 +442,14 @@ void Voice_UnloadVoices(void)
 {
 	uint16 voice;
 
+#ifdef ATARI_ST_ONLY
+	for (voice = 0; voice < NUM_SPEECH_PARTS; voice++) s_spokenWords[voice] = 0xFFFF;
+	Driver_Voice_Stop();
+	s_currentVoicePriority = 0;
+	DSP_FreeSample(s_onDemandVoice);
+	s_onDemandVoice = NULL;
+	s_battleVoiceHouse = HOUSE_INVALID;
+#endif
 	for (voice = 0; voice < NUM_VOICES; voice++) {
 		Voice_UnloadVoice(voice);
 	}
@@ -393,10 +478,16 @@ void Sound_StartSound(uint16 index)
 
 			snprintf(filenameBuffer, sizeof(filenameBuffer), filename + 1, g_playerHouseID < HOUSE_MAX ? g_table_houseInfo[g_playerHouseID].prefixChar : ' ');
 
+#ifdef ATARI_ST_ONLY
+			DSP_FreeSample(s_onDemandVoice);
+			s_onDemandVoice = Sound_LoadVoc(filenameBuffer, &loadedLength);
+			loaded = s_onDemandVoice;
+#else
 			/* Not preloaded/resident: play directly out of
 			 * Driver_Voice_LoadFile()'s own scratch buffer(s)
 			 * instead of copying through g_readBuffer first. */
 			loaded = Driver_Voice_LoadFile(filenameBuffer, &loadedLength);
+#endif
 			if (loaded != NULL) Driver_Voice_Play((const uint8 *)loaded, 0xFF);
 		}
 	}
@@ -494,6 +585,11 @@ bool Sound_StartSpeech(void)
  */
 static void *Sound_LoadVoc(const char *filename, uint32 *retFileSize)
 {
+#ifdef ATARI_ST_ONLY
+	*retFileSize = 0;
+	if (filename == NULL || g_driverVoice->index == 0xFFFF) return NULL;
+	return DSP_LoadInstalled(filename, retFileSize);
+#else
 	const void *loaded;
 	void *res;
 
@@ -514,4 +610,5 @@ static void *Sound_LoadVoc(const char *filename, uint32 *retFileSize)
 	memcpy(res, loaded, *retFileSize);
 
 	return res;
+#endif
 }

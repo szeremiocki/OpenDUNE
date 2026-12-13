@@ -338,6 +338,7 @@ void Driver_Sound_Stop(void)
  * Grows (rounded to 4KB, mirroring DSP_GrowStRamBuffer()'s policy) to fit
  * the largest file seen so far; never shrinks back down during a session.
  */
+#ifndef ATARI_ST_ONLY
 static uint8 *s_voiceLoadBuffer;
 static uint32 s_voiceLoadBufferSize;
 
@@ -422,6 +423,7 @@ const void *Driver_Voice_LoadFile(const char *filename, uint32 *outLength)
 	return s_voiceLoadBuffer;
 #endif
 }
+#endif
 
 void Driver_Voice_Play(const uint8 *data, int16 priority)
 {
@@ -583,11 +585,13 @@ static void Drivers_Voice_Uninit(void)
 {
 	Drivers_Uninit(g_driverVoice);
 
+#ifndef ATARI_ST_ONLY
 	if (s_voiceLoadBuffer != NULL) {
 		free(s_voiceLoadBuffer);
 		s_voiceLoadBuffer = NULL;
 	}
 	s_voiceLoadBufferSize = 0;
+#endif
 
 	DSP_Uninit();
 }

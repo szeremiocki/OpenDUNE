@@ -280,6 +280,19 @@ static void Tiles_Report_FreeMemory(void)
 #endif /* GFX_TILE_SIZE_STATS */
 
 /**
+ * Allocate storage required by the tile loader before reading into it.
+ */
+static uint8 *Tiles_AllocChunk(uint32 length, const char *name)
+{
+	uint8 *buffer = calloc(1, length);
+	if (buffer == NULL) {
+		Error("Out of memory loading ICON.ICN %s (%lu bytes)\n", name, (unsigned long)length);
+		exit(1);
+	}
+	return buffer;
+}
+
+/**
  * Loads an ICN file.
  * NOTE : should be called "tiles"
  *
@@ -308,7 +321,7 @@ static void Tiles_LoadICNFile(const char *filename)
 
 	/* Get the SpritePixels chunk */
 	free(g_tilesPixels);
-	g_tilesPixels = calloc(1, tilesDataLength);
+	g_tilesPixels = Tiles_AllocChunk(tilesDataLength, "pixels");
 	ChunkFile_Read(fileIndex, HTOBE32(CC_SSET), g_tilesPixels, tilesDataLength);
 	tilesDataLength = Sprites_Decode(g_tilesPixels, g_tilesPixels);
 	/*g_tilesPixels = realloc(g_tilesPixels, tilesDataLength);*/
@@ -320,12 +333,12 @@ static void Tiles_LoadICNFile(const char *filename)
 
 	/* Get the Table chunk */
 	free(g_iconRTBL);
-	g_iconRTBL = calloc(1, tableLength);
+	g_iconRTBL = Tiles_AllocChunk(tableLength, "palette indices");
 	ChunkFile_Read(fileIndex, HTOBE32(CC_RTBL), g_iconRTBL, tableLength);
 
 	/* Get the Palette chunk */
 	free(g_iconRPAL);
-	g_iconRPAL = calloc(1, paletteLength);
+	g_iconRPAL = Tiles_AllocChunk(paletteLength, "palettes");
 	ChunkFile_Read(fileIndex, HTOBE32(CC_RPAL), g_iconRPAL, paletteLength);
 
 	/* The tile lookup tables identify a palette by its index into
@@ -364,6 +377,10 @@ void Sprites_LoadTiles(void)
 
 	free(g_iconMap);
 	g_iconMap = File_ReadWholeFileLE16("ICON.MAP", &iconMapWords);
+	if (g_iconMap == NULL) {
+		Error("Cannot load mandatory tile index ICON.MAP\n");
+		exit(1);
+	}
 
 	g_veiledTileID    = g_iconMap[g_iconMap[ICM_ICONGROUP_FOG_OF_WAR] + 16];
 	g_bloomTileID     = g_iconMap[g_iconMap[ICM_ICONGROUP_SPICE_BLOOM]];

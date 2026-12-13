@@ -300,6 +300,9 @@ static void GameLoop_LevelEnd(void)
 
 			GUI_Mentat_ShowWin();
 
+#ifdef ATARI_ST_ONLY
+			Voice_UnloadVoices();
+#endif
 			Sprites_UnloadTiles();
 
 			g_campaignID++;
@@ -339,6 +342,9 @@ static void GameLoop_LevelEnd(void)
 
 			GUI_Mentat_ShowLose();
 
+#ifdef ATARI_ST_ONLY
+			Voice_UnloadVoices();
+#endif
 			Sprites_UnloadTiles();
 
 			g_scenarioID = GUI_StrategicMap_Show(g_campaignID, false);
@@ -1149,6 +1155,9 @@ static void GameLoop_Main(void)
 		}
 
 		if (g_gameMode == GM_PICKHOUSE) {
+#ifdef ATARI_ST_ONLY
+			Voice_UnloadVoices();
+#endif
 			Music_Play(28);
 
 			g_playerHouseID = HOUSE_MERCENARY;
@@ -1162,7 +1171,9 @@ static void GameLoop_Main(void)
 
 			GUI_Palette_CreateRemap(g_playerHouseID);
 
+#ifndef ATARI_ST_ONLY
 			Voice_LoadVoices(g_playerHouseID);
+#endif
 
 			GUI_Mouse_Show_Safe();
 
@@ -1663,6 +1674,9 @@ void Game_Prepare(void)
 		if (s != NULL) Map_SetSelectionSize(g_table_structureInfo[s->o.type].layout);
 	}
 
+#ifdef ATARI_ST_ONLY
+	GUI_ReserveViewportEffects();
+#endif
 	Voice_LoadVoices(g_playerHouseID);
 
 	g_tickHousePowerMaintenance = max(g_timerGame + 70, g_tickHousePowerMaintenance);

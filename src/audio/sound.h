@@ -42,6 +42,10 @@ extern void Voice_PlayAtTile(int16 voiceID, tile32 position);
 extern void Voice_Play(int16 voiceID);
 extern void Voice_LoadVoices(uint16 voiceSet);
 extern void Voice_UnloadVoices(void);
+#ifdef ATARI_ST_ONLY
+extern void Voice_PreloadEffect(uint16 effect);
+extern void Voice_PreloadFeedback(uint16 feedback, uint16 houseID);
+#endif
 
 extern void Sound_StartSound(uint16 index);
 extern void Sound_Output_Feedback(uint16 index);

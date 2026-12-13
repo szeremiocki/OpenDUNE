@@ -30,7 +30,9 @@ extern void Driver_Sound_Play(int16 index, int16 volume);
 extern void Driver_Sound_PlayCredits(bool increasing);
 extern void Driver_Music_Stop(void);
 extern void Driver_Sound_Stop(void);
+#ifndef ATARI_ST_ONLY
 extern const void *Driver_Voice_LoadFile(const char *filename, uint32 *outLength);
+#endif
 extern void Driver_Voice_Play(const uint8 *data, int16 priority);
 extern void Driver_Voice_Stop(void);
 extern void Driver_Sound_LoadFile(const char *musicName);

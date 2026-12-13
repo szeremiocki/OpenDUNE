@@ -2011,17 +2011,25 @@ bool GUI_ViewportSpriteCacheReady(void)
 	return s_viewportSpriteReady;
 }
 
-static void GCC_OPTIMIZE_SIZE GUI_InitViewportResidentSprites(void);
-static void GCC_OPTIMIZE_SIZE GUI_InitViewportCpuResidents(bool bulletsOnly);
+static void GCC_OPTIMIZE_SIZE GUI_InitViewportResidentSprites(bool reserveOnly);
+static void GCC_OPTIMIZE_SIZE GUI_InitViewportCpuResidents(bool bulletsOnly, bool reserveOnly);
+
+void GUI_ReserveViewportEffects(void)
+{
+	if (!Video_Atari_CursorDirect() || s_viewportResidentsReady) return;
+
+	bool blitter = Video_Atari_ViewportBlitter();
+	if (blitter) GUI_InitViewportResidentSprites(true);
+	GUI_InitViewportCpuResidents(blitter, true);
+}
 
 void GUI_SetViewportPlanar(bool active)
 {
-	/* Sprites load before IBM.PAL reaches the encoder; preload once when
-	 * entering the native viewport, never on a sprite draw. */
+	/* Populate the reserved buffers only after the game palette reaches the encoder. */
 	if (active && !s_viewportResidentsReady) {
 		bool blitter = Video_Atari_ViewportBlitter();
-		if (blitter) GUI_InitViewportResidentSprites();
-		GUI_InitViewportCpuResidents(blitter);
+		if (blitter) GUI_InitViewportResidentSprites(false);
+		GUI_InitViewportCpuResidents(blitter, false);
 		s_viewportResidentsReady = true;
 	}
 	GFX_Screen_SetViewportPlanar(active);
@@ -2185,7 +2193,7 @@ static void GUI_ViewportEncodePlanar(const uint8 *chunky, uint16 *pixels,
 	else Video_Atari_PreparePlanar(&source, NULL, pixels);
 }
 
-static void GCC_OPTIMIZE_SIZE GUI_InitViewportResidentSprites(void)
+static void GCC_OPTIMIZE_SIZE GUI_InitViewportResidentSprites(bool reserveOnly)
 {
 	uint32 bytes = 0;
 	uint16 slot, flags;
@@ -2219,11 +2227,14 @@ static void GCC_OPTIMIZE_SIZE GUI_InitViewportResidentSprites(void)
 		}
 	}
 	if (bytes == 0) return;
-	s_viewportResidentStorage = malloc(bytes);
 	if (s_viewportResidentStorage == NULL) {
-		Error("Out of memory for resident planar sprites (%lu bytes)\n", (unsigned long)bytes);
-		exit(1);
+		s_viewportResidentStorage = malloc(bytes);
+		if (s_viewportResidentStorage == NULL) {
+			Error("Out of memory for resident planar sprites (%lu bytes)\n", (unsigned long)bytes);
+			exit(1);
+		}
 	}
+	if (reserveOnly) return;
 	next = s_viewportResidentStorage;
 	for (slot = VIEWPORT_RESIDENT_BULLETS; slot < VIEWPORT_RESIDENT_SPRITES; slot++) {
 		uint16 id = GUI_ViewportResidentSpriteID(slot);
@@ -2339,7 +2350,7 @@ static void GUI_CompileViewportCpuBullets(void)
 	Debug("Compiled CPU bullets: %u words\n", words);
 }
 
-static void GCC_OPTIMIZE_SIZE GUI_InitViewportCpuResidents(bool bulletsOnly)
+static void GCC_OPTIMIZE_SIZE GUI_InitViewportCpuResidents(bool bulletsOnly, bool reserveOnly)
 {
 	enum { phases = VIEWPORT_CPU_PROJECTILE_PHASES * 2 };
 	uint32 bytes = 0;
@@ -2368,11 +2379,14 @@ static void GCC_OPTIMIZE_SIZE GUI_InitViewportCpuResidents(bool bulletsOnly)
 	}
 	bytes += (uint32)count * sizeof(*image);
 	if (bytes != 0) {
-		s_viewportCpuResidentStorage = malloc(bytes);
 		if (s_viewportCpuResidentStorage == NULL) {
-			Error("Out of memory for resident CPU effects (%lu bytes)\n", (unsigned long)bytes);
-			exit(1);
+			s_viewportCpuResidentStorage = malloc(bytes);
+			if (s_viewportCpuResidentStorage == NULL) {
+				Error("Out of memory for resident CPU effects (%lu bytes)\n", (unsigned long)bytes);
+				exit(1);
+			}
 		}
+		if (reserveOnly) return;
 		image = s_viewportCpuResidentStorage;
 		next = (uint16 *)(image + count);
 		for (slot = 0; slot < slots; slot++) {
@@ -2429,6 +2443,7 @@ static void GCC_OPTIMIZE_SIZE GUI_InitViewportCpuResidents(bool bulletsOnly)
 		}
 		assert((uint8 *)next == (uint8 *)s_viewportCpuResidentStorage + bytes);
 	}
+	if (reserveOnly) return;
 	Debug("Resident CPU effects: %u variants, %lu bytes\n", count, (unsigned long)bytes);
 	GUI_CompileViewportCpuBullets();
 }
@@ -4329,9 +4344,15 @@ uint8 GUI_PickHouse(void)
 		GUI_Mouse_Hide_Safe();
 
 		if (g_enableVoices != 0) {
+#ifdef ATARI_ST_ONLY
+			Voice_PreloadFeedback(houseID + 62, houseID);
+#endif
 			Sound_Output_Feedback(houseID + 62);
 
 			while (Sound_StartSpeech()) sleepIdle();
+#ifdef ATARI_ST_ONLY
+			Voice_UnloadVoices();
+#endif
 		}
 
 		while (w != NULL) {

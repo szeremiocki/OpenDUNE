@@ -62,8 +62,8 @@ static bool s_screen0_battlefield_dirty;
 static bool g_screenViewportPlanar, s_viewportPlanar;
 static bool s_viewportResidentsReady;
 #define Video_Atari_ViewportBlitter() false
-#define GUI_InitViewportResidentSprites() assert(false)
-#define GUI_InitViewportCpuResidents(blitter) assert(!(blitter))
+#define GUI_InitViewportResidentSprites(reserveOnly) assert(false)
+#define GUI_InitViewportCpuResidents(blitter, reserveOnly) assert(!(blitter) && !(reserveOnly))
 static unsigned dirtyClearCalls;
 static struct dirty_area s_screen0_dirty_area;
 #ifdef GFX_DIRTY_SOURCE_STATS

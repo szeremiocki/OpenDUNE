@@ -17,6 +17,10 @@ extern bool DSP_IsSamplePlaying(const void *sample);
 extern void *DSP_AllocSample(uint32 length);
 extern void DSP_FreeSample(void *sample);
 
+#ifdef ATARI_ST_ONLY
+/* Returns owned ST RAM; release with DSP_FreeSample. */
+extern void *DSP_LoadInstalled(const char *filename, uint32 *outLength);
+#else
 /* Atari DMA sound needs signed 8bit PCM at a fixed hardware rate, but VOC
  * files store unsigned 8bit PCM at whatever rate the original recording
  * used (found to vary from ~4kHz to ~14.7kHz across this game's samples).
@@ -42,6 +46,7 @@ extern void DSP_FreeSample(void *sample);
  * must not be used.
  */
 extern const uint8 *DSP_ConvertSample(const uint8 *data, uint32 length, uint32 *outLength, const char *filename);
+#endif
 #endif /* TOS */
 
 #endif /* DSP_H */
