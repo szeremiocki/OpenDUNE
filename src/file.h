@@ -37,9 +37,19 @@ typedef struct FileInfo {
 
 extern bool File_Init(void);
 extern void File_Uninit(void);
+#if defined(ATARI_ASSET_TRACE) && defined(ATARI_LIBCMINI)
+extern const char *File_TraceScene(const char *scene);
+#define FILE_TRACE_SCENE(scene) ((void)File_TraceScene(scene))
+#define FILE_TRACE_BEGIN(scene) const char *previousFileScene = File_TraceScene(scene)
+#define FILE_TRACE_END() ((void)File_TraceScene(previousFileScene))
+#else
+#define FILE_TRACE_SCENE(scene) ((void)0)
+#define FILE_TRACE_BEGIN(scene) ((void)0)
+#define FILE_TRACE_END() ((void)0)
+#endif
 #ifdef ATARI_WSA_INSTALLER
 /* Returns false if the visitor stops enumeration. */
-extern bool File_ForEachGlobalAsset(bool (*visit)(const char *name, void *context), void *context);
+extern bool File_ForEachGlobalAsset(bool (*visit)(const char *name, const char *pak, void *context), void *context);
 #endif
 extern bool File_Exists_Ex(enum SearchDirectory dir, const char *filename, uint32 *fileSize);
 extern uint8 File_Open_Ex(enum SearchDirectory dir, const char *filename, uint8 mode);

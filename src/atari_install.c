@@ -1,5 +1,6 @@
 /** @file atari_install.c Console installer for prepared Atari assets. */
 
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -7,12 +8,16 @@
 #include <mint/osbind.h>
 #include "types.h"
 #include "audio/atari_pcm.h"
+#include "os/common.h"
 #include "os/error.h"
 #include "os/strings.h"
 #include "file.h"
+#include "atari_pack.h"
 #include "gfx.h"
 #include "inifile.h"
 #include "video/atari_cps.h"
+#include "video/atari_tiles.h"
+#include "video/atari_shapes.h"
 #include "video/video.h"
 #include "wsa.h"
 
@@ -27,6 +32,7 @@ typedef struct InstallState {
 	unsigned cpsTotal, cpsFailed;
 	unsigned pictureTotal, pictureFailed;
 	unsigned voiceTotal, voiceFailed;
+	unsigned buttonTotal, buttonFailed;
 } InstallState;
 
 enum { BIOS_CONSOLE = 2 };
@@ -161,14 +167,71 @@ static bool Install_CreditsPicture(const char *name, InstallState *state)
 	return true;
 }
 
+#ifdef ATARI_ST_ONLY
+static bool Install_MatchesVoice(const char *stem, const char *const *names, unsigned count)
+{
+	for (unsigned i = 0; i < count; i++) {
+		size_t len = strlen(names[i]);
+		if (!strncasecmp(names[i], stem, len) && stem[len] == '.') return true;
+	}
+	return false;
+}
+
+static unsigned Install_BattleVoicePacks(const char *name)
+{
+	static const char *const effects[] = {
+		"VSCREAM1", "EXSAND", "ROCKET", "BUTTON", "VSCREAM5", "CRUMBLE",
+		"EXSMALL", "EXMED", "EXLARGE", "EXCANNON", "GUNMULTI", "GUN",
+		"EXGAS", "EXDUD", "VSCREAM2", "VSCREAM3", "VSCREAM4", "STATICP",
+		"WORMET3P", "MISLTINP", "SQUISH2", "FILLER", "DROPEQ2P"
+	};
+	static const char *const replies[] = {"AFFIRM", "REPORT1", "REPORT2", "REPORT3", "OVEROUT", "MOVEOUT"};
+	static const char *const announcements[] = {
+		"ENEMY", "HARK", "ATRE", "ORDOS", "FREMEN", "SARD", "UNIT", "STRUCT",
+		"ONE", "TWO", "THREE", "FOUR", "FIVE", "CONST", "RADAR", "OFF", "ON",
+		"FRIGATE", "WARNING", "SABOT", "MISSILE", "BLOOM", "DESTROY", "DEPLOY",
+		"APPRCH", "LOCATED", "NORTH", "EAST", "SOUTH", "WEST", "LAUNCH", "ATTACK",
+		"VEHICLE", "REPAIR", "HARVEST", "WORMY", "CAPTURE", "NEXT", "NEXT2"
+	};
+	if (Install_MatchesVoice(name, effects, lengthof(effects))) return ATARI_PACK_BIT(ATARI_PACK_BATTLE_SFX);
+	if (Install_MatchesVoice(name, replies, lengthof(replies)) ||
+	    (!strncasecmp(name, "Z", 1) && Install_MatchesVoice(name + 1, replies, lengthof(replies))))
+		return ATARI_PACK_BIT(ATARI_PACK_SPEECH_A) | ATARI_PACK_BIT(ATARI_PACK_SPEECH_H) |
+		    ATARI_PACK_BIT(ATARI_PACK_SPEECH_O);
+	bool announcement = Install_MatchesVoice(name + 1, announcements, lengthof(announcements));
+	int prefix = toupper((unsigned char)name[0]);
+	switch (prefix) {
+		case 'A': return announcement ? ATARI_PACK_BIT(ATARI_PACK_SPEECH_A) : 0;
+		case 'H': return announcement ? ATARI_PACK_BIT(ATARI_PACK_SPEECH_H) : 0;
+		case 'O': return announcement ? ATARI_PACK_BIT(ATARI_PACK_SPEECH_O) : 0;
+		case 'F':
+		case 'G':
+			if (announcement || Install_MatchesVoice(name + 1, replies, lengthof(replies)))
+				return ATARI_PACK_BIT(prefix == 'F' ? ATARI_PACK_SPEECH_F : ATARI_PACK_SPEECH_G);
+			break;
+	}
+	return 0;
+}
+#endif
+
+static bool Install_WriteVoice(const char *name, const uint8 *pcm, uint32 samples)
+{
+	uint8 size[4] = {0, 0, samples >> 8, samples & 0xFF};
+	FILE *file = AtariPack_InstallOpen(name);
+	if (file == NULL) return false;
+	bool ok = fwrite(ATARI_PCM_MAGIC, 1, 4, file) == 4 &&
+	    fwrite(size, 1, sizeof(size), file) == sizeof(size) &&
+	    fwrite(pcm, 1, samples, file) == samples;
+	return AtariPack_InstallClose(name, file, ok);
+}
+
 static bool Install_ConvertVoice(const char *name)
 {
 	static const char signature[] = "Creative Voice File\x1a";
 	char output[13];
 	uint32 len, offset, count, rate, samples, i, phase;
-	uint8 size[4] = {0}, *voc, *pcm, *dst;
+	uint8 *voc, *pcm, *dst;
 	uint8 input;
-	FILE *file;
 	bool silence, ok = false;
 
 	if (!AtariPCM_Name(name, output)) return false;
@@ -212,23 +275,45 @@ static bool Install_ConvertVoice(const char *name)
 		}
 		if (dst != pcm + samples) *dst = 0;
 	}
-	file = fopendatadir(SEARCHDIR_PERSONAL_DATA_DIR, output, "wb");
-	if (file != NULL) {
-		size[2] = samples >> 8;
-		size[3] = samples & 0xFF;
-		ok = fwrite(ATARI_PCM_MAGIC, 1, 4, file) == 4 &&
-		    fwrite(size, 1, sizeof(size), file) == sizeof(size) &&
-		    fwrite(pcm, 1, samples, file) == samples;
-		if (fclose(file) != 0) ok = false;
-		if (!ok) File_Delete_Personal(output);
+	ok = Install_WriteVoice(output, pcm, samples);
+#ifdef ATARI_ST_ONLY
+	unsigned packs = Install_BattleVoicePacks(output);
+	for (unsigned group = ATARI_PACK_BATTLE_SFX; ok && group < ATARI_PACK_COUNT; group++) {
+		if (packs & ATARI_PACK_BIT(group)) {
+			AtariPack_InstallGroup(group);
+			ok = Install_WriteVoice(output, pcm, samples);
+		}
 	}
+#endif
 	free(pcm);
 done:
 	free(voc);
 	return ok;
 }
 
-static bool Install_Asset(const char *name, void *context)
+static unsigned Install_PackGroup(const char *name, const char *pak)
+{
+	if (!strcasecmp(name, "EFINALA.WSA")) return ATARI_PACK_COMMON;
+	if (!strncasecmp(name, "INTRO", 5) || !strncasecmp(name, "AND.", 4) ||
+	    !strcasecmp(name, "WESTWOOD.WSA") || !strcasecmp(name, "VIRGIN.CPS") ||
+	    !strcasecmp(name, "INTTITLE.CPS")) return ATARI_PACK_INTRO;
+	if (!strncasecmp(name, "TITLE.", 6) || !strncasecmp(name, "HERALD.", 7) ||
+	    !strncasecmp(name, "MISC.", 5) || !strcasecmp(name, "FAME.CPS")) return ATARI_PACK_MENU;
+	if (!strncasecmp(name, "MENTAT", 6) || !strcasecmp(name, "CHOAM.CPS")) return ATARI_PACK_MENTAT;
+	if (!strcasecmp(name, "SCREEN.CPS") || !strcasecmp(name, "STATIC.WSA")) return ATARI_PACK_BATTLE;
+	if (!strcasecmp(name, "RGNCLK.CPS") || !strcasecmp(name, "DUNERGN.CPS") ||
+	    !strcasecmp(name, "MAPMACH.CPS") || !strcasecmp(name, "MAPPLAN.CPS") ||
+	    !strcasecmp(name, "PLANET.CPS") || !strcasecmp(name, "DUNEMAP.CPS") ||
+	    !strcasecmp(name, "BIGPLAN.CPS") || !strcasecmp(name, "MEANWHIL.WSA") ||
+	    !strncasecmp(name, "CREDIT", 6) || !strncasecmp(name + 1, "FINAL", 5) ||
+	    (pak != NULL && !strcasecmp(pak, "FINALE.PAK"))) return ATARI_PACK_CAMPAIGN;
+	if (pak != NULL && !strcasecmp(pak, "INTRO.PAK")) return ATARI_PACK_INTRO;
+	if ((pak != NULL && !strcasecmp(pak, "MENTAT.PAK")) ||
+	    !strcasecmp(strrchr(name, '.'), ".WSA")) return ATARI_PACK_MENTAT;
+	return ATARI_PACK_COMMON;
+}
+
+static bool Install_Asset(const char *name, const char *pak, void *context)
 {
 	static const char *const localized[] = {"AND", "HERALD", "MISC", "TITLE"};
 	InstallState *state = context;
@@ -239,6 +324,43 @@ static bool Install_Asset(const char *name, void *context)
 	char pictureName[13];
 
 	if (extension == NULL) return true;
+	AtariPack_InstallGroup(Install_PackGroup(name, pak));
+#ifdef ATARI_ST_ONLY
+	if ((!strncasecmp(name, "BTTN.", 5) && AtariCPS_Name(name, false, pictureName)) ||
+	    !strcasecmp(name, "SHAPES.SHP")) {
+		AtariPack_InstallGroup(ATARI_PACK_BATTLE);
+		for (unsigned mode = INSTALL_COLOUR; mode <= INSTALL_MONO; mode <<= 1) {
+			bool mono = mode == INSTALL_MONO;
+			if (!(state->modes & mode)) continue;
+			if (!state->available[PALETTE_GAME] ||
+			    !AtariCPS_InstallHeaderButtons(name, state->palettes[PALETTE_GAME], mono, state->monoWhiteIsOne)) {
+				printf("%.12s (battle header buttons, %s): FAILED\n", name, mono ? "mono" : "colour");
+				return false;
+			}
+			if (Install_StopRequested()) return false;
+		}
+		return true;
+	}
+	if (AtariCPS_FactoryButtonsName(name, false, pictureName)) {
+		AtariPack_InstallGroup(ATARI_PACK_MENTAT);
+		state->buttonTotal++;
+		for (unsigned mode = INSTALL_COLOUR; mode <= INSTALL_MONO; mode <<= 1) {
+			bool mono = mode == INSTALL_MONO;
+			if (!(state->modes & mode)) continue;
+			if (Install_StopRequested()) return false;
+			printf("%.12s (Factory buttons, %s)... ", name, mono ? "mono" : "colour");
+			fflush(stdout);
+			bool installed = state->available[PALETTE_GAME] &&
+			    AtariCPS_InstallFactoryButtons(name, state->palettes[PALETTE_GAME], mono, state->monoWhiteIsOne);
+			puts(installed ? "OK" : "FAILED");
+			if (!installed && g_errlog != NULL)
+				fprintf(g_errlog, "%.12s (%s): Factory buttons conversion failed\n", name, mono ? "mono" : "colour");
+			ok = ok && installed;
+		}
+		if (!ok) state->buttonFailed++;
+		return !Install_StopRequested();
+	}
+#endif
 	if (!strcasecmp(extension, ".VOC")) {
 		if (Install_StopRequested()) return false;
 		printf("%.12s (STE audio)... ", name);
@@ -349,20 +471,53 @@ int main(void)
 		    File_ReadBlockFile(paletteNames[i], state.palettes[i], sizeof(state.palettes[i])) ==
 		    sizeof(state.palettes[i]);
 	}
+#ifdef ATARI_ST_ONLY
+	AtariPack_InstallGroup(ATARI_PACK_BATTLE);
+	for (unsigned mode = INSTALL_COLOUR; mode <= INSTALL_MONO; mode <<= 1) {
+		if (!(state.modes & mode)) continue;
+		bool mono = mode == INSTALL_MONO;
+		printf("ICON.ICN (%s terrain)... ", mono ? "mono" : "colour");
+		fflush(stdout);
+		bool installed = state.available[PALETTE_GAME] &&
+		    GFX_InstallPlanarTiles(state.palettes[PALETTE_GAME], mono, state.monoWhiteIsOne);
+		puts(installed ? "OK" : "FAILED (check ICON.ICN, ICON.MAP and IBM.PAL)");
+		if (!installed || Install_StopRequested()) goto done;
+		printf("Battlefield sprites (%s)... ", mono ? "mono" : "colour");
+		installed = AtariBattleSprites_Install(state.palettes[PALETTE_GAME], mono, state.monoWhiteIsOne);
+		puts(installed ? "OK" : "FAILED (check UNITS*.SHP and IBM.PAL)");
+		if (!installed || Install_StopRequested()) goto done;
+	}
+	AtariPack_InstallGroup(ATARI_PACK_COMMON);
+	for (unsigned mode = INSTALL_COLOUR; mode <= INSTALL_MONO; mode <<= 1) {
+		if (!(state.modes & mode)) continue;
+		bool mono = mode == INSTALL_MONO;
+		printf("SHAPES.SHP (%s)... ", mono ? "mono" : "colour");
+		bool installed = state.available[PALETTE_GAME] &&
+		    AtariShapes_Install(state.palettes[PALETTE_GAME], mono, state.monoWhiteIsOne);
+		puts(installed ? "OK" : "FAILED");
+		if (!installed || Install_StopRequested()) goto done;
+	}
+#endif
 	if (!File_ForEachGlobalAsset(Install_Asset, &state)) {
 		puts("Cancelled. Installation is incomplete.");
-		puts("Completed cache files were kept.");
 		goto done;
 	}
 	printf("WSAs: %u installed, %u failed.\n", state.total - state.failed, state.failed);
 	printf("CPS artwork: %u installed, %u failed.\n", state.cpsTotal - state.cpsFailed, state.cpsFailed);
 	printf("Credits pictures: %u installed, %u failed.\n", state.pictureTotal - state.pictureFailed, state.pictureFailed);
 	printf("STE audio: %u installed, %u failed.\n", state.voiceTotal - state.voiceFailed, state.voiceFailed);
+	if (state.buttonTotal != 0)
+		printf("Factory button banks: %u installed, %u failed.\n", state.buttonTotal - state.buttonFailed, state.buttonFailed);
 	if (state.total == 0) {
 		puts("No WSA files found in DATA or its PAKs.");
 		goto done;
 	}
-	if (state.failed != 0 || state.cpsFailed != 0 || state.pictureFailed != 0 || state.voiceFailed != 0) goto done;
+	if (state.failed != 0 || state.cpsFailed != 0 || state.pictureFailed != 0 || state.voiceFailed != 0 ||
+	    state.buttonFailed != 0) goto done;
+	if (!AtariPack_InstallFinish(true)) {
+		puts("Cannot publish prepared packs. See INSTALL.LOG.");
+		goto done;
+	}
 	if (stat("OPENDUNE.STE", &info) == 0) {
 		if (stat("OPENDUNE.TOS", &info) == 0) {
 			puts("Existing OPENDUNE.TOS left unchanged.");
@@ -375,6 +530,7 @@ int main(void)
 	}
 	result = EXIT_SUCCESS;
 done:
+	AtariPack_InstallFinish(false);
 	File_Uninit();
 	if (g_errlog != NULL && fclose(g_errlog) != 0) puts("Error closing INSTALL.LOG.");
 	puts("Press a key to exit.");

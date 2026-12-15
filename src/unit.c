@@ -110,6 +110,26 @@ static void Unit_Rotate(Unit *unit, uint16 level)
 	if (redraw) Unit_UpdateMap(UNIT_UPDATE_MAP_REPAINT, unit);
 }
 
+#ifdef ATARI_TRACE_MINIROCKET
+static uint16 s_miniRocketTraceCount;
+static uint16 s_miniRocketTraceLines;
+static bool s_miniRocketTrace[4];
+
+static void Unit_TraceMiniRocket(const char *event, const Unit *u, tile32 aim)
+{
+	uint16 slot = u->o.index - 12;
+	if (slot >= lengthof(s_miniRocketTrace) || !s_miniRocketTrace[slot] ||
+	    s_miniRocketTraceLines >= 512) return;
+	s_miniRocketTraceLines++;
+	Warning("[MINI] %s tick=%lu slot=%u pos=%04x,%04x dest=%04x,%04x aim=%04x,%04x "
+	    "target=%04x heading=%u next=%u delay=%u distance=%u\n",
+	    event, (unsigned long)g_timerGame, u->o.index, u->o.position.x, u->o.position.y,
+	    u->currentDestination.x, u->currentDestination.y, aim.x, aim.y, u->targetAttack,
+	    (uint8)u->orientation[0].current, (uint8)u->orientation[0].target,
+	    u->fireDelay, u->distanceToDestination);
+}
+#endif
+
 static void Unit_MovementTick(Unit *unit)
 {
 	uint16 speed;
@@ -313,6 +333,9 @@ void GameLoop_Unit(void)
 					}
 
 					Unit_SetOrientation(u, Tile_GetDirection(u->o.position, tile), false, 0);
+#ifdef ATARI_TRACE_MINIROCKET
+					if (u->o.type == UNIT_MISSILE_TROOPER) Unit_TraceMiniRocket("steer", u, tile);
+#endif
 				}
 
 				u->fireDelay--;
@@ -521,6 +544,10 @@ Unit *Unit_Create(uint16 index, uint8 typeID, uint8 houseID, tile32 position, in
 	u = Unit_Allocate(index, typeID, houseID);
 	if (u == NULL) return NULL;
 
+#ifdef ATARI_TRACE_MINIROCKET
+	if (typeID == UNIT_MISSILE_TROOPER && u->o.index >= 12 && u->o.index < 16)
+		s_miniRocketTrace[u->o.index - 12] = false;
+#endif
 	u->o.houseID = houseID;
 
 	Unit_SetOrientation(u, orientation, true, 0);
@@ -1478,6 +1505,9 @@ bool Unit_Move(Unit *unit, uint16 distance)
 	ui = &g_table_unitInfo[unit->o.type];
 
 	newPosition = Tile_MoveByDirection(unit->o.position, unit->orientation[0].current, distance);
+#ifdef ATARI_TRACE_MINIROCKET
+	if (unit->o.type == UNIT_MISSILE_TROOPER) Unit_TraceMiniRocket("step", unit, newPosition);
+#endif
 
 	if ((newPosition.x == unit->o.position.x) && (newPosition.y == unit->o.position.y)) return false;
 
@@ -1600,6 +1630,10 @@ bool Unit_Move(Unit *unit, uint16 distance)
 
 		if (ret) {
 			if (ui->flags.isBullet) {
+#ifdef ATARI_TRACE_MINIROCKET
+				if (unit->o.type == UNIT_MISSILE_TROOPER)
+					Unit_TraceMiniRocket(unit->fireDelay == 0 ? "impact" : "pass", unit, newPosition);
+#endif
 				if (unit->fireDelay == 0 || unit->o.type == UNIT_MISSILE_TURRET) {
 					if (unit->o.type == UNIT_MISSILE_HOUSE) {
 						uint8 i;
@@ -1871,6 +1905,11 @@ void Unit_SetOrientation(Unit *unit, int8 orientation, bool rotateInstantly, uin
 	unit->orientation[level].speed = 0;
 	unit->orientation[level].target = orientation;
 
+#ifdef ATARI_TRACE_MINIROCKET
+	if (unit->o.type == UNIT_MISSILE_TROOPER && level == 0 &&
+	    unit->orientation[0].current != orientation)
+		Unit_TraceMiniRocket(rotateInstantly ? "snap-heading" : "set-heading", unit, unit->currentDestination);
+#endif
 	if (rotateInstantly) {
 #ifdef TOS
 		const UnitInfo *ui = &g_table_unitInfo[unit->o.type];
@@ -2207,6 +2246,15 @@ Unit *Unit_CreateBullet(tile32 position, UnitType type, uint8 houseID, uint16 da
 				bullet->fireDelay <<= 1;
 			}
 
+#ifdef ATARI_TRACE_MINIROCKET
+			if (type == UNIT_MISSILE_TROOPER && bullet->o.index >= 12 && bullet->o.index < 16) {
+				s_miniRocketTrace[bullet->o.index - 12] = s_miniRocketTraceCount < 8;
+				if (s_miniRocketTrace[bullet->o.index - 12]) {
+					s_miniRocketTraceCount++;
+					Unit_TraceMiniRocket("launch", bullet, tile);
+				}
+			}
+#endif
 			if (type == UNIT_MISSILE_HOUSE || (bullet->o.seenByHouses & (1 << g_playerHouseID)) != 0) return bullet;
 
 			Tile_RemoveFogInRadius(bullet->o.position, 2);

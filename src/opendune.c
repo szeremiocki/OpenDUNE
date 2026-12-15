@@ -46,6 +46,7 @@
 #include "cutscene.h"
 #include "explosion.h"
 #include "file.h"
+#include "atari_pack.h"
 #include "gfx.h"
 #include "gui/font.h"
 #include "gui/gui.h"
@@ -74,6 +75,9 @@
 #include "tools.h"
 #include "unit.h"
 #include "video/video.h"
+#ifdef ATARI_ST_ONLY
+#include "video/atari_cps.h"
+#endif
 
 #ifdef TOS
 #include "rev.h"
@@ -283,6 +287,8 @@ static void GameLoop_LevelEnd(void)
 	if (levelEndTimer >= g_timerGame && !s_debugForceWin) return;
 
 	if (GameLoop_IsLevelFinished()) {
+		FILE_TRACE_BEGIN("campaign");
+		ATARI_PACK_ADD(ATARI_PACK_BIT(ATARI_PACK_CAMPAIGN) | ATARI_PACK_BIT(ATARI_PACK_MENTAT));
 		Music_Play(0);
 
 		g_cursorSpriteID = 0;
@@ -302,6 +308,7 @@ static void GameLoop_LevelEnd(void)
 
 #ifdef ATARI_ST_ONLY
 			Voice_UnloadVoices();
+			GUI_FreeViewportSpriteCache();
 #endif
 			Sprites_UnloadTiles();
 
@@ -344,6 +351,7 @@ static void GameLoop_LevelEnd(void)
 
 #ifdef ATARI_ST_ONLY
 			Voice_UnloadVoices();
+			GUI_FreeViewportSpriteCache();
 #endif
 			Sprites_UnloadTiles();
 
@@ -352,10 +360,14 @@ static void GameLoop_LevelEnd(void)
 
 		g_playerHouse->flags.doneFullScaleAttack = false;
 
+#ifndef ATARI_ST_ONLY
 		Sprites_LoadTiles();
+#endif
 
 		g_gameMode = GM_RESTART;
 		s_debugForceWin = false;
+		ATARI_PACK_END();
+		FILE_TRACE_END();
 	}
 
 	levelEndTimer = g_timerGame + 300;
@@ -594,6 +606,12 @@ static void Window_WidgetClick_Create(void)
 		w->flags.notused2 = (wi->flags & 0x0080) ? true : false;
 		w->flags.buttonFilterLeft = (wi->flags >> 8) & 0x0f;
 		w->flags.buttonFilterRight = (wi->flags >> 12) & 0x0f;
+#ifdef ATARI_ST_ONLY
+		/* Reproduce the initial visibility formerly set by the intro. */
+		const int8 *visible = g_table_selectionType[SELECTIONTYPE_INTRO].visibleWidgets;
+		while (*visible != -1 && *visible != w->index) visible++;
+		w->flags.invisible = *visible == -1;
+#endif
 #ifdef TOS
 		if (wi->index == 44 && Video_Atari_CursorDirect()) w->flags.buttonFilterRight = 0x0f;
 #endif
@@ -770,6 +788,8 @@ static void GameLoop_GameIntroAnimationMenu(void)
 	static const char *strings[6];
 	static uint16 index = 0xFFFF;
 
+	FILE_TRACE_SCENE("menu");
+	ATARI_PACK_SELECT(ATARI_PACK_SCENE(ATARI_PACK_MENU));
 	if (index == 0xFFFF) {
 		hasSave = File_Exists_Personal("_save000.dat");
 		hasFame = File_Exists_Personal("SAVEFAME.DAT");
@@ -788,8 +808,20 @@ static void GameLoop_GameIntroAnimationMenu(void)
 
 			Driver_Music_FadeOut();
 
-			GameLoop_GameIntroAnimation();
+			{
+				FILE_TRACE_BEGIN("intro");
+				ATARI_PACK_BEGIN(ATARI_PACK_SCENE(ATARI_PACK_INTRO));
+				GameLoop_GameIntroAnimation();
+				ATARI_PACK_END();
+				FILE_TRACE_END();
+			}
 
+#ifdef ATARI_ST_ONLY
+			if (g_sprites == NULL) {
+				Sprites_InitCursor();
+				Sprites_SetMouseSprite(0, 0, g_sprites[0]);
+			}
+#endif
 			Sound_Output_Feedback(0xFFFE);
 
 			File_ReadBlockFile("IBM.PAL", g_palette1, 256 * 3);
@@ -1038,6 +1070,20 @@ static void GameLoop_DissolveOnExit(void)
 	GUI_Screen_FadeIn(g_curWidgetXBase, g_curWidgetYBase, g_curWidgetXBase, g_curWidgetYBase, g_curWidgetWidth, g_curWidgetHeight, SCREEN_1, SCREEN_0);
 }
 
+static void Game_LoadScripts(void)
+{
+	Script_LoadFromFile("TEAM.EMC", g_scriptTeam, g_scriptFunctionsTeam, NULL);
+	Script_LoadFromFile("BUILD.EMC", g_scriptStructure, g_scriptFunctionsStructure, NULL);
+#ifdef TOS
+	if (Video_Atari_CursorDirect() &&
+	    Script_LoadFromFile("UNIT.EMC", g_scriptUnit, g_scriptFunctionsUnit, NULL) == 0) {
+		Error("Cannot load UNIT.EMC\n");
+		PrepareEnd();
+		exit(EXIT_FAILURE);
+	}
+#endif
+}
+
 /**
  * Main game loop.
  */
@@ -1050,7 +1096,9 @@ static void GameLoop_Main(void)
 	uint16 key;
 
 	String_Init();
+#ifndef ATARI_ST_ONLY
 	Sprites_Init();
+#endif
 
 #ifdef MUNT
 	if (IniFile_GetInteger("mt32midi", 1) != 0) Music_InitMT32();
@@ -1102,28 +1150,25 @@ static void GameLoop_Main(void)
 	g_paletteMapping2[0xDF] = 0xDF;
 	g_paletteMapping2[0xEF] = 0xEF;
 
-	Script_LoadFromFile("TEAM.EMC", g_scriptTeam, g_scriptFunctionsTeam, NULL);
-	Script_LoadFromFile("BUILD.EMC", g_scriptStructure, g_scriptFunctionsStructure, NULL);
-#ifdef TOS
-	if (Video_Atari_CursorDirect() &&
-	    Script_LoadFromFile("UNIT.EMC", g_scriptUnit, g_scriptFunctionsUnit, NULL) == 0) {
-		Error("Cannot load UNIT.EMC\n");
-		PrepareEnd();
-		exit(EXIT_FAILURE);
-	}
+#ifndef ATARI_ST_ONLY
+	Game_LoadScripts();
 #endif
 
 	GUI_Palette_CreateRemap(HOUSE_MERCENARY);
 
 	g_cursorSpriteID = 0;
 
+#ifndef ATARI_ST_ONLY
 	Sprites_SetMouseSprite(0, 0, g_sprites[0]);
+#endif
 
 	while (g_mouseHiddenDepth > 1) {
 		GUI_Mouse_Show_Safe();
 	}
 
+#ifndef ATARI_ST_ONLY
 	Window_WidgetClick_Create();
+#endif
 	GameOptions_Load();
 	Unit_Init();
 	Team_Init();
@@ -1155,8 +1200,12 @@ static void GameLoop_Main(void)
 		}
 
 		if (g_gameMode == GM_PICKHOUSE) {
+			FILE_TRACE_BEGIN("house-selection");
+			ATARI_PACK_ADD(ATARI_PACK_BIT(ATARI_PACK_MENTAT));
 #ifdef ATARI_ST_ONLY
 			Voice_UnloadVoices();
+			if (GUI_ViewportSpriteCacheReady()) GUI_FreeViewportSpriteCache();
+			if (GFX_PlanarTilesReady()) Sprites_UnloadTiles();
 #endif
 			Music_Play(28);
 
@@ -1167,7 +1216,9 @@ static void GameLoop_Main(void)
 
 			GFX_ClearBlock(SCREEN_0);
 
+#ifndef ATARI_ST_ONLY
 			Sprites_LoadTiles();
+#endif
 
 			GUI_Palette_CreateRemap(g_playerHouseID);
 
@@ -1181,6 +1232,8 @@ static void GameLoop_Main(void)
 			g_scenarioID = 1;
 			g_campaignID = 0;
 			g_strategicRegionBits = 0;
+			ATARI_PACK_END();
+			FILE_TRACE_END();
 		}
 
 		if (g_selectionTypeNew != g_selectionType) {
@@ -1190,8 +1243,16 @@ static void GameLoop_Main(void)
 		GUI_PaletteAnimate();
 
 		if (g_gameMode == GM_RESTART) {
+			FILE_TRACE_SCENE("battle");
+			ATARI_PACK_SELECT(ATARI_PACK_SCENE(ATARI_PACK_BATTLE));
 			GUI_ChangeSelectionType(SELECTIONTYPE_MENTAT);
 
+#ifdef ATARI_ST_ONLY
+			/* Restarting from Options can still have the previous battle resident. */
+			Voice_UnloadVoices();
+			if (GUI_ViewportSpriteCacheReady()) GUI_FreeViewportSpriteCache();
+			if (GFX_PlanarTilesReady()) Sprites_UnloadTiles();
+#endif
 			Game_LoadScenario(g_playerHouseID, g_scenarioID);
 			if (!g_debugScenario && !g_debugSkipDialogs) {
 				GUI_Mentat_ShowBriefing();
@@ -1199,13 +1260,21 @@ static void GameLoop_Main(void)
 				Debug("Skipping GUI_Mentat_ShowBriefing()\n");
 			}
 
+#ifdef ATARI_ST_ONLY
+			Game_PrepareBattleGraphics();
+#endif
 			g_gameMode = GM_NORMAL;
 
 			GUI_ChangeSelectionType(g_debugScenario ? SELECTIONTYPE_DEBUG : SELECTIONTYPE_STRUCTURE);
 
 			Music_Play(Tools_RandomLCG_Range(0, 8) + 8);
+#ifdef ATARI_ST_ONLY
+			Voice_LoadVoices(g_playerHouseID);
+#endif
 			l_timerNext = g_timerGUI + 300;
 		}
+
+		if (g_gameMode == GM_NORMAL) FILE_TRACE_SCENE("battle");
 
 		if (l_selectionState != g_selectionState) {
 			Map_SetSelectionObjectPosition(0xFFFF);
@@ -1570,8 +1639,13 @@ void Game_Prepare(void)
 	Tile *t;
 	int i;
 
+	ATARI_PACK_SELECT(ATARI_PACK_SCENE(ATARI_PACK_BATTLE));
 #ifdef TOS
 	Video_Atari_ForgetModalPage();
+#endif
+#ifdef ATARI_ST_ONLY
+	/* Map repair uses sprite bounds even before the viewport can draw. */
+	GUI_InitViewportSpriteMasks();
 #endif
 	g_validateStrictIfZero++;
 
@@ -1674,10 +1748,9 @@ void Game_Prepare(void)
 		if (s != NULL) Map_SetSelectionSize(g_table_structureInfo[s->o.type].layout);
 	}
 
-#ifdef ATARI_ST_ONLY
-	GUI_ReserveViewportEffects();
-#endif
+#ifndef ATARI_ST_ONLY
 	Voice_LoadVoices(g_playerHouseID);
+#endif
 
 	g_tickHousePowerMaintenance = max(g_timerGame + 70, g_tickHousePowerMaintenance);
 	g_viewport_forceRedraw = true;
@@ -1687,12 +1760,33 @@ void Game_Prepare(void)
 	g_validateStrictIfZero--;
 }
 
+#ifdef ATARI_ST_ONLY
+void Game_PrepareBattleGraphics(void)
+{
+	Sprites_LoadTiles();
+	if (!GFX_PlanarTilesReady()) GUI_Atari_ArtworkError("Cannot load the prepared battlefield tiles. See error.log.", NULL);
+	if (!AtariCPS_LoadHeaderButtons(String_GenerateFilename("BTTN"), g_playerHouseID) &&
+	    !AtariCPS_LoadHeaderButtons("SHAPES.SHP", g_playerHouseID))
+		Warning("Cannot load prepared battle header buttons; run INSTALL.TOS for this video mode.\n");
+	GUI_InitViewportSpriteCache();
+	GUI_ReserveViewportEffects();
+}
+#endif
+
 /**
  * Initialize a game, by setting most variables to zero, cleaning the map, etc
  *  etc.
  */
 void Game_Init(void)
 {
+#ifdef ATARI_ST_ONLY
+	if (g_widgetLinkedListHead == NULL) {
+		/* Native save loading also needs the EMC tables before it fixes up script pointers. */
+		Sprites_Init();
+		Game_LoadScripts();
+		Window_WidgetClick_Create();
+	}
+#endif
 	Unit_Init();
 	Structure_Init();
 	Team_Init();

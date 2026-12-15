@@ -13,6 +13,8 @@
 #include "animation.h"
 #include "audio/sound.h"
 #include "explosion.h"
+#include "file.h"
+#include "atari_pack.h"
 #include "gfx.h"
 #include "gui/gui.h"
 #include "gui/widget.h"
@@ -1590,7 +1592,13 @@ bool Structure_BuildObject(Structure *s, uint16 objectType)
 
 			Timer_SetTimer(TIMER_GAME, false);
 
-			res = GUI_DisplayFactoryWindow(s->o.type, upgradeCost);
+			{
+				FILE_TRACE_BEGIN("factory");
+				ATARI_PACK_ADD(ATARI_PACK_BIT(ATARI_PACK_MENTAT));
+				res = GUI_DisplayFactoryWindow(s->o.type, upgradeCost);
+				ATARI_PACK_END();
+				FILE_TRACE_END();
+			}
 
 			Timer_SetTimer(TIMER_GAME, true);
 

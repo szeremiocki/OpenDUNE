@@ -3,18 +3,122 @@
 import os
 from pathlib import Path
 import shlex
+import struct
 import subprocess
 import tempfile
 import unittest
 
 from tools.test_viewport_sprite_cache import function
 from tools.test_dither_preparation import run_harness
+from tools.analyze_harvester_planes import decode_sprite, read_pak
 
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def c_byte_string(data):
+    return '"' + "".join(f"\\{b:03o}" for b in data) + '"'
+
+
 class FactoryScrollTest(unittest.TestCase):
+    def test_factory_button_source_decode_and_house_inks(self):
+        cps = (ROOT / "src/video/atari_cps.c").read_text()
+        widths = next(line for line in cps.splitlines() if line.startswith("static const uint8 s_factoryButtonWidths"))
+        production = widths + "\n" + "\n".join(function(cps, name) for name in (
+            "AtariCPS_FactoryStride", "AtariCPS_Decode", "AtariCPS_DecodeButton", "AtariCPS_DecodeFactoryButton",
+        ))
+        # Also exercise the legacy 16-bit directory without depending on local game data.
+        width = 48
+        payload = bytes([1, 2, 0, width - 2]) * 16
+        palette = bytes([0, 0x91, 0x76] + [0] * 13)
+        record = struct.pack("<HBHBHH", 3, 16, width, 16, 26 + len(payload), len(payload)) + palette + payload
+        legacy = struct.pack("<19H", 18, *([38] * 18)) + record
+        fixtures = [(legacy, 1)]
+        for language, suffix in (("ENGLISH", "ENG"), ("FRENCH", "FRE"), ("GERMAN", "GER")):
+            path = ROOT / "DATA" / f"{language}.PAK"
+            if path.exists():
+                stock = read_pak(path).get(f"CHOAM.{suffix}")
+                if stock is not None:
+                    fixtures.append((stock, 18))
+        calls = []
+        for shp, count in fixtures:
+            modern = int.from_bytes(shp[2:6], "little") == 76
+            step, fmt = (4, "<I") if modern else (2, "<H")
+            records = []
+            for i in range(count):
+                offset, = struct.unpack_from(fmt, shp, 2 + i * step)
+                sprite = decode_sprite(shp[offset + 2 * modern:])
+                records.append(bytes(0 if p is None else
+                                     p if sprite.palette is None else sprite.palette[p] for p in sprite.pixels))
+            calls.append(f"check((const uint8 *){c_byte_string(shp)}, {len(shp)}, "
+                         f"(const uint8 *){c_byte_string(b''.join(records))}, {count});")
+        for language, suffix in (("ENGLISH", "ENG"), ("FRENCH", "FRE"), ("GERMAN", "GER")):
+            path = ROOT / "DATA" / f"{language}.PAK"
+            shp = read_pak(path).get(f"BTTN.{suffix}") if path.exists() else None
+            if shp is None:
+                continue
+            modern = int.from_bytes(shp[2:6], "little") == 24
+            records = []
+            for i in range(4):
+                offset, = struct.unpack_from("<I" if modern else "<H", shp, 2 + i * (4 if modern else 2))
+                sprite = decode_sprite(shp[offset + 2 * modern:])
+                records.append(bytes(p if sprite.palette is None else sprite.palette[p] for p in sprite.pixels))
+            calls.append(f"check_header((const uint8 *){c_byte_string(shp)}, {len(shp)}, "
+                         f"(const uint8 *){c_byte_string(b''.join(records))});")
+        run_harness(r"""
+#include <assert.h>
+#include <string.h>
+#define ATARI_ST_ONLY
+#include "atari_cps.h"
+#include "../src/os/endian.h"
+/* PRODUCTION */
+static void check(const uint8 *shp, uint32 bytes, const uint8 *reference, unsigned count)
+{
+    for (unsigned i = 0; i < count; i++) {
+        unsigned width = s_factoryButtonWidths[i / 2], phase = width == 40 ? 8 : 0;
+        unsigned stride = AtariCPS_FactoryStride(i);
+        for (unsigned mode = 0; mode < 4; mode++) {
+            uint8 output[128 * 16];
+            assert(AtariCPS_DecodeFactoryButton(shp, bytes, i, output, stride, mode % 3, mode == 3));
+            for (unsigned y = 0; y < 16; y++) {
+                for (unsigned x = 0; x < stride; x++) {
+                    unsigned ink = x >= phase && x < phase + width ? reference[y * width + x - phase] : 0;
+                    if (ink >= 0x90 && ink <= 0x96) ink = mode == 3 ? 12 : ink + 16 * mode;
+                    assert(output[y * stride + x] == ink);
+                }
+            }
+        }
+        reference += width * 16;
+    }
+    uint8 output[128 * 16];
+    assert(!AtariCPS_DecodeFactoryButton(shp, 38, 0, output, 48, 0, false));
+}
+static void check_header(const uint8 *shp, uint32 bytes, const uint8 *reference)
+{
+    const unsigned width = ATARI_HEADER_BUTTON_WIDTH, height = ATARI_HEADER_BUTTON_HEIGHT;
+    for (unsigned i = 0; i < 4; i++) {
+        unsigned phase = i < 2 ? 0 : 8, stride = i < 2 ? 80 : 96;
+        for (unsigned mode = 0; mode < 4; mode++) {
+            uint8 output[96 * ATARI_HEADER_BUTTON_HEIGHT];
+            assert(AtariCPS_DecodeButton(shp, bytes, 5, i, output, stride, width, phase, mode % 3, mode == 3, true));
+            for (unsigned y = 0; y < height; y++)
+                for (unsigned x = 0; x < stride; x++) {
+                    unsigned ink = x >= phase && x < phase + width ? reference[y * width + x - phase] : 0;
+                    if (ink >= 0x90 && ink <= 0x96) ink = mode == 3 ? 12 : ink + 16 * mode;
+                    assert(output[y * stride + x] == ink);
+                }
+        }
+        reference += width * height;
+    }
+}
+int main(void)
+{
+    (void)check_header;
+    /* CALLS */
+    return 0;
+}
+""".replace("/* PRODUCTION */", production).replace("/* CALLS */", "\n".join(calls)))
+
     def test_planar_footprint_masks_preview_and_stamps_across_word_boundary(self):
         gui = (ROOT / "src/gui/gui.c").read_text()
         video = (ROOT / "src/video/video_atari.c").read_text()
@@ -23,12 +127,13 @@ class FactoryScrollTest(unittest.TestCase):
             function(video, "Video_Atari_BlitPlanarSprite"),
             function(gui, "GUI_FactoryWindow_DrawPlanarFootprint"),
         ))
-        run_harness(r"""
+        harness = r"""
 #include <assert.h>
 #include <stdlib.h>
 #include <string.h>
 #include "types.h"
 #include "atari_mono.h"
+#include "atari_shapes.h"
 #define max(a, b) ((a) > (b) ? (a) : (b))
 enum { SCREEN_WIDTH = 320, SCREEN_HEIGHT = 200, STRIDE = SCREEN_WIDTH / 4 };
 typedef struct { uint16 width, height; } XYSize;
@@ -38,13 +143,17 @@ typedef struct { uint16 *pixels, width, height; } GUI_PlanarSprite;
 static const StructureInfo g_table_structureInfo[] = {{0}, {1}};
 static const XYSize g_table_structure_layoutSize[] = {{1, 1}, {3, 3}};
 static uint8 grid[] = {19, 19}, cell[] = {5, 5};
+#ifndef ATARI_ST_ONLY
 static uint8 *g_sprites[65] = {[64] = grid, [24] = cell};
+#endif
 static uint16 page[STRIDE * SCREEN_HEIGHT];
 static unsigned prepared;
 static bool mono;
 static bool Video_Atari_Mono(void) { return mono; }
+#ifndef ATARI_ST_ONLY
 static uint16 Sprite_GetWidth(const uint8 *s) { return s[0]; }
 static uint16 Sprite_GetHeight(const uint8 *s) { return s[1]; }
+#endif
 static bool border(unsigned x, unsigned y) {
     return x < 19 && y < 19 && (x % 6 == 0 || y % 6 == 0);
 }
@@ -71,6 +180,21 @@ static bool GUI_PreparePlanarSprite(GUI_PlanarSprite *frame, uint8 *s, uint16 x,
         }
     return true;
 }
+#ifdef ATARI_ST_ONLY
+static AtariShape preparedGrid, preparedCell;
+bool AtariShapes_Get(uint16 id, AtariShape *shape) {
+    if (id == 24) *shape = preparedCell;
+    else if (id == 64) *shape = preparedGrid;
+    else return false;
+    return true;
+}
+static AtariShape prepare_fixture(uint8 *sprite, uint16 x, uint16 y) {
+    GUI_PlanarSprite frame;
+    assert(GUI_PreparePlanarSprite(&frame, sprite, x, y, NULL));
+    return (AtariShape){.pixels = frame.pixels, .masks = frame.pixels + frame.width / 4 * frame.height,
+        .width = frame.width, .height = frame.height, .logicalWidth = sprite[0]};
+}
+#endif
 static void GUI_Atari_ArtworkError(const char *msg, const char *path) {
     (void)msg; (void)path;
     abort();
@@ -88,9 +212,19 @@ int main(void) {
         for (unsigned type = 0; type < 2; type++) {
             mono = mode != 0;
             memset(page, 0xff, sizeof(page));
+#ifdef ATARI_ST_ONLY
+            preparedGrid = prepare_fixture(grid, 288, 136);
+            preparedCell = prepare_fixture(cell, 0, 0);
+#endif
             prepared = 0;
             GUI_FactoryWindow_DrawPlanarFootprint(&(FactoryWindowItem){type});
+#ifdef ATARI_ST_ONLY
+            assert(prepared == 0);
+            free((void *)preparedGrid.pixels);
+            free((void *)preparedCell.pixels);
+#else
             assert(prepared == 2);
+#endif
             for (unsigned y = 0; y < SCREEN_HEIGHT; y++)
                 for (unsigned x = 0; x < SCREEN_WIDTH; x++) {
                     unsigned gx = x - 288u, gy = y - 136u;
@@ -112,7 +246,9 @@ int main(void) {
         }
     return 0;
 }
-""".replace("/* PRODUCTION */", production))
+""".replace("/* PRODUCTION */", production)
+        run_harness(harness)
+        run_harness("#define ATARI_ST_ONLY\n" + harness)
 
     def test_retained_page_matches_factory_type_and_current_catalog(self):
         source = (ROOT / "src/gui/gui.c").read_text()

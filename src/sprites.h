@@ -71,6 +71,8 @@ extern uint16 g_builtSlabTileID;  /*!< built concrete slab. */
 extern uint16 g_wallTileID;       /*!< First wall. */
 
 extern void Sprites_Init(void);
+extern void Sprites_InitCursor(void);
+extern void Sprites_InitUI(void);
 enum { SPRITE_DECODE_BUFFER_SIZE = 20000 };
 #ifndef ATARI_ST_ONLY
 extern uint8 *Sprite_LoadSingle(const char *filename);
@@ -78,6 +80,13 @@ extern uint8 *Sprite_LoadSingle(const char *filename);
 extern void Sprites_Uninit(void);
 extern uint8 Sprite_GetWidth(uint8 *sprite);
 extern uint8 Sprite_GetHeight(uint8 *sprite);
+#ifdef ATARI_ST_ONLY
+extern bool Sprites_LoadMentat(uint8 houseID);
+extern void Sprites_UnloadMentat(void);
+extern bool Sprites_LoadStrategicPieces(void);
+extern void Sprites_UnloadStrategicPieces(void);
+extern void Sprites_LoadTileMap(void);
+#endif
 extern void Sprites_LoadTiles(void);
 extern void Sprites_UnloadTiles(void);
 extern uint16 Sprites_LoadImage(const char *filename, Screen screenID, uint8 *palette);

@@ -13,6 +13,7 @@
 #include "sidebar.h"
 #ifdef TOS
 #include "../video/video.h"
+#include "../video/atari_cps.h"
 #endif
 #include "../input/input.h"
 #include "../input/mouse.h"
@@ -329,6 +330,15 @@ void GUI_Widget_Draw(Widget *w)
 	positionBottom = positionTop + w->height - 1;
 
 	assert(drawMode < DRAW_MODE_MAX);
+#ifdef ATARI_ST_ONLY
+	if (drawMode == DRAW_MODE_SPRITE_HOUSE_INK && (w->index == 1 || w->index == 2) &&
+	    w->parentID == 0 && w->width == ATARI_HEADER_BUTTON_WIDTH &&
+	    w->height == ATARI_HEADER_BUTTON_HEIGHT && GFX_Screen_IsActive(SCREEN_0) &&
+	    AtariCPS_DrawHeaderButton(w->index - 1, w->state.hover2, positionLeft, positionTop)) {
+		if (sidebar) GUI_Sidebar_End();
+		return;
+	}
+#endif
 #ifdef TOS
 	if ((drawMode == DRAW_MODE_SPRITE || drawMode == DRAW_MODE_SPRITE_HOUSE_INK) &&
 	    GUI_Widget_DrawPreparedSprite(w, drawParam.sprite, GUI_Widget_SpriteRemap(drawMode), positionLeft, positionTop)) {
@@ -361,7 +371,11 @@ void GUI_Widget_Draw(Widget *w)
 		} break;
 
 		case DRAW_MODE_UNKNOWN3: {
+#ifdef ATARI_ST_ONLY
+			GFX_RejectChunkyScreen(SCREEN_ACTIVE, __func__);
+#else
 			GFX_DrawTile(drawParam.spriteID, positionLeft, positionTop, HOUSE_HARKONNEN);
+#endif
 		} break;
 
 		case DRAW_MODE_CUSTOM_PROC: {

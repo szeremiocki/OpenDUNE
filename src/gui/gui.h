@@ -246,6 +246,9 @@ extern void GUI_InitCreditsCache(void);
 extern void GUI_InitMinimapIconCache(void);
 extern void GUI_FreeMinimapIconCache(void);
 extern const uint8 *GUI_GetMinimapIcon(uint16 spriteID, uint16 *size, uint16 *mask);
+#ifdef ATARI_ST_ONLY
+extern void GUI_InitViewportSpriteMasks(void);
+#endif
 extern void GUI_InitViewportSpriteCache(void);
 extern void GUI_FreeViewportSpriteCache(void);
 extern void GUI_ReserveViewportEffects(void);

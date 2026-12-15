@@ -19,6 +19,7 @@
 #include "../audio/driver.h"
 #include "../audio/sound.h"
 #include "../file.h"
+#include "../atari_pack.h"
 #include "../gfx.h"
 #include "../house.h"
 #include "../input/input.h"
@@ -211,6 +212,10 @@ static void GUI_Mentat_ShowDialog(uint8 houseID, uint16 stringID, const char *ws
 		return;
 	}
 
+#ifdef ATARI_ST_ONLY
+	if (!Sprites_LoadMentat(houseID))
+		GUI_Atari_ArtworkError("Cannot load Mentat sprites. See error.log.", NULL);
+#endif
 	w1 = GUI_Widget_Allocate(1, GUI_Widget_GetShortcut(String_Get_ByIndex(STR_PROCEED)[0]), 168, 168, 379, 0);
 	w2 = GUI_Widget_Allocate(2, GUI_Widget_GetShortcut(String_Get_ByIndex(STR_REPEAT)[0]), 240, 168, 381, 0);
 
@@ -232,6 +237,9 @@ static void GUI_Mentat_ShowDialog(uint8 houseID, uint16 stringID, const char *ws
 	free(w2);
 	free(w1);
 
+#ifdef ATARI_ST_ONLY
+	Sprites_UnloadMentat();
+#endif
 	if (musicID != 0xFFFF) Driver_Music_FadeOut();
 }
 
@@ -963,6 +971,15 @@ bool GUI_Widget_Mentat_Click(Widget *w)
 	VARIABLE_NOT_USED(w);
 #endif
 
+	FILE_TRACE_BEGIN("mentat-help");
+#ifdef ATARI_ST_ONLY
+	if (!Sprites_LoadMentat(g_playerHouseID)) {
+		Warning("Mentat Help: cannot load scene sprites\n");
+		FILE_TRACE_END();
+		return true;
+	}
+#endif
+	ATARI_PACK_ADD(ATARI_PACK_BIT(ATARI_PACK_MENTAT));
 	g_cursorSpriteID = 0;
 
 	Sprites_SetMouseSprite(0, 0, g_sprites[0]);
@@ -996,6 +1013,9 @@ bool GUI_Widget_Mentat_Click(Widget *w)
 	if (!keepTiles || privatePage) GUI_Mentat_ShowHelpList(false, privatePage, reused);
 	else Warning("Mentat Help: alternate planar page unavailable\n");
 
+#ifdef ATARI_ST_ONLY
+	Sprites_UnloadMentat();
+#endif
 #ifdef TOS
 	if (keepTiles) {
 		if (privatePage && memcmp(palette, g_paletteActive, sizeof(palette)) != 0) GFX_SetPalette(palette);
@@ -1019,11 +1039,13 @@ bool GUI_Widget_Mentat_Click(Widget *w)
 
 	Music_Play(Tools_RandomLCG_Range(0, 5) + 8);
 
+	ATARI_PACK_END();
+	FILE_TRACE_END();
 	return true;
 }
 
 static uint16 GUI_Mentat_LoopInternal(const char *wsaFilename, char *pictureDetails,
-	char *text, bool loopAnimation, Widget *w, bool *installedOK, bool fadeIn);
+	char *text, bool loopAnimation, Widget *w, bool *installedOK, bool fadeIn, void **retainedWSA);
 
 /**
  * Show the Mentat screen.
@@ -1032,10 +1054,13 @@ static uint16 GUI_Mentat_LoopInternal(const char *wsaFilename, char *pictureDeta
  * @param w The widgets to handle. Can be NULL for no widgets.
  * @return Return value of GUI_Widget_HandleEvents() or f__B4DA_0AB8_002A_AAB2() (latter when no widgets).
  */
-uint16 GUI_Mentat_Show(char *stringBuffer, const char *wsaFilename, Widget *w)
+static uint16 GUI_Mentat_ShowInternal(char *stringBuffer, const char *wsaFilename, Widget *w,
+	void **retainedWSA)
 {
 	uint16 ret;
 	bool fadeIn = false;
+	FILE_TRACE_BEGIN("mentat-dialog");
+	ATARI_PACK_ADD(ATARI_PACK_BIT(ATARI_PACK_MENTAT));
 
 	Sprites_UnloadTiles();
 
@@ -1081,7 +1106,7 @@ uint16 GUI_Mentat_Show(char *stringBuffer, const char *wsaFilename, Widget *w)
 #ifdef TOS
 	GUI_Mentat_PreparePlanarFrames();
 #endif
-	ret = GUI_Mentat_LoopInternal(wsaFilename, NULL, stringBuffer, true, NULL, NULL, fadeIn);
+	ret = GUI_Mentat_LoopInternal(wsaFilename, NULL, stringBuffer, true, NULL, NULL, fadeIn, retainedWSA);
 
 	if (w != NULL) {
 #ifdef TOS
@@ -1105,16 +1130,46 @@ uint16 GUI_Mentat_Show(char *stringBuffer, const char *wsaFilename, Widget *w)
 	Input_History_Clear();
 
 #ifdef TOS
-	GUI_Mentat_FreePlanarFrames();
+	if (retainedWSA == NULL) GUI_Mentat_FreePlanarFrames();
 #endif
 	if (w != NULL) {
-		/* reset palette and tiles */
 		Load_Palette_Mercenaries();
+#ifndef ATARI_ST_ONLY
 		Sprites_LoadTiles();
+#endif
 	}
 
+	ATARI_PACK_END();
+	FILE_TRACE_END();
 	return ret;
 }
+
+uint16 GUI_Mentat_Show(char *stringBuffer, const char *wsaFilename, Widget *w)
+{
+	return GUI_Mentat_ShowInternal(stringBuffer, wsaFilename, w, NULL);
+}
+
+#ifdef ATARI_ST_ONLY
+void *GUI_Mentat_ShowHouseNarration(char *text, const char *wsaFilename)
+{
+	void *wsa = NULL;
+	GUI_Mentat_ShowInternal(text, wsaFilename, NULL, &wsa);
+	return wsa;
+}
+
+uint16 GUI_Mentat_ChooseHouse(void *wsa, Widget *w)
+{
+	uint16 result;
+
+	do {
+		result = GUI_Mentat_LoopInternal(NULL, NULL, NULL, true, w, NULL, false, &wsa);
+		if ((result & 0x8000) == 0) sleepIdle();
+	} while ((result & 0x8000) == 0);
+	if (wsa != NULL) WSA_Unload(wsa);
+	GUI_Mentat_FreePlanarFrames();
+	return result;
+}
+#endif
 
 /**
  * Show the briefing screen.
@@ -2072,7 +2127,7 @@ bool GUI_Mentat_PresentInstalledStill(const char *filename)
 #endif
 
 static uint16 GUI_Mentat_LoopInternal(const char *wsaFilename, char *pictureDetails,
-	char *text, bool loopAnimation, Widget *w, bool *installedOK, bool fadeIn)
+	char *text, bool loopAnimation, Widget *w, bool *installedOK, bool fadeIn, void **retainedWSA)
 {
 	Screen oldScreenID;
 	uint16 oldWidgetID;
@@ -2119,7 +2174,7 @@ static uint16 GUI_Mentat_LoopInternal(const char *wsaFilename, char *pictureDeta
 #endif
 	    wsaScreen);
 
-	wsa = NULL;
+	wsa = retainedWSA != NULL ? *retainedWSA : NULL;
 
 #ifdef TOS
 	if (installedOK != NULL) *installedOK = false;
@@ -2127,7 +2182,7 @@ static uint16 GUI_Mentat_LoopInternal(const char *wsaFilename, char *pictureDeta
 	if (native) {
 		if ((g_curWidgetXBase & 1) != 0)
 			GUI_Atari_ArtworkError("Cannot display an unaligned Mentat preview pane.", NULL);
-		if (wsaFilename != NULL) {
+		if (wsa == NULL && wsaFilename != NULL) {
 			wsa = WSA_LoadInstalled(wsaFilename, g_curWidgetWidth << 3, g_curWidgetHeight);
 			if (wsa == NULL) {
 				if (installedOK != NULL) goto cleanup;
@@ -2155,7 +2210,7 @@ static uint16 GUI_Mentat_LoopInternal(const char *wsaFilename, char *pictureDeta
 		if (!WSA_DisplayFrame(wsa, 0, g_curWidgetXBase << 3, g_curWidgetYBase, wsaScreen) ||
 		    !GUI_Mentat_PresentPlanarFrame(wsa, overlay, NULL, 0)) {
 			if (installedOK != NULL) goto cleanup;
-			GUI_Atari_ArtworkError("Cannot display the installed Mentat animation for ", wsaFilename);
+			GUI_Atari_ArtworkError("Cannot display the installed Mentat animation.", wsaFilename);
 		}
 		frame = 1;
 	}
@@ -2422,7 +2477,8 @@ cleanup:
 	GUI_Mentat_EndNarration(&narration);
 	GUI_Mentat_FreePlanarOverlay(overlay);
 #endif
-	if (wsa != NULL) WSA_Unload(wsa);
+	if (retainedWSA != NULL) *retainedWSA = wsa;
+	else if (wsa != NULL) WSA_Unload(wsa);
 	Widget_SetCurrentWidget(oldWidgetID);
 	GFX_Screen_SetActive(oldScreenID);
 
@@ -2433,14 +2489,14 @@ cleanup:
 
 uint16 GUI_Mentat_Loop(const char *wsaFilename, char *pictureDetails, char *text, bool loopAnimation, Widget *w)
 {
-	return GUI_Mentat_LoopInternal(wsaFilename, pictureDetails, text, loopAnimation, w, NULL, false);
+	return GUI_Mentat_LoopInternal(wsaFilename, pictureDetails, text, loopAnimation, w, NULL, false, NULL);
 }
 
 #ifdef TOS
 bool GUI_Mentat_PlayInstalled(const char *filename, char *text)
 {
 	bool ok;
-	GUI_Mentat_LoopInternal(filename, NULL, text, true, NULL, &ok, false);
+	GUI_Mentat_LoopInternal(filename, NULL, text, true, NULL, &ok, false, NULL);
 	return ok;
 }
 #endif

@@ -42,11 +42,9 @@ setdmaaddrsub:	; set start/end address
 	swap	d1
 	move.b	d1,1(a0)	; hi byte
 	swap	d1
-	clr.l	d2
-	move.b	d1,d2
+	move.b	d1,5(a0)	; low byte; leave callee-saved d2 intact
 	lsr.w	#8,d1
 	move.b	d1,3(a0)	; mid byte
-	move.b	d2,5(a0)	; low byte
 	rts
 
 setdma:

@@ -87,6 +87,7 @@ gui/security.c
 #if TOS
 gui/glyph.c
 video/atari_planar.c
+video/atari_shapes.c
 gui/sidebar.c
 gui/sprite_atari.c
 #endif

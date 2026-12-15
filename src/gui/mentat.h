@@ -13,6 +13,11 @@ struct Widget;
 
 extern bool GUI_Widget_Mentat_Click(struct Widget *w);
 extern uint16 GUI_Mentat_Show(char *stringBuffer, const char *wsaFilename, struct Widget *w);
+#ifdef ATARI_ST_ONLY
+extern void *GUI_Mentat_ShowHouseNarration(char *text, const char *wsaFilename);
+/* Consumes the animation retained by GUI_Mentat_ShowHouseNarration. */
+extern uint16 GUI_Mentat_ChooseHouse(void *wsa, struct Widget *w);
+#endif
 extern void GUI_Mentat_ShowBriefing(void);
 extern void GUI_Mentat_ShowWin(void);
 extern void GUI_Mentat_ShowLose(void);

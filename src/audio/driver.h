@@ -21,7 +21,6 @@ extern Driver *g_driverSound;
 extern Driver *g_driverVoice;
 
 extern MSBuffer *g_bufferMusic;
-extern MSBuffer *g_bufferSound[4];
 
 extern void Drivers_All_Init(void);
 extern bool Driver_Music_IsPlaying(void);

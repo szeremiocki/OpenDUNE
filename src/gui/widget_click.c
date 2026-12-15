@@ -562,6 +562,9 @@ static void GCC_OPTIMIZE_SIZE GUI_Window_Create(WindowDesc *desc)
 	if (s_savegameCountOnDisk >= 5 && desc->addArrows) {
 		Widget *w = &g_table_windowWidgets[7];
 
+#ifdef ATARI_ST_ONLY
+		Sprites_InitUI();
+#endif
 		w->drawParameterNormal.sprite   = g_sprites[59];
 		w->drawParameterSelected.sprite = g_sprites[60];
 		w->drawParameterDown.sprite     = g_sprites[60];

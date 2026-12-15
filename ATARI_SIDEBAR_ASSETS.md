@@ -56,6 +56,10 @@ formatting, measuring or aligning their strings. It still updates colour slots
 retain normal layout; production captions and CPU drawing are unchanged.
 No descriptors, image bytes or cache entries are added by this shortcut.
 
+The current ST-only sprite path is documented in `README.atari`: it uses the
+installer-prepared SHAPES bank. The following describes the earlier cache and
+BLITTER design.
+
 Separately decoded sprites use an 82-slot direct map for IDs 24-105, indexed by
 ID minus 24, with no remap variants. The map costs 328 bytes on Atari; image,
 mask and alignment-command allocations are additional and demand-driven.

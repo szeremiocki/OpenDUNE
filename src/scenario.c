@@ -535,7 +535,11 @@ bool Scenario_Load(uint16 scenarioID, uint8 houseID)
 	memset(&g_scenario, 0, sizeof(Scenario));
 
 	Scenario_Load_General();
+#ifdef ATARI_ST_ONLY
+	Sprites_LoadTileMap();
+#else
 	Sprites_LoadTiles();
+#endif
 	Map_CreateLandscape(g_scenario.mapSeed);
 
 	for (i = 0; i < 16; i++) {

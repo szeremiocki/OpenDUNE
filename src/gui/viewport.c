@@ -36,6 +36,7 @@
 #include "../video/video.h"
 #ifdef TOS
 #include "../video/atari_mono.h"
+#include "../video/atari_shapes.h"
 #endif
 
 #if defined(TOS) && defined(VIEWPORT_DEBUG_DAMAGE)
@@ -337,8 +338,13 @@ void GUI_Widget_Viewport_InvalidateUnitBounds(Unit *unit)
 static void GUI_Widget_Viewport_UpdateUnitBounds(Unit *unit, uint16 index, int flags,
                                                  const GUI_SpriteLayers *layers)
 {
+#ifdef ATARI_ST_ONLY
+	const uint8 *sprite = AtariBattleSprites_Record(index);
+	int16 width = sprite[0], height = sprite[1];
+#else
 	const uint8 *sprite = g_sprites[index];
 	int16 width = READ_LE_UINT16(sprite + 3), height = sprite[2];
+#endif
 	int16 left, top, right, bottom, i;
 	const GUI_SpriteBounds *bounds = GUI_ViewportSpriteBounds(index, flags);
 	bool visible = bounds->left != bounds->right && bounds->top != bounds->bottom;
@@ -350,7 +356,13 @@ static void GUI_Widget_Viewport_UpdateUnitBounds(Unit *unit, uint16 index, int f
 	for (i = 0; i < layers->count; i++) {
 		const GUI_SpriteLayer *layer = &layers->layer[i];
 		const uint8 *layerSprite = g_sprites[layer->spriteID];
+#ifdef ATARI_ST_ONLY
+		if (AtariBattleSprites_Contains(layer->spriteID)) layerSprite = AtariBattleSprites_Record(layer->spriteID);
+		int16 layerWidth = AtariBattleSprites_Contains(layer->spriteID) ? layerSprite[0] : READ_LE_UINT16(layerSprite + 3);
+		int16 layerHeight = AtariBattleSprites_Contains(layer->spriteID) ? layerSprite[1] : layerSprite[2];
+#else
 		int16 layerWidth = READ_LE_UINT16(layerSprite + 3), layerHeight = layerSprite[2];
+#endif
 		int16 layerLeft, layerTop, layerRight, layerBottom;
 
 		bounds = GUI_ViewportSpriteBounds(layer->spriteID, layer->flags);
@@ -1043,6 +1055,10 @@ static int GUI_Widget_Viewport_HousePaletteFlags(uint16 spriteID, uint8 houseID,
 {
 #ifdef TOS
 	if (Video_Atari_CursorDirect()) {
+#ifdef ATARI_ST_ONLY
+		if (AtariBattleSprites_Contains(spriteID))
+			return AtariBattleSprites_Record(spriteID)[2] ? DRAWSPRITE_FLAG_PAL | DRAWSPRITE_FLAG_PAL_DEFERRED : 0;
+#endif
 		const uint8 *sprite = g_sprites[spriteID];
 		return sprite != NULL && (sprite[0] & 1) != 0 ?
 		    DRAWSPRITE_FLAG_PAL | DRAWSPRITE_FLAG_PAL_DEFERRED : 0;
@@ -1548,8 +1564,12 @@ void GUI_Widget_Viewport_Draw(bool forceRedraw, bool hasScrolled, GFX_ViewportSc
 			} else if (GUI_Widget_Viewport_PrepareRows()) {
 				updateDisplay = true;
 			}
-		} else
+		}
+#ifndef ATARI_ST_ONLY
+		else
 #endif
+#endif
+#ifndef ATARI_ST_ONLY
 		for (y = 0; y < 10; y++) {
 			uint16 top = (y << 4) + 0x28;	/* 40 */
 			for (x = 0; x < (drawToMainScreen ? 15 : 16); x++) {
@@ -1592,6 +1612,7 @@ void GUI_Widget_Viewport_Draw(bool forceRedraw, bool hasScrolled, GFX_ViewportSc
 				}
 			}
 		}
+#endif
 		g_dirtyViewportCount = 0;
 	}
 
@@ -2119,10 +2140,20 @@ static void Minimap_Merge(uint16 *row, uint16 group, uint16 mask, uint8 pen)
 
 static void Minimap_Put(uint16 x, uint16 y, uint8 colour)
 {
+#ifdef ATARI_ST_ONLY
+	static const uint16 dot[16] = {
+		0x8000, 0x4000, 0x2000, 0x1000, 0x0800, 0x0400, 0x0200, 0x0100,
+		0x0080, 0x0040, 0x0020, 0x0010, 0x0008, 0x0004, 0x0002, 0x0001
+	};
+#endif
 	uint8 key = Video_Atari_GetPalettePen(colour);
 	s_minimapPens[colour] = key;
 	BitArray_Set(s_minimapColours, colour);
+#ifdef ATARI_ST_ONLY
+	Minimap_Merge(s_minimapPlanar[y], x >> 4, dot[x & 15], key);
+#else
 	Minimap_Merge(s_minimapPlanar[y], x >> 4, 0x8000u >> (x & 15), key);
+#endif
 	s_minimapDirty[y] = 1;
 	s_minimapPending = true;
 }
@@ -2396,6 +2427,17 @@ static bool GUI_Widget_Viewport_DrawTileInternal(uint16 packed, bool forceDraw)
 #ifdef TOS
 	if (Video_Atari_CursorDirect()) {
 		if (spriteID != 0xffff) {
+#ifdef ATARI_ST_ONLY
+			uint16 size;
+			const uint8 *rows = AtariShapes_GetRadar(spriteID, &size);
+			if (rows == NULL) return false;
+			x *= mapScale;
+			y *= mapScale;
+			if (x + size > MINIMAP_SIZE || y + size > MINIMAP_SIZE) return false;
+			for (uint16 row = 0; row < size; row++, rows += 4)
+				for (uint16 col = 0; col < size; col++)
+					if ((rows[0] & (0x80u >> col)) != 0) Minimap_Put(x + col, y + row, rows[1 + col]);
+#else
 			uint16 size, mask, row, col;
 			const uint8 *pixels = GUI_GetMinimapIcon(spriteID, &size, &mask);
 			if (pixels == NULL) return false;
@@ -2405,6 +2447,7 @@ static bool GUI_Widget_Viewport_DrawTileInternal(uint16 packed, bool forceDraw)
 			for (row = 0; row < size; row++)
 				for (col = 0; col < size; col++, pixels++, mask >>= 1)
 					if ((mask & 1) != 0) Minimap_Put(x + col, y + row, *pixels);
+#endif
 		} else {
 			Minimap_Put(x, y, colour);
 		}

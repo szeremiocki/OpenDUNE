@@ -17,18 +17,33 @@
 #include "video/video.h"
 #include "os/common.h"
 #include "os/error.h"
+#ifdef ATARI_ST_ONLY
+#include "atari_pack.h"
+#include "os/endian.h"
+#include "video/atari_tiles.h"
+#endif
+#if defined(ATARI_ST_ONLY) && defined(ATARI_WSA_INSTALLER)
+#include <multichar.h>
+#include "inifile.h"
+uint8 *g_tilesPixels, *g_iconRTBL, *g_iconRPAL;
+uint16 *g_iconMap;
+bool g_dune2_enhanced;
+#endif
 
 uint8 g_paletteActive[256 * 3];uint8 *g_palette1 = NULL;
 uint8 *g_palette2 = NULL;
 uint8 *g_paletteMapping1 = NULL;
 uint8 *g_paletteMapping2 = NULL;
 
+#if !defined(ATARI_ST_ONLY) || defined(GFX_TILE_SIZE_STATS)
 static uint16 s_tileSpacing  = 0;	/* bytes to skip between each line. == SCREEN_WIDTH - 2*s_tileWidth */
+#endif
 static uint16 s_tileHeight   = 0;	/* "icon" sprites height (lines) */
 static uint16 s_tileWidth    = 0;	/* "icon" sprites width in bytes. each bytes contains 2 pixels. 4 MSB = left, 4 LSB = right */
 static uint8  s_tileMode     = 0;
 static uint8  s_tileByteSize = 0;	/* size in byte of one sprite pixel data = s_tileHeight * s_tileWidth / 2 */
 
+#ifndef ATARI_ST_ONLY
 /* ENHANCEMENT -- Tiles pre-decoded to one byte per pixel at load time.
  *
  * g_tilesPixels packs two pixels per byte, so GFX_DrawTile had to split each
@@ -57,23 +72,28 @@ static uint8  s_tileByteSize = 0;	/* size in byte of one sprite pixel data = s_t
 static uint8 *s_tilesDecoded = NULL;	/* tileCount * (s_tileByteSize * 2) bytes, or NULL */
 static uint8 *s_tileHasTransparency = NULL;	/* one flag per tile */
 static uint16 s_tileCount = 0;
+#endif
 
+#if !defined(ATARI_ST_ONLY) || defined(ATARI_WSA_INSTALLER)
 static uint8 GFX_TileHouseColor(uint8 colour, uint8 houseID)
 {
 	if ((colour & 0xf0) == 0x90 && (colour <= 0x96 || !g_dune2_enhanced)) colour += houseID << 4;
 	return colour;
 }
+#endif
 
 #ifdef TOS
 uint16 *s_planarTiles;	/* the three below are read by atari_viewport_tile.s */
 static uint16 *s_planarTileMasks;
 static uint16 *s_planarTileIndex;
-uint8 *s_planarTileReady;	/* zero = cold; otherwise cached mask classification */
+uint8 *s_planarTileReady;	/* opacity class; zero only in the generic lazy path */
 uint16 *s_planarTileHouse[HOUSE_MAX];	/* per-house base of s_planarTileIndex */
 static uint16 s_planarTileCount, s_planarVariants;
+#if !defined(ATARI_ST_ONLY) || defined(ATARI_WSA_INSTALLER)
 static uint8 s_planarBuildingTiles[512 / 8];
 static uint16 s_planarRockTile = 0xffff, s_planarRockArtwork;
 static uint16 s_planarSandTile = 0xffff, s_planarSandArtwork;
+#endif
 static uint16 s_viewportFogPixels[64], s_viewportFogMasks[16];
 static bool s_viewportFogReady;
 static uint16 s_fogWritable[17][16];
@@ -116,6 +136,7 @@ static const uint16 *GFX_PlanarTileCopySource(const uint16 *pixels, uint8 opacit
 
 void GFX_FreePlanarTiles(void)
 {
+#ifndef ATARI_WSA_INSTALLER
 	Video_Atari_DisplayListFlush();
 	Video_Atari_ResetViewportProtection();
 	s_fogWritableReady = false;
@@ -125,10 +146,13 @@ void GFX_FreePlanarTiles(void)
 	s_viewportFogReady = false;
 	memset(s_selectionTiles, 0, sizeof(s_selectionTiles));
 	memset(s_planarCompositeReady, 0, sizeof(s_planarCompositeReady));
+#endif
 	memset(s_planarTileHouse, 0, sizeof(s_planarTileHouse));
+#if !defined(ATARI_ST_ONLY) || defined(ATARI_WSA_INSTALLER)
 	memset(s_planarBuildingTiles, 0, sizeof(s_planarBuildingTiles));
 	s_planarRockTile = 0xffff;
 	s_planarSandTile = 0xffff;
+#endif
 	free(s_planarTiles);
 	free(s_planarTileMasks);
 	free(s_planarTileIndex);
@@ -143,6 +167,7 @@ bool GFX_PlanarTilesReady(void)
 	return s_planarTiles != NULL;
 }
 
+#if !defined(ATARI_ST_ONLY) || defined(ATARI_WSA_INSTALLER)
 void GFX_ClassifyPlanarBuildingTiles(uint32 iconMapWords)
 {
 	uint16 first, buildings;
@@ -255,13 +280,18 @@ static uint16 GFX_FillPlanarTile(uint16 tileID, uint8 houseID, uint16 index)
 	                          anyMask == 0 ? PLANAR_TILE_EMPTY : PLANAR_TILE_MIXED;
 	return index;
 }
+#endif
 
 static inline uint16 GFX_GetPlanarTile(uint16 tileID, uint8 houseID)
 {
 	uint16 index = s_planarTileHouse[houseID][tileID];
 
+#ifndef ATARI_ST_ONLY
 	if (s_planarTileReady[index]) return index;
 	return GFX_FillPlanarTile(tileID, houseID, index);
+#else
+	return index;
+#endif
 }
 
 void GFX_InvalidateViewportProtection(uint16 packed)
@@ -361,8 +391,10 @@ static uint16 GFX_PlanarCompositeSlot(uint16 tileID, uint16 fogTileID, uint8 hou
 
 	if (s_planarCompositeReady[slot] != 0 && s_planarCompositeTag[slot] == tag) return slot;
 	if (s_planarCompositeReady[slot] != 0) Video_Atari_DisplayListFlush();
+#ifndef ATARI_ST_ONLY
 	if (s_planarTileReady[index] == 0) GFX_FillPlanarTile(tileID, houseID, index);
 	if (s_planarTileReady[fogIndex] == 0) GFX_FillPlanarTile(fogTileID, houseID, fogIndex);
+#endif
 	s_planarCompositeReady[slot] = GFX_ComposePlanarTile(
 	    s_planarTiles + (uint32)index * 64, s_planarTileMasks + (uint32)tileID * 16,
 	    s_planarTiles + (uint32)fogIndex * 64, s_planarTileMasks + (uint32)fogTileID * 16,
@@ -387,9 +419,11 @@ static void GFX_PreparePlanarFogTile(void)
 {
 	assert(s_planarTiles != NULL);
 	if (!s_viewportFogReady) {
+#ifndef ATARI_ST_ONLY
 		uint8 source[128] = {0}, colours[16];
 		memset(colours, 12, sizeof(colours));
 		Video_Atari_DecodePlanarTile(source, colours, s_viewportFogPixels);
+#endif
 		memset(s_viewportFogMasks, 0xff, sizeof(s_viewportFogMasks));
 		s_viewportFogReady = true;
 	}
@@ -504,6 +538,7 @@ void GFX_DrawPlanarSelectionTile(uint16 tileID, uint16 overlayID, uint16 x, uint
 	    s_selectionTiles[slot].opaque ? s_selectionTiles[slot].pixels : NULL);
 }
 
+#if !defined(ATARI_ST_ONLY) || defined(ATARI_WSA_INSTALLER)
 void GCC_OPTIMIZE_SIZE GFX_InitPlanarTiles(uint32 tilesDataLength, const uint8 *palette)
 {
 	uint16 tile, house, variants;
@@ -556,6 +591,210 @@ no_memory:
 }
 #endif
 
+#if defined(ATARI_ST_ONLY) && defined(ATARI_WSA_INSTALLER)
+static bool GFX_ReadTileChunk(uint8 file, uint32 chunk, uint8 *dst, uint32 bytes)
+{
+	File_Seek(file, 0, SEEK_SET);
+	if (ChunkFile_Seek(file, chunk) < bytes) return false;
+	File_Seek(file, 8, SEEK_CUR);
+	return File_Read(file, dst, bytes) == bytes;
+}
+
+bool GFX_InstallPlanarTiles(const uint8 *palette, bool mono, bool monoWhiteIsOne)
+{
+	AtariTileBankHeader header = {.magic = ATARI_TILE_BANK_MAGIC};
+	VideoAtariPlanarCacheInfo native;
+	uint8 info[4], sset[8], *pixelChunk = NULL;
+	uint32 mapWords = 0, pixels, paletteBytes, tableBytes, chunkBytes, offset;
+	uint8 input = FILE_INVALID;
+	FILE *file = NULL;
+	const char *name = AtariTiles_Name(mono);
+	uint8 fogSource[128] = {0}, fogColours[16];
+	bool ok = false;
+
+	if (!File_Exists("ICON.MAP") || !File_Exists("ICON.ICN")) return false;
+	g_iconMap = File_ReadWholeFileLE16("ICON.MAP", &mapWords);
+	if (!g_iconMap || mapWords <= ICM_ICONGROUP_EOF || mapWords > 65535UL) goto done;
+	input = ChunkFile_Open("ICON.ICN");
+	if (input == FILE_INVALID) goto done;
+	if (!GFX_ReadTileChunk(input, HTOBE32(CC_SINF), info, sizeof(info)) ||
+	    info[0] != 2 || info[1] != 2) goto done;
+	chunkBytes = ChunkFile_Seek(input, HTOBE32(CC_SSET));
+	paletteBytes = ChunkFile_Seek(input, HTOBE32(CC_RPAL));
+	tableBytes = ChunkFile_Seek(input, HTOBE32(CC_RTBL));
+	if (chunkBytes < 8 || chunkBytes > 8 + 65535UL + 512 * 128UL ||
+	    tableBytes == 0 || tableBytes > 512 || paletteBytes == 0 ||
+	    paletteBytes > 256 * 16 || paletteBytes % 16 != 0) goto done;
+	pixelChunk = malloc(chunkBytes);
+	g_iconRTBL = malloc(tableBytes);
+	g_iconRPAL = malloc(paletteBytes);
+	if (!pixelChunk || !g_iconRTBL || !g_iconRPAL ||
+	    !GFX_ReadTileChunk(input, HTOBE32(CC_SSET), pixelChunk, chunkBytes) ||
+	    !GFX_ReadTileChunk(input, HTOBE32(CC_RTBL), g_iconRTBL, tableBytes) ||
+	    !GFX_ReadTileChunk(input, HTOBE32(CC_RPAL), g_iconRPAL, paletteBytes)) goto done;
+	memcpy(sset, pixelChunk, sizeof(sset));
+	pixels = READ_LE_UINT32(sset + 2);
+	offset = 8UL + READ_LE_UINT16(sset + 6);
+	/* The stock ICON.ICN stores raw packed nibbles in SSET. */
+	if (sset[0] != 0 || pixels != tableBytes * 128 || offset > chunkBytes ||
+	    pixels > chunkBytes - offset) goto done;
+	for (uint16 i = 0; i < tableBytes; i++)
+		if (g_iconRTBL[i] >= paletteBytes / 16) goto done;
+	g_tilesPixels = pixelChunk + offset;
+	g_dune2_enhanced = IniFile_GetInteger("dune2_enhanced", 1) != 0;
+	Video_Atari_SetOfflinePlanarPalette(palette, mono, monoWhiteIsOne);
+	Video_Atari_GetPlanarCacheInfo(&native);
+	GFX_Init_TilesInfo(info[0], info[1]);
+	GFX_InitPlanarTiles(pixels, palette);
+	if (!GFX_PlanarTilesReady()) goto done;
+	GFX_ClassifyPlanarBuildingTiles(mapWords);
+	GFX_InitPlanarRockArtwork(mapWords);
+	GFX_InitPlanarSandArtwork(mapWords);
+	memset(fogColours, 12, sizeof(fogColours));
+	Video_Atari_DecodePlanarTile(fogSource, fogColours, s_viewportFogPixels);
+	for (uint16 house = 0; house < HOUSE_MAX; house++)
+		for (uint16 tile = 0; tile < s_planarTileCount; tile++) {
+			uint16 index = s_planarTileHouse[house][tile];
+			if (s_planarTileReady[index] == 0) GFX_FillPlanarTile(tile, house, index);
+		}
+
+	/* Compact byte-identical house variants of the same tile, not unrelated
+	 * tiles: base ordinals and composite identity remain stable. */
+	uint16 variants = s_planarTileCount;
+	for (uint16 tile = 0; tile < s_planarTileCount; tile++)
+		for (uint16 house = 1; house < HOUSE_MAX; house++) {
+			uint16 *entry = &s_planarTileHouse[house][tile];
+			uint16 index = *entry, prior;
+			if (index == tile) break;
+			for (prior = 0; prior < house; prior++) {
+				uint16 candidate = s_planarTileHouse[prior][tile];
+				if (memcmp(s_planarTiles + (uint32)candidate * 64,
+				    s_planarTiles + (uint32)index * 64, 128) == 0) {
+					*entry = candidate;
+					break;
+				}
+			}
+			if (prior == house) {
+				memmove(s_planarTiles + (uint32)variants * 64,
+				    s_planarTiles + (uint32)index * 64, 128);
+				s_planarTileReady[variants] = s_planarTileReady[index];
+				*entry = variants++;
+			}
+		}
+	header.format = HTOBE32(native.format);
+	header.paletteHash = HTOBE32(AtariTiles_PaletteHash(palette));
+	header.mapHash = HTOBE32(AtariTiles_MapHash(g_iconMap, mapWords));
+	header.tiles = HTOBE16(s_planarTileCount);
+	header.variants = HTOBE16(variants);
+	header.enhanced = HTOBE16(g_dune2_enhanced);
+#if __BYTE_ORDER != __BIG_ENDIAN
+	for (uint32 i = 0; i < (uint32)variants * 64; i++) s_planarTiles[i] = HTOBE16(s_planarTiles[i]);
+	for (uint16 i = 0; i < s_planarTileCount * 16; i++) s_planarTileMasks[i] = HTOBE16(s_planarTileMasks[i]);
+	for (uint16 i = 0; i < s_planarTileCount * HOUSE_MAX; i++) s_planarTileIndex[i] = HTOBE16(s_planarTileIndex[i]);
+	for (uint16 i = 0; i < 64; i++) s_viewportFogPixels[i] = HTOBE16(s_viewportFogPixels[i]);
+#endif
+	file = AtariPack_InstallOpen(name);
+	ok = file != NULL && fwrite(&header, sizeof(header), 1, file) == 1 &&
+	    fwrite(s_viewportFogPixels, sizeof(s_viewportFogPixels), 1, file) == 1 &&
+	    fwrite(s_planarTiles, 128, variants, file) == variants &&
+	    fwrite(s_planarTileMasks, 32, s_planarTileCount, file) == s_planarTileCount &&
+	    fwrite(s_planarTileIndex, 2, s_planarTileCount * HOUSE_MAX, file) == (size_t)s_planarTileCount * HOUSE_MAX &&
+	    fwrite(s_planarTileReady, 1, variants, file) == variants;
+	if (ok) printf("%u tiles, %u images, %lu B resident; ", s_planarTileCount, variants,
+	    (unsigned long)((uint32)variants * 129 + (uint32)s_planarTileCount * (32 + HOUSE_MAX * 2)));
+
+done:
+	ChunkFile_Close(input);
+	GFX_FreePlanarTiles();
+	free(pixelChunk);
+	free(g_iconRTBL);
+	free(g_iconRPAL);
+	free(g_iconMap);
+	g_tilesPixels = g_iconRTBL = g_iconRPAL = NULL;
+	g_iconMap = NULL;
+	return file != NULL && AtariPack_InstallClose(name, file, ok);
+}
+#endif
+
+#if defined(ATARI_ST_ONLY) && !defined(ATARI_WSA_INSTALLER)
+bool GFX_LoadPlanarTiles(uint32 iconMapWords)
+{
+	AtariTileBankHeader header;
+	VideoAtariPlanarCacheInfo native;
+	uint8 palette[768];
+	const bool mono = Video_Atari_Mono();
+	const char *name = AtariTiles_Name(mono);
+	const char *failure = "missing prepared asset";
+	AtariAsset file;
+	bool ok = false;
+
+	GFX_FreePlanarTiles();
+	file = AtariAsset_Open(name, mono);
+	if (file == ATARI_ASSET_INVALID) goto done;
+	failure = "invalid header or wrong video mode, palette, ICON.MAP, or dune2_enhanced setting";
+	Video_Atari_GetPlanarCacheInfo(&native);
+	if (AtariAsset_Read(&header, sizeof(header), 1, file) != 1) goto done;
+	header.tiles = BETOH16(header.tiles);
+	header.variants = BETOH16(header.variants);
+	if (memcmp(header.magic, ATARI_TILE_BANK_MAGIC, 4) != 0 ||
+	    BETOH32(header.format) != native.format || BETOH16(header.enhanced) != g_dune2_enhanced ||
+	    header.reserved != 0 || header.tiles == 0 || header.tiles > 512 ||
+	    header.variants < header.tiles || header.variants > header.tiles * HOUSE_MAX ||
+	    BETOH32(header.mapHash) != AtariTiles_MapHash(g_iconMap, iconMapWords) ||
+	    !File_Exists("IBM.PAL") ||
+	    File_ReadBlockFile("IBM.PAL", palette, sizeof(palette)) != sizeof(palette) ||
+	    BETOH32(header.paletteHash) != AtariTiles_PaletteHash(palette)) goto done;
+
+	const uint32 pixelBytes = (uint32)header.variants * 128;
+	const uint32 maskBytes = (uint32)header.tiles * 32;
+	const uint32 indexWords = (uint32)header.tiles * HOUSE_MAX;
+	failure = "invalid payload size";
+	if (AtariAsset_Size(file) != (long)(sizeof(header) + sizeof(s_viewportFogPixels) + pixelBytes + maskBytes +
+	    indexWords * 2 + header.variants)) goto done;
+	failure = "out of memory";
+	s_planarTiles = malloc(pixelBytes);
+	s_planarTileMasks = malloc(maskBytes);
+	s_planarTileIndex = malloc(indexWords * 2);
+	s_planarTileReady = malloc(header.variants);
+	if (!s_planarTiles || !s_planarTileMasks || !s_planarTileIndex || !s_planarTileReady) goto done;
+	failure = "invalid payload";
+	if (AtariAsset_Read(s_viewportFogPixels, sizeof(s_viewportFogPixels), 1, file) != 1 ||
+	    AtariAsset_Read(s_planarTiles, 1, pixelBytes, file) != pixelBytes ||
+	    AtariAsset_Read(s_planarTileMasks, 1, maskBytes, file) != maskBytes ||
+	    AtariAsset_Read(s_planarTileIndex, 2, indexWords, file) != indexWords ||
+	    AtariAsset_Read(s_planarTileReady, 1, header.variants, file) != header.variants) goto done;
+#if __BYTE_ORDER != __BIG_ENDIAN
+	for (uint32 i = 0; i < pixelBytes / 2; i++) s_planarTiles[i] = BETOH16(s_planarTiles[i]);
+	for (uint16 i = 0; i < maskBytes / 2; i++) s_planarTileMasks[i] = BETOH16(s_planarTileMasks[i]);
+	for (uint16 i = 0; i < indexWords; i++) s_planarTileIndex[i] = BETOH16(s_planarTileIndex[i]);
+	for (uint16 i = 0; i < 64; i++) s_viewportFogPixels[i] = BETOH16(s_viewportFogPixels[i]);
+#endif
+	for (uint16 i = 0; i < indexWords; i++)
+		if (s_planarTileIndex[i] >= header.variants) goto done;
+	for (uint16 i = 0; i < header.variants; i++)
+		if (s_planarTileReady[i] < PLANAR_TILE_MIXED || s_planarTileReady[i] > PLANAR_TILE_OPAQUE) goto done;
+	for (uint32 i = 0; i < iconMapWords; i++) {
+		if (i < g_iconMap[0]) continue;
+		if ((g_iconMap[i] & 0x1ff) >= header.tiles) goto done;
+	}
+	s_planarTileCount = header.tiles;
+	s_planarVariants = header.variants;
+	for (uint16 i = 0; i < HOUSE_MAX; i++) s_planarTileHouse[i] = s_planarTileIndex + (uint32)i * header.tiles;
+	for (uint16 i = 0; i < 64; i++) s_planarRowSlot[i] = (uint8)((i % 10) * 16);
+	ok = true;
+
+done:
+	if (file != ATARI_ASSET_INVALID) AtariAsset_Close(file);
+	if (!ok) {
+		Error("%s: %s.\n", name, failure);
+		GFX_FreePlanarTiles();
+	}
+	return ok;
+}
+#endif
+#endif
+
+#ifndef ATARI_ST_ONLY
 /* ENHANCEMENT -- Nibble-expansion lookup tables for GFX_DrawTile.
  *
  * Each source byte holds two pixels (4 MSB = left, 4 LSB = right), so the
@@ -682,6 +921,7 @@ void GFX_InvalidateTileLut(void)
 	s_tileLutNextSlot = 0;
 	s_tileLutInit = true;
 }
+#endif
 
 /* SCREEN_0 = 320x200 = 64000 = 0xFA00   The main screen buffer, 0xA0000 Video RAM in DOS Dune 2
  * SCREEN_1 = 64500 = 0xFBF4   Legacy back buffer
@@ -1048,6 +1288,7 @@ void GFX_Uninit(void)
 #endif
 }
 
+#ifndef ATARI_ST_ONLY
 /**
  * Draw a tile on the screen.
  * @param tileID The tile to draw.
@@ -1288,6 +1529,7 @@ void GFX_Init_DecodedTiles(uint32 tilesDataLength)
 		}
 	}
 }
+#endif
 
 #ifdef GFX_TILE_SIZE_STATS
 /**
@@ -1340,7 +1582,9 @@ void GFX_Init_TilesInfo(uint16 widthSize, uint16 heightSize)
 
 		s_tileWidth   = widthSize << 2;
 		s_tileHeight  = heightSize << 3;
+#if !defined(ATARI_ST_ONLY) || defined(GFX_TILE_SIZE_STATS)
 		s_tileSpacing = SCREEN_WIDTH - s_tileHeight;
+#endif
 		s_tileByteSize = s_tileWidth * s_tileHeight;
 	} else {
 		/* NOTE : is it dead code ? */
@@ -1350,7 +1594,9 @@ void GFX_Init_TilesInfo(uint16 widthSize, uint16 heightSize)
 
 		s_tileWidth   = 4;
 		s_tileHeight  = 8;
+#if !defined(ATARI_ST_ONLY) || defined(GFX_TILE_SIZE_STATS)
 		s_tileSpacing = 312;
+#endif
 	}
 }
 

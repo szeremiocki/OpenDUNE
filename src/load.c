@@ -132,18 +132,27 @@ bool SaveGame_LoadFile(char *filename)
 {
 	FILE *fp;
 	bool res;
+	FILE_TRACE_BEGIN("save-load");
 
 	Sound_Output_Feedback(0xFFFE);
 
+#ifndef ATARI_ST_ONLY
 	Game_Init();
+#endif
 
 	fp = fopendatadir(SEARCHDIR_PERSONAL_DATA_DIR, filename, "rb");
 	if (fp == NULL) {
 		Error("Failed to open file '%s' for reading.\n", filename);
+		FILE_TRACE_END();
 		return false;
 	}
 
+#ifdef ATARI_ST_ONLY
+	Game_Init();
+	Sprites_LoadTileMap();
+#else
 	Sprites_LoadTiles();
+#endif
 
 	g_validateStrictIfZero++;
 	res = Load_Main(fp);
@@ -153,11 +162,19 @@ bool SaveGame_LoadFile(char *filename)
 
 	if (!res) {
 		Error("Error while loading savegame '%s'.\n", filename);
+		FILE_TRACE_END();
 		return false;
 	}
 
-	if (g_gameMode != GM_RESTART) Game_Prepare();
+	if (g_gameMode != GM_RESTART) {
+		Game_Prepare();
+#ifdef ATARI_ST_ONLY
+		Game_PrepareBattleGraphics();
+		Voice_LoadVoices(g_playerHouseID);
+#endif
+	}
 
+	FILE_TRACE_END();
 	return true;
 }
 

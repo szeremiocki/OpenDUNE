@@ -41,6 +41,66 @@ class CreditsPSGTest(unittest.TestCase):
                     self.assertIn("oriw #1792,%sr", body)
                     self.assertIn(f"movew {register},%sr", body)
 
+    def test_midi_fallback_admits_only_higher_priority_and_releases_finished_effects(self):
+        driver = (ROOT / "src/audio/driver.c").read_text()
+        harness = r"""
+#include <assert.h>
+#include <stddef.h>
+#include "types.h"
+#include "audio/driver.h"
+static Driver driver = {0, "", &driver};
+Driver *g_driverSound = &driver;
+static MSBuffer s_bufferSound[] = {{0xFFFF, &driver}};
+static int16 s_midiEffect, s_midiPriority;
+static struct { int sounds; } g_gameConfig = {1};
+static const uint16 g_table_voiceMapping[120];
+static int16 Sound_EffectPriority(int16 effect, uint16 voice)
+{
+    (void)voice;
+    return effect == 50 ? 10 : effect == 59 ? 8 : 9;
+}
+static unsigned starts, clears, stops, musicTicks;
+static bool registered, playing, finish;
+static uint16 MPU_SetData(void *file, uint16 effect, void *buffer)
+{
+    assert(file && buffer && !registered);
+    registered = true;
+    return effect;
+}
+static uint16 MPU_IsPlaying(uint16 index) { assert(registered); return playing; }
+static void MPU_Play(uint16 index) { assert(registered && !playing); playing = true; starts++; }
+static void MPU_Stop(uint16 index) { assert(registered); playing = false; stops++; }
+static void MPU_ClearData(uint16 index) { assert(registered && !playing); registered = false; clears++; }
+static void MPU_SetVolume(uint16 index, uint16 volume, uint16 time) { assert(playing); }
+static void MPU_Interrupt(void) { musicTicks++; if (finish) playing = false; }
+/* PRODUCTION */
+int main(void)
+{
+    Driver_Sound_Play(58, 255);
+    Driver_Sound_Play(58, 255);
+    Driver_Sound_Play(59, 255);
+    Driver_Sound_Play(64, 255);
+    assert(starts == 1 && stops == 0 && clears == 0);
+    Driver_Sound_Play(50, 255);
+    assert(starts == 2 && stops == 1 && clears == 1);
+    Driver_MidiTick();
+    assert(playing && registered && musicTicks == 1);
+    finish = true;
+    Driver_MidiTick();
+    assert(!registered && clears == 2 && stops == 1 && musicTicks == 2);
+    Driver_Sound_Play(59, 255);
+    assert(registered && playing && starts == 3);
+}
+""".replace("/* PRODUCTION */", "\n".join(
+            function(driver, name) for name in ("Driver_MidiTick", "Driver_Sound_Play")
+        ))
+        with tempfile.TemporaryDirectory() as work:
+            binary = Path(work) / "midi"
+            subprocess.run(["cc", "-std=c99", "-DATARI_ST_ONLY", f"-I{ROOT / 'include'}",
+                            f"-I{ROOT / 'src'}", "-x", "c", "-", "-o", str(binary)],
+                           input=harness, text=True, check=True)
+            subprocess.run([binary], check=True)
+
     def test_sequence_ownership_settings_and_shutdown(self):
         driver = (ROOT / "src/audio/driver.c").read_text()
         start = driver.index("static uint8 s_creditsPSG[]")
@@ -77,7 +137,8 @@ void Drivers_All_Uninit(void);
 typedef struct { uint16 index; } Driver;
 typedef struct { uint16 index; } MSBuffer;
 static Driver sound = {0xffff}, *g_driverSound = &sound;
-static MSBuffer *g_bufferSound[4];
+enum { SOUND_SLOTS = 4 };
+static MSBuffer s_bufferSound[SOUND_SLOTS];
 static unsigned soundUninit, voiceUninit;
 static void MPU_Stop(uint16 index) { (void)index; assert(false); }
 static void MPU_ClearData(uint16 index) { (void)index; assert(false); }

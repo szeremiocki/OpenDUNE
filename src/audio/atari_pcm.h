@@ -8,7 +8,7 @@
 #define ATARI_PCM_RATE 6258u
 #define ATARI_PCM_MAGIC "S6P1"
 
-/* Disk: magic, big-endian payload length, signed PCM. In RAM: native uint32 length, PCM. */
+/* Disk: magic, big-endian payload length, signed PCM. In RAM: same, starting at the length. */
 enum { ATARI_PCM_HEADER = 8, ATARI_PCM_MAX = 32768 };
 
 static inline bool AtariPCM_Name(const char *voc, char name[13])

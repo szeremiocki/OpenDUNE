@@ -14,6 +14,7 @@
 #include "dsp.h"
 #include "mt32mpu.h"
 #include "../config.h"
+#include "../atari_pack.h"
 #include "../file.h"
 #include "../gui/gui.h"
 #include "../house.h"
@@ -36,6 +37,7 @@ static void *Sound_LoadVoc(const char *filename, uint32 *retFileSize);
 #ifdef ATARI_ST_ONLY
 static void *s_onDemandVoice;
 static uint16 s_battleVoiceHouse = HOUSE_INVALID;
+static bool s_battleSpeechReady;
 #endif
 
 static void Driver_Music_Play(int16 index, uint16 volume)
@@ -135,6 +137,21 @@ void Music_InitMT32(void)
 	}
 }
 
+#ifdef TOS
+int16 Sound_EffectPriority(int16 effect, uint16 voice)
+{
+	if (Video_Atari_CursorDirect()) {
+		switch (effect) {
+			case 50: return 10; /* EXSMALL.VOC */
+			case 58: return  9; /* GUN.VOC */
+			case 59: return  8; /* GUNMULTI.VOC */
+			case 64: return  9; /* MISLTINP.VOC */
+		}
+	}
+	return voice == 0xFFFF ? 0 : g_table_voices[voice].priority;
+}
+#endif
+
 /**
  * Play a voice. Volume is based on distance to position.
  * @param voiceID Which voice to play.
@@ -152,18 +169,12 @@ void Voice_PlayAtTile(int16 voiceID, tile32 position)
 
 	index = g_table_voiceMapping[voiceID];
 	sampleAvailable = g_enableVoices != 0 && index != 0xFFFF && g_voiceData[index] != NULL;
-	priority = sampleAvailable ? g_table_voices[index].priority : 0;
 #ifdef TOS
 	if (sampleAvailable && DSP_IsSamplePlaying(g_voiceData[index])) return;
-	if (sampleAvailable && Video_Atari_CursorDirect()) {
-		switch (voiceID) {
-			case 50: priority = 10; break; /* EXSMALL.VOC */
-			case 58: priority =  9; break; /* GUN.VOC */
-			case 59: priority =  8; break; /* GUNMULTI.VOC */
-			case 64: priority =  9; break; /* MISLTINP.VOC */
-		}
-	}
+	priority = sampleAvailable ? Sound_EffectPriority(voiceID, index) : 0;
 	if (g_atariDropPriorityMidi && sampleAvailable && priority < s_currentVoicePriority) return;
+#else
+	priority = sampleAvailable ? g_table_voices[index].priority : 0;
 #endif
 
 	volume = 255;
@@ -290,8 +301,24 @@ void Voice_PreloadFeedback(uint16 feedback, uint16 houseID)
 
 void Voice_LoadVoices(uint16 houseID)
 {
+	unsigned speech;
 	if (g_enableVoices == 0 || houseID >= HOUSE_MAX || s_battleVoiceHouse == houseID) return;
 	Voice_UnloadVoices();
+	/* Keep battle lookups resident-only even if either mount fails. */
+	s_battleVoiceHouse = houseID;
+	if (g_driverVoice->index == 0xFFFF) return;
+	AtariPack_LoadAudio(ATARI_PACK_BATTLE_SFX);
+	if (g_config.language == LANGUAGE_FRENCH) speech = ATARI_PACK_SPEECH_F;
+	else if (g_config.language == LANGUAGE_GERMAN) speech = ATARI_PACK_SPEECH_G;
+	else {
+		switch (g_table_houseInfo[houseID].prefixChar) {
+			case 'A': speech = ATARI_PACK_SPEECH_A; break;
+			case 'H': speech = ATARI_PACK_SPEECH_H; break;
+			case 'O': speech = ATARI_PACK_SPEECH_O; break;
+			default: speech = ATARI_PACK_COUNT; break;
+		}
+	}
+	s_battleSpeechReady = speech != ATARI_PACK_COUNT && AtariPack_LoadAudio(speech);
 	for (uint16 voice = 0; voice < NUM_VOICES; voice++) {
 		char prefix = g_table_voices[voice].string[0];
 		if (prefix == '-' || prefix == '/' || prefix == '?') continue;
@@ -300,7 +327,6 @@ void Voice_LoadVoices(uint16 houseID)
 	}
 	/* Unit/carryall scripts also use this effect from the intro set. */
 	Voice_PreloadEffect(24);
-	s_battleVoiceHouse = houseID;
 }
 #else
 /**
@@ -449,10 +475,14 @@ void Voice_UnloadVoices(void)
 	DSP_FreeSample(s_onDemandVoice);
 	s_onDemandVoice = NULL;
 	s_battleVoiceHouse = HOUSE_INVALID;
+	s_battleSpeechReady = false;
 #endif
 	for (voice = 0; voice < NUM_VOICES; voice++) {
 		Voice_UnloadVoice(voice);
 	}
+#ifdef ATARI_ST_ONLY
+	AtariPack_UnloadAudio();
+#endif
 }
 
 /**
@@ -522,7 +552,11 @@ void Sound_Output_Feedback(uint16 index)
 		return;
 	}
 
-	if (g_enableVoices == 0 || g_gameConfig.sounds == 0) {
+	if (g_enableVoices == 0 || g_gameConfig.sounds == 0
+#ifdef ATARI_ST_ONLY
+	    || (s_battleVoiceHouse != HOUSE_INVALID && !s_battleSpeechReady)
+#endif
+	) {
 		Driver_Sound_Play(g_feedback[index].soundId, 0xFF);
 
 		g_viewportMessageText = String_Get_ByIndex(g_feedback[index].messageId);
@@ -588,7 +622,7 @@ static void *Sound_LoadVoc(const char *filename, uint32 *retFileSize)
 #ifdef ATARI_ST_ONLY
 	*retFileSize = 0;
 	if (filename == NULL || g_driverVoice->index == 0xFFFF) return NULL;
-	return DSP_LoadInstalled(filename, retFileSize);
+	return DSP_LoadInstalled(filename, retFileSize, s_battleVoiceHouse != HOUSE_INVALID);
 #else
 	const void *loaded;
 	void *res;

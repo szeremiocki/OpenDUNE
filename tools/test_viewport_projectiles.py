@@ -37,7 +37,8 @@ class ViewportProjectileTest(unittest.TestCase):
 """ + cached[cached.index("\npresent:"):]
         functions = inactive_display_list() + "\n".join(function(gui, name) for name in (
             "GUI_FreeViewportSpriteCache", "GUI_ViewportSpriteMaskSlot",
-            "GUI_InitViewportSpriteCache", "GUI_ViewportDecodeLayer",
+            "GUI_InitViewportSpriteMasks", "GUI_InitViewportSpriteCache", "GUI_ViewportDecodeLayer",
+            "GUI_ViewportPrepareLayer",
             "GUI_ViewportResidentSpriteID", "GUI_InitViewportResidentSprites",
             "GUI_ViewportCpuRocketBounds", "GUI_CompileViewportCpuBullets",
             "GUI_InitViewportCpuResidents", "GUI_ViewportSubmitCpuBullet",

@@ -23,6 +23,7 @@
 #include "pool/structure.h"
 #include "scenario.h"
 #include "sprites.h"
+#include "video/atari_shapes.h"
 #include "structure.h"
 #include "team.h"
 #include "timer.h"
@@ -688,9 +689,20 @@ void Map_UpdateSprite(uint16 spriteID, tile32 position, int16 offsetX, int16 off
 	int16 trimLeft = 0, trimTop = 0, trimRight, trimBottom;
 
 	if (spriteID == 0 || (position.x == 0 && position.y == 0)) return;
-	assert(g_sprites[spriteID] != NULL);
-	width = Sprite_GetWidth(g_sprites[spriteID]);
-	height = Sprite_GetHeight(g_sprites[spriteID]);
+#ifdef ATARI_ST_ONLY
+	if (AtariBattleSprites_Contains(spriteID)) {
+		const uint8 *record = AtariBattleSprites_Record(spriteID);
+		/* Scenario setup can invalidate units before Game_Prepare mounts the bank. */
+		if (record == NULL) return;
+		width = record[0];
+		height = record[1];
+	} else
+#endif
+	{
+		assert(g_sprites[spriteID] != NULL);
+		width = Sprite_GetWidth(g_sprites[spriteID]);
+		height = Sprite_GetHeight(g_sprites[spriteID]);
+	}
 	assert(width != 0 && height != 0);
 	trimRight = width;
 	trimBottom = height;

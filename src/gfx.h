@@ -63,16 +63,23 @@ extern uint16 GFX_Screen_GetSize_ByIndex(Screen screenID);
 
 #define GFX_Screen_GetActive() GFX_Screen_Get_ByIndex(SCREEN_ACTIVE)
 
-extern void GFX_DrawTile(uint16 spriteID, uint16 x, uint16 y, uint8 houseID);
 extern void GFX_Init_TilesInfo(uint16 widthSize, uint16 heightSize);
+#ifndef ATARI_ST_ONLY
+extern void GFX_DrawTile(uint16 spriteID, uint16 x, uint16 y, uint8 houseID);
 extern void GFX_Init_DecodedTiles(uint32 tilesDataLength);
 extern void GFX_FreeDecodedTiles(void);
+extern void GFX_InvalidateTileLut(void);
+#endif
 #ifdef TOS
+#if defined(ATARI_ST_ONLY) && !defined(ATARI_WSA_INSTALLER)
+extern bool GFX_LoadPlanarTiles(uint32 iconMapWords);
+#else
 /* Stable tile/house slots are allocated at load and filled on first draw. */
 extern void GFX_InitPlanarTiles(uint32 tilesDataLength, const uint8 *palette);
 extern void GFX_ClassifyPlanarBuildingTiles(uint32 iconMapWords);
 extern void GFX_InitPlanarRockArtwork(uint32 iconMapWords);
 extern void GFX_InitPlanarSandArtwork(uint32 iconMapWords);
+#endif
 extern void GFX_FreePlanarTiles(void);
 extern bool GFX_PlanarTilesReady(void);
 extern void GFX_InvalidateViewportProtection(uint16 packed);
@@ -107,7 +114,6 @@ extern void GFX_DrawPlanarSelectionTile(uint16 tileID, uint16 overlayID, uint16 
 #define GFX_TILE_SIZE_STATS
 extern void GFX_Report_TilesInfo(uint32 tilesDataLength);
 #endif
-extern void GFX_InvalidateTileLut(void);
 extern void GFX_PutPixel(uint16 x, uint16 y, uint8 colour);
 extern void GFX_Screen_Copy2(int16 xSrc, int16 ySrc, int16 xDst, int16 yDst, int16 width, int16 height, Screen screenSrc, Screen screenDst, bool skipNull);
 extern void GFX_Screen_Copy(int16 xSrc, int16 ySrc, int16 xDst, int16 yDst, int16 width, int16 height, Screen screenSrc, Screen screenDst);

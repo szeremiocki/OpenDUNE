@@ -17,6 +17,7 @@
 #include "audio/sound.h"
 #include "config.h"
 #include "file.h"
+#include "atari_pack.h"
 #include "gfx.h"
 #include "gui/font.h"
 #include "gui/glyph.h"
@@ -1511,8 +1512,14 @@ void GameLoop_GameEndAnimation(void)
 static bool GameLoop_HasInstalledLogo(const char *filename)
 {
 	char name[13];
+	bool mono = Video_Atari_Mono();
+	AtariAsset asset;
 
-	return AtariCPS_Name(filename, Video_Atari_Mono(), name) && File_Exists_Personal(name);
+	if (!AtariCPS_Name(filename, mono, name)) return false;
+	asset = AtariAsset_Open(name, mono);
+	if (asset == ATARI_ASSET_INVALID) return false;
+	AtariAsset_Close(asset);
+	return true;
 }
 
 static void GameLoop_PresentPlanarLogo(const char *filename, const uint8 westwoodPalette[768])

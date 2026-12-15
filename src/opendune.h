@@ -61,6 +61,9 @@ extern void *g_readBuffer;
 extern uint32 g_readBufferSize;
 
 extern void Game_Prepare(void);
+#ifdef ATARI_ST_ONLY
+extern void Game_PrepareBattleGraphics(void);
+#endif
 extern void Game_Init(void);
 extern void Game_LoadScenario(uint8 houseID, uint16 scenarioID);
 extern void GameLoop_Uninit(void);

@@ -112,10 +112,16 @@ static const struct { const char *name; } g_table_houseInfo[] = {{"Atreides"}, {
 static int g_playerHouseID;
 static bool mono, paletteLit, backgroundLit, present, mapped, paletteRead;
 static int g_palette1[768], g_palette2[768], directLoads, fades, dims, previews, mouseDepth;
+static int animation, framePrepares, frameFrees, animationFrees;
+static uint16 choice;
 #define Video_Atari_Mono() mono
 #define Video_Atari_CursorDirect() true
 #define Sprites_UnloadTiles() ((void)0)
 #define File_Exists(...) true
+#define FILE_TRACE_BEGIN(scene) ((void)0)
+#define FILE_TRACE_END() ((void)0)
+#define ATARI_PACK_ADD(mask) ((void)0)
+#define ATARI_PACK_END() ((void)0)
 #define GUI_Widget_Viewport_ReleaseCursor() ((void)0)
 static int File_ReadBlockFile(const char *name, int *dst, int size) {
     assert(!strcmp(name, g_playerHouseID == HOUSE_MERCENARY ? "BENE.PAL" : "IBM.PAL"));
@@ -125,8 +131,9 @@ static int File_ReadBlockFile(const char *name, int *dst, int size) {
 }
 #define GUI_Mouse_Hide_Safe() (++mouseDepth)
 #define GUI_Mouse_Show_Safe() (--mouseDepth)
-#define GUI_Mentat_PreparePlanarFrames() ((void)0)
-#define GUI_Mentat_FreePlanarFrames() ((void)0)
+#define GUI_Mentat_PreparePlanarFrames() (++framePrepares)
+#define GUI_Mentat_FreePlanarFrames() (++frameFrees)
+#define WSA_Unload(wsa) (assert((wsa) == &animation), ++animationFrees)
 #define GUI_Widget_PrepareSpriteDraws(...) ((void)0)
 #define GUI_Widget_FreeSpriteDraws() ((void)0)
 #define GUI_Widget_HandleEvents(...) 0x8001
@@ -169,7 +176,12 @@ static void Video_Atari_PresentLeave(void) {
     present = false;
 }
 static uint16 GUI_Mentat_LoopInternal(const char *wsaFilename, char *pictureDetails,
-    char *text, bool loopAnimation, Widget *w, bool *installedOK, bool fadeIn) {
+    char *text, bool loopAnimation, Widget *w, bool *installedOK, bool fadeIn, void **retainedWSA) {
+    if (wsaFilename == NULL) {
+        assert(w != NULL && !fadeIn && retainedWSA && *retainedWSA == &animation);
+        assert(framePrepares == 1 && frameFrees == 0 && animationFrees == 0);
+        return choice;
+    }
     assert(fadeIn == !mono && directLoads == 1);
     if (fadeIn) {
         assert(present && mapped && !paletteLit && fades == 0 && previews == 0);
@@ -180,6 +192,10 @@ static uint16 GUI_Mentat_LoopInternal(const char *wsaFilename, char *pictureDeta
     } else {
         assert(paletteLit && previews == 1 && mouseDepth == 0);
     }
+    if (retainedWSA != NULL) {
+        assert(*retainedWSA == NULL);
+        *retainedWSA = &animation;
+    }
     return 0;
 }
 static bool GUI_Mentat_PresentInstalledStill(const char *filename) {
@@ -187,7 +203,10 @@ static bool GUI_Mentat_PresentInstalledStill(const char *filename) {
     previews++;
     return true;
 }
-""" + function(source, "GUI_Mentat_BeginPlanarRoom") + function(source, "GUI_Mentat_Show") + r"""
+""" + "\n".join(function(source, name) for name in (
+            "GUI_Mentat_BeginPlanarRoom", "GUI_Mentat_ShowInternal", "GUI_Mentat_Show",
+            "GUI_Mentat_ShowHouseNarration", "GUI_Mentat_ChooseHouse",
+        )) + r"""
 int main(void) {
     for (int mode = 0; mode < 2; mode++) {
         for (int house = 0; house < 2; house++) {
@@ -196,7 +215,17 @@ int main(void) {
             paletteLit = true; /* Includes Repeat, starting with the previous room visible. */
             present = mapped = paletteRead = false;
             directLoads = fades = dims = previews = mouseDepth = 0;
-            GUI_Mentat_Show(NULL, "TEST.WSA", NULL);
+            framePrepares = frameFrees = animationFrees = 0;
+            if (house == HOUSE_MERCENARY) {
+                choice = 0x8001 + mode;
+                void *wsa = GUI_Mentat_ShowHouseNarration(NULL, "TEST.WSA");
+                assert(wsa == &animation && frameFrees == 0);
+                assert(GUI_Mentat_ChooseHouse(wsa, (Widget *)&animation) == choice);
+                assert(animationFrees == 1);
+            } else {
+                GUI_Mentat_Show(NULL, "TEST.WSA", NULL);
+            }
+            assert(framePrepares == 1 && frameFrees == 1);
             assert(directLoads == 1 && fades == 1 && dims == !mono && previews == mono && paletteLit);
             assert(backgroundLit == mono && mapped == !mono);
             assert(!present && mouseDepth == 0);
@@ -745,10 +774,13 @@ static bool AtariCPS_Name(const char *source, bool isMono, char name[13]) {
     strcpy(name, mono ? "AND.PME" : "AND.PCE");
     return true;
 }
-static bool File_Exists_Personal(const char *name) {
-    assert(!strcmp(name, mono ? "AND.PME" : "AND.PCE"));
-    return installed;
+typedef int AtariAsset;
+#define ATARI_ASSET_INVALID (-1)
+static AtariAsset AtariAsset_Open(const char *name, bool isMono) {
+    assert(isMono == mono && !strcmp(name, mono ? "AND.PME" : "AND.PCE"));
+    return installed ? 1 : ATARI_ASSET_INVALID;
 }
+static void AtariAsset_Close(AtariAsset asset) { assert(asset == 1); }
 static bool File_Exists(const char *name) { assert(!strcmp(name, "AND.ENG")); return original; }
 static bool AtariCPS_ReadPalette(const char *name, uint8 *palette) {
     assert(!strcmp(name, "AND.ENG") && !writing && palette[0] == 12);
@@ -925,6 +957,7 @@ void Video_Atari_PublishNativeRect(const uint16 *, const uint16 *,
 #define Video_Atari_RestoreTileCursor() ((void)0)
 enum { MCH_ST, MCH_STE, MCH_MEGA_STE, MCH_TT, MCH_FALCON };
 static int s_machine_type = MCH_STE;
+uint16 g_viewportColumns = 15;
 static bool s_presentMode, s_screen_needrepaint, s_minimapPaletteChanged;
 static unsigned s_paletteGeneration;
 #define s_palette4BitMap pens

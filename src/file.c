@@ -5,6 +5,7 @@
 #endif /* OSX */
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdint.h>
 #include <string.h>
 #include <sys/stat.h>
 #ifdef ATARI_LIBCMINI
@@ -24,6 +25,8 @@
 #include "os/readdir.h"
 
 #include "file.h"
+#include "atari_pack.h"
+#include <limits.h>
 
 #include "config.h"
 #include "inifile.h"
@@ -157,10 +160,44 @@ File_MakeCompleteFilename(char *buf, size_t len, enum SearchDirectory dir, const
 	}
 }
 
-/**
- * Open a file from the data/ directory
- */
-FILE *fopendatadir(enum SearchDirectory dir, const char *name, const char *mode)
+#if defined(ATARI_ASSET_TRACE) && defined(ATARI_LIBCMINI)
+static const char *s_traceScene = "startup";
+static long s_traceFile = -2;
+
+const char *File_TraceScene(const char *scene)
+{
+	const char *previous = s_traceScene;
+	s_traceScene = scene;
+	return previous;
+}
+
+static void File_Trace(const char *operation, enum SearchDirectory dir, const char *name,
+                       const char *pack, bool success)
+{
+	static const char *const directories[] = {"absolute", "data", "campaign", "personal"};
+	char line[600];
+	int length;
+
+	if (s_traceFile == -2) {
+		s_traceFile = Fcreate("ASSETTRC.LOG", 0);
+		if (s_traceFile < 0) (void)Cconws("Cannot create ASSETTRC.LOG\r\n");
+	}
+	if (s_traceFile < 0) return;
+
+	length = snprintf(line, sizeof(line), "%s\t%s\t%s\t%s\t%.255s\t%.255s\r\n",
+	    s_traceScene, operation, success ? "ok" : "miss", directories[dir],
+	    name, pack != NULL ? pack : "-");
+	if (length < 0 || (size_t)length >= sizeof(line) ||
+	    Fwrite((short)s_traceFile, length, line) != length) {
+		Fclose((short)s_traceFile);
+		s_traceFile = -1;
+		(void)Cconws("Cannot write ASSETTRC.LOG\r\n");
+	}
+}
+#endif
+
+/* Bypass direct-open tracing when resolving a logical file or PAK member. */
+static FILE *File_OpenLoose(enum SearchDirectory dir, const char *name, const char *mode)
 {
 	char filenameComplete[1024];
 	FileInfo *fileInfo;
@@ -187,6 +224,16 @@ FILE *fopendatadir(enum SearchDirectory dir, const char *name, const char *mode)
 		File_MakeCompleteFilename(filenameComplete, sizeof(filenameComplete), dir, name, CONVERT_TO_LOWERCASE);
 		return fopen(filenameComplete, mode);
 	}
+}
+
+/** Open a loose file from the requested directory. */
+FILE *fopendatadir(enum SearchDirectory dir, const char *name, const char *mode)
+{
+	FILE *file = File_OpenLoose(dir, name, mode);
+#if defined(ATARI_ASSET_TRACE) && defined(ATARI_LIBCMINI)
+	if (mode[0] == 'r') File_Trace("direct", dir, name, NULL, file != NULL);
+#endif
+	return file;
 }
 
 /**
@@ -253,17 +300,17 @@ static FileInfo *FileInfo_Find_ByName(const char *filename, FileInfo **pakInfo)
 }
 
 #ifdef ATARI_WSA_INSTALLER
-bool File_ForEachGlobalAsset(bool (*visit)(const char *name, void *context), void *context)
+bool File_ForEachGlobalAsset(bool (*visit)(const char *name, const char *pak, void *context), void *context)
 {
 	FileInfoLinkedElem *loose;
 	PakFileInfoLinkedElem *packed;
 	for (loose = s_files_in_root; loose != NULL; loose = loose->next) {
 		if (FileInfo_Find_ByName(loose->info.filename, NULL) == &loose->info &&
-		    !visit(loose->info.filename, context)) return false;
+		    !visit(loose->info.filename, NULL, context)) return false;
 	}
 	for (packed = s_files_in_pak; packed != NULL; packed = packed->next) {
 		if (FileInfo_Find_ByName(packed->info.filename, NULL) == &packed->info &&
-		    !visit(packed->info.filename, context)) return false;
+		    !visit(packed->info.filename, packed->pak->filename, context)) return false;
 	}
 	return true;
 }
@@ -276,22 +323,201 @@ bool File_ForEachGlobalAsset(bool (*visit)(const char *name, void *context), voi
  * @param mode The mode to open the file in. Bit 1 means reading, bit 2 means writing.
  * @return An index value refering to the opened file, or FILE_INVALID.
  */
+#ifdef ATARI_ST_ONLY
+/* Payloads followed by fixed-width entries and an APK1 footer (LE integers). */
+typedef struct AtariPackEntry {
+	char name[13];
+	uint8 disk[8];
+} AtariPackEntry;
+
+enum { PACK_COLOUR, PACK_MONO, PACK_NEUTRAL, PACK_MODES, PACK_MAX_ENTRIES = 1024 };
+static const char *const s_packNames[] = {
+	"INTRO", "MENU", "MENTAT", "BATTLE", "FINAL", "COMMON", "AUDIO",
+	"BTSFX", "BTSVA", "BTSVH", "BTSVO", "BTSVF", "BTSVG"
+};
+
+static void AtariPack_Name(char name[13], unsigned group, unsigned mode, const char *ext)
+{
+	snprintf(name, 13, "%s%c.%s", s_packNames[group], "CMX"[mode], ext);
+}
+#endif
+
+#if defined(ATARI_ST_ONLY) && !defined(ATARI_WSA_INSTALLER)
+typedef struct AtariPackIndex {
+	AtariPackEntry *entries;
+	unsigned count;
+	bool checked;
+} AtariPackIndex;
+static AtariPackIndex s_prepared[ATARI_PACK_BATTLE_SFX][PACK_MODES];
+static unsigned s_packMask;
+typedef struct AtariResidentAudio {
+	uint8 *bank;
+	uint32 payloadSize;
+	unsigned count;
+} AtariResidentAudio;
+static AtariResidentAudio s_battleSfx, s_battleSpeech;
+
+static bool AtariPack_Directory(const uint8 footer[8], long size, unsigned *count, long *start)
+{
+	uint32 n = READ_LE_UINT32(footer + 4);
+	if (memcmp(footer, "APK1", 4) != 0 || n > PACK_MAX_ENTRIES) return false;
+	*count = n;
+	*start = size - 8 - (long)n * (long)sizeof(AtariPackEntry);
+	return *start >= 0;
+}
+
+static bool AtariPack_ValidEntry(const AtariPackEntry *entry, uint32 limit)
+{
+	uint32 offset = READ_LE_UINT32(entry->disk), length = READ_LE_UINT32(entry->disk + 4);
+	return memchr(entry->name, '\0', sizeof(entry->name)) != NULL &&
+	    offset <= limit && length != 0 && length <= limit - offset;
+}
+
+bool AtariPack_LoadAudio(unsigned group)
+{
+	char name[13];
+	const bool effects = group == ATARI_PACK_BATTLE_SFX;
+	AtariResidentAudio *audio = effects ? &s_battleSfx : &s_battleSpeech;
+	const char *kind = effects ? "effects" : "speech";
+	FILE *fp;
+	uint8 footer[8], *bank = NULL;
+	const AtariPackEntry *entries;
+	long size, start;
+	unsigned count;
+
+	if (audio->bank != NULL) return true;
+	AtariPack_Name(name, group, PACK_NEUTRAL, "PAK");
+	fp = File_OpenLoose(SEARCHDIR_PERSONAL_DATA_DIR, name, "rb");
+	if (fp == NULL) goto fail;
+	if (fseek(fp, 0, SEEK_END) != 0 || (size = ftell(fp)) < 8 ||
+	    fseek(fp, -8, SEEK_END) != 0 || fread(footer, 1, 8, fp) != 8 ||
+	    !AtariPack_Directory(footer, size, &count, &start) || count == 0) goto fail;
+	bank = malloc(size);
+	if (bank == NULL) {
+		Warning("Not enough ST RAM for resident %s (%lu bytes); battle PCM %s disabled.\n",
+		    name, (unsigned long)size, kind);
+		fclose(fp);
+		return false;
+	}
+	if (fseek(fp, 0, SEEK_SET) != 0 || fread(bank, 1, size, fp) != (size_t)size ||
+	    memcmp(bank + size - 8, footer, 8) != 0) goto fail;
+	entries = (const AtariPackEntry *)(bank + start);
+	for (unsigned i = 0; i < count; i++) {
+		if (!AtariPack_ValidEntry(&entries[i], start) || (entries[i].disk[0] & 1) != 0) goto fail;
+	}
+	fclose(fp);
+	*audio = (AtariResidentAudio){bank, start, count};
+#if defined(ATARI_ASSET_TRACE) && defined(ATARI_LIBCMINI)
+	File_Trace("resident", SEARCHDIR_PERSONAL_DATA_DIR, name, NULL, true);
+#endif
+	return true;
+fail:
+	if (fp != NULL) fclose(fp);
+	free(bank);
+	Warning("Cannot load resident %s; battle PCM %s disabled.\n", name, kind);
+	return false;
+}
+
+void AtariPack_UnloadAudio(void)
+{
+	free(s_battleSpeech.bank);
+	free(s_battleSfx.bank);
+	s_battleSpeech = (AtariResidentAudio){0};
+	s_battleSfx = (AtariResidentAudio){0};
+}
+
+static uint8 *AtariPack_FindResidentAudio(const AtariResidentAudio *audio, const char *name, uint32 *length)
+{
+	if (audio->bank == NULL) return NULL;
+	const AtariPackEntry *entries = (const AtariPackEntry *)(audio->bank + audio->payloadSize);
+	for (unsigned i = 0; i < audio->count; i++) {
+		const AtariPackEntry *entry = &entries[i];
+		if (strcasecmp(entry->name, name) != 0) continue;
+		*length = READ_LE_UINT32(entry->disk + 4);
+		return audio->bank + READ_LE_UINT32(entry->disk);
+	}
+	return NULL;
+}
+
+uint8 *AtariPack_FindAudio(const char *name, uint32 *length)
+{
+	uint8 *sample = AtariPack_FindResidentAudio(&s_battleSfx, name, length);
+	return sample != NULL ? sample : AtariPack_FindResidentAudio(&s_battleSpeech, name, length);
+}
+
+bool AtariPack_OwnsAudio(const void *sample)
+{
+	return (s_battleSfx.bank != NULL &&
+	    (uintptr_t)sample - (uintptr_t)s_battleSfx.bank < s_battleSfx.payloadSize) ||
+	    (s_battleSpeech.bank != NULL &&
+	    (uintptr_t)sample - (uintptr_t)s_battleSpeech.bank < s_battleSpeech.payloadSize);
+}
+
+unsigned AtariPack_Select(unsigned mask)
+{
+	unsigned previous = s_packMask;
+	unsigned leaving = previous & ~mask;
+	s_packMask = mask;
+	for (unsigned group = 0; group < ATARI_PACK_BATTLE_SFX; group++) {
+		if (!(leaving & ATARI_PACK_BIT(group))) continue;
+		for (unsigned mode = 0; mode < PACK_MODES; mode++) {
+			AtariPackIndex *index = &s_prepared[group][mode];
+			free(index->entries);
+			*index = (AtariPackIndex){0};
+		}
+	}
+	return previous;
+}
+
+unsigned AtariPack_Add(unsigned mask) { return AtariPack_Select(s_packMask | mask); }
+
+static void AtariPack_ReadIndex(AtariPackIndex *index, const char *name)
+{
+	FILE *fp = File_OpenLoose(SEARCHDIR_PERSONAL_DATA_DIR, name, "rb");
+	AtariPackEntry *entries = NULL;
+	uint8 footer[8];
+	long size, start;
+	unsigned count;
+
+	index->checked = true;
+	if (fp == NULL) return;
+	if (fseek(fp, 0, SEEK_END) != 0 || (size = ftell(fp)) < 8 ||
+	    fseek(fp, -8, SEEK_END) != 0 || fread(footer, 1, 8, fp) != 8 ||
+	    !AtariPack_Directory(footer, size, &count, &start) || fseek(fp, start, SEEK_SET) != 0) goto fail;
+	if (count == 0) { fclose(fp); return; }
+	entries = malloc(count * sizeof(*entries));
+	if (entries == NULL || fread(entries, sizeof(*entries), count, fp) != count) goto fail;
+	for (unsigned i = 0; i < count; i++) {
+		if (!AtariPack_ValidEntry(&entries[i], start)) goto fail;
+	}
+	index->entries = entries;
+	index->count = count;
+	fclose(fp);
+	return;
+fail:
+	Warning("Cannot load prepared pack index %s\n", name);
+	free(entries);
+	fclose(fp);
+}
+#endif
+
+static uint8 File_FindFreeSlot(void)
+{
+	for (uint8 slot = 0; slot < FILE_MAX; slot++)
+		if (s_file[slot].fp == NULL) return slot;
+	Warning("Limit of %d open files reached.\n", FILE_MAX);
+	return FILE_INVALID;
+}
+
 static uint8 _File_Open(enum SearchDirectory dir, const char *filename, uint8 mode)
 {
-	uint8 fileIndex;
 	FileInfo *fileInfo;
 	FileInfo *pakInfo = NULL;
+	uint8 fileIndex;
 
 	if ((mode & FILE_MODE_READ_WRITE) == 0) return FILE_INVALID;
-
-	/* Find a free spot in our limited array */
-	for (fileIndex = 0; fileIndex < FILE_MAX; fileIndex++) {
-		if (s_file[fileIndex].fp == NULL) break;
-	}
-	if (fileIndex >= FILE_MAX) {
-		Warning("Limit of %d open files reached.\n", FILE_MAX);
-		return FILE_INVALID;
-	}
+	fileIndex = File_FindFreeSlot();
+	if (fileIndex == FILE_INVALID) return FILE_INVALID;
 
 	if(mode == FILE_MODE_READ && dir != SEARCHDIR_PERSONAL_DATA_DIR) {
 		/* Look in PAK only for READ only files, and not Personnal files */
@@ -299,7 +525,7 @@ static uint8 _File_Open(enum SearchDirectory dir, const char *filename, uint8 mo
 		if (fileInfo == NULL) return FILE_INVALID;
 		if (pakInfo == NULL) {
 			/* Check if we can find the file outside any PAK file */
-			s_file[fileIndex].fp = fopendatadir(dir, filename, "rb");
+			s_file[fileIndex].fp = File_OpenLoose(dir, filename, "rb");
 			if (s_file[fileIndex].fp == NULL) return FILE_INVALID;
 
 			s_file[fileIndex].start    = 0;
@@ -311,7 +537,7 @@ static uint8 _File_Open(enum SearchDirectory dir, const char *filename, uint8 mo
 			/* file is found in PAK */
 			if (pakInfo != s_currentPakInfo) {
 				if (s_currentPakFp != NULL) fclose(s_currentPakFp);
-				s_currentPakFp = fopendatadir(dir, pakInfo->filename, "rb");
+				s_currentPakFp = File_OpenLoose(dir, pakInfo->filename, "rb");
 				s_currentPakInfo = pakInfo;
 			}
 			s_file[fileIndex].fp = s_currentPakFp;
@@ -329,7 +555,7 @@ static uint8 _File_Open(enum SearchDirectory dir, const char *filename, uint8 mo
 	}
 
 	/* Check if we can find the file outside any PAK file */
-	s_file[fileIndex].fp = fopendatadir(dir, filename, (mode == FILE_MODE_WRITE) ? "wb" : ((mode == FILE_MODE_READ_WRITE) ? "wb+" : "rb"));
+	s_file[fileIndex].fp = File_OpenLoose(dir, filename, (mode == FILE_MODE_WRITE) ? "wb" : ((mode == FILE_MODE_READ_WRITE) ? "wb+" : "rb"));
 	if (s_file[fileIndex].fp != NULL) {
 		s_file[fileIndex].start    = 0;
 		s_file[fileIndex].position = 0;
@@ -347,6 +573,213 @@ static uint8 _File_Open(enum SearchDirectory dir, const char *filename, uint8 mo
 	}
 	return FILE_INVALID;
 }
+
+#if defined(ATARI_ST_ONLY) && !defined(ATARI_WSA_INSTALLER)
+AtariAsset AtariAsset_Open(const char *name, bool mono)
+{
+	const char *ext = strrchr(name, '.');
+	bool audio = ext != NULL && !strcasecmp(ext, ".S6P");
+	unsigned mode = audio || (ext != NULL && !strcasecmp(ext, ".RLE"))
+	    ? PACK_NEUTRAL : mono ? PACK_MONO : PACK_COLOUR;
+	uint8 slot;
+
+	for (unsigned group = 0; group < ATARI_PACK_BATTLE_SFX; group++) {
+		AtariPackIndex *index = &s_prepared[group][mode];
+		char pack[13];
+		if (audio != (group == ATARI_PACK_AUDIO) ||
+		    (group != ATARI_PACK_COMMON && !(s_packMask & ATARI_PACK_BIT(group)))) continue;
+		AtariPack_Name(pack, group, mode, "PAK");
+		if (!index->checked) AtariPack_ReadIndex(index, pack);
+		for (unsigned i = 0; i < index->count; i++) {
+			const AtariPackEntry *entry = &index->entries[i];
+			if (strcasecmp(entry->name, name)) continue;
+			slot = File_FindFreeSlot();
+			if (slot == FILE_INVALID) return FILE_INVALID;
+			FILE *fp = File_OpenLoose(SEARCHDIR_PERSONAL_DATA_DIR, pack, "rb");
+			uint32 start = READ_LE_UINT32(entry->disk);
+			if (fp != NULL && fseek(fp, start, SEEK_SET) == 0) {
+				s_file[slot] = (File){fp, READ_LE_UINT32(entry->disk + 4), start, 0, NULL};
+#if defined(ATARI_ASSET_TRACE) && defined(ATARI_LIBCMINI)
+				File_Trace("open", SEARCHDIR_PERSONAL_DATA_DIR, name, pack, true);
+#endif
+				return slot;
+			}
+			if (fp != NULL) fclose(fp);
+			Warning("Cannot open prepared asset %s in %s\n", name, pack);
+			break;
+		}
+	}
+	slot = _File_Open(SEARCHDIR_PERSONAL_DATA_DIR, name, FILE_MODE_READ);
+#if defined(ATARI_ASSET_TRACE) && defined(ATARI_LIBCMINI)
+	File_Trace("open", SEARCHDIR_PERSONAL_DATA_DIR, name, NULL, slot != FILE_INVALID);
+#endif
+	return slot;
+}
+
+bool AtariAsset_Seek(AtariAsset file, long offset, int origin)
+{
+	File *f;
+	long base;
+	if (file >= FILE_MAX || s_file[file].fp == NULL) return false;
+	f = &s_file[file];
+	switch (origin) {
+		case SEEK_SET: base = 0; break;
+		case SEEK_CUR: base = f->position; break;
+		case SEEK_END: base = f->size; break;
+		default: return false;
+	}
+	if (offset < -base || offset > (long)f->size - base) return false;
+	base += offset;
+	if (fseek(f->fp, f->start + base, SEEK_SET) != 0) return false;
+	f->position = base;
+	return true;
+}
+#endif
+
+#if defined(ATARI_ST_ONLY) && defined(ATARI_WSA_INSTALLER)
+typedef struct AtariPackOutput {
+	AtariPackEntry *entries;
+	unsigned count, capacity;
+	bool staged;
+} AtariPackOutput;
+static AtariPackOutput s_packOutputs[ATARI_PACK_COUNT][PACK_MODES];
+static unsigned s_installPack;
+static const char s_packScratch[] = "ODASSET.$$$";
+
+static void AtariPack_WriteLE32(uint8 dst[4], uint32 value)
+{
+	for (unsigned i = 0; i < 4; i++, value >>= 8) dst[i] = value & 0xff;
+}
+
+void AtariPack_InstallGroup(unsigned group) { s_installPack = group; }
+
+FILE *AtariPack_InstallOpen(const char *name)
+{
+	(void)name;
+	return fopendatadir(SEARCHDIR_PERSONAL_DATA_DIR, s_packScratch, "wb");
+}
+
+bool AtariPack_InstallClose(const char *name, FILE *file, bool ok)
+{
+	const char *ext = strrchr(name, '.');
+	unsigned mode = PACK_NEUTRAL, group = s_installPack;
+	AtariPackOutput *out;
+	FILE *src = NULL, *dst = NULL;
+	char pack[13];
+	long size, offset;
+	uint8 buf[2048];
+
+	if (file == NULL) return false;
+	if (fclose(file) != 0) ok = false;
+	if (!ok || ext == NULL || strlen(name) >= sizeof(out->entries[0].name)) goto fail;
+	if (!strcasecmp(ext, ".S6P") && group < ATARI_PACK_BATTLE_SFX) group = ATARI_PACK_AUDIO;
+	else if (!strcasecmp(ext, ".PWM") || !strcasecmp(ext, ".CRM") || !strncasecmp(ext, ".PM", 3)) mode = PACK_MONO;
+	else if (!strcasecmp(ext, ".PWS") || !strcasecmp(ext, ".CRP") || !strncasecmp(ext, ".PC", 3)) mode = PACK_COLOUR;
+	out = &s_packOutputs[group][mode];
+	for (unsigned i = 0; i < out->count; i++)
+		if (!strcasecmp(out->entries[i].name, name)) goto fail;
+	if (out->count == PACK_MAX_ENTRIES) goto fail;
+	if (out->count == out->capacity) {
+		unsigned cap = out->capacity ? out->capacity * 2 : 16;
+		AtariPackEntry *entries = realloc(out->entries, cap * sizeof(*entries));
+		if (entries == NULL) goto fail;
+		out->entries = entries;
+		out->capacity = cap;
+	}
+	AtariPack_Name(pack, group, mode, "NEW");
+	src = fopendatadir(SEARCHDIR_PERSONAL_DATA_DIR, s_packScratch, "rb");
+	if (src == NULL || fseek(src, 0, SEEK_END) != 0 || (size = ftell(src)) <= 0 ||
+	    fseek(src, 0, SEEK_SET) != 0) goto fail;
+	dst = fopendatadir(SEARCHDIR_PERSONAL_DATA_DIR, pack, out->staged ? "ab" : "wb");
+	if (dst == NULL) goto fail;
+	out->staged = true;
+	if (fseek(dst, 0, SEEK_END) != 0 || (offset = ftell(dst)) < 0 || size > LONG_MAX - offset) goto fail;
+	for (long left = size; left != 0;) {
+		size_t chunk = left > (long)sizeof(buf) ? sizeof(buf) : (size_t)left;
+		if (fread(buf, 1, chunk, src) != chunk || fwrite(buf, 1, chunk, dst) != chunk) goto fail;
+		left -= chunk;
+	}
+	ok = fclose(dst) == 0;
+	dst = NULL;
+	if (!ok) goto fail;
+	AtariPackEntry *entry = &out->entries[out->count++];
+	memset(entry, 0, sizeof(*entry));
+	strcpy(entry->name, name);
+	AtariPack_WriteLE32(entry->disk, offset);
+	AtariPack_WriteLE32(entry->disk + 4, size);
+	fclose(src);
+	File_Delete_Personal(s_packScratch);
+	return true;
+fail:
+	if (dst != NULL) fclose(dst);
+	if (src != NULL) fclose(src);
+	File_Delete_Personal(s_packScratch);
+	Warning("Cannot stage prepared asset %s\n", name);
+	return false;
+}
+
+static bool AtariPack_Publish(unsigned group, unsigned mode)
+{
+	char stage[13], name[13], backup[13], a[1024], b[1024], c[1024];
+	bool saved;
+	AtariPack_Name(stage, group, mode, "NEW");
+	AtariPack_Name(name, group, mode, "PAK");
+	AtariPack_Name(backup, group, mode, "BAK");
+	File_MakeCompleteFilename(a, sizeof(a), SEARCHDIR_PERSONAL_DATA_DIR, stage, NO_CONVERT);
+	File_MakeCompleteFilename(b, sizeof(b), SEARCHDIR_PERSONAL_DATA_DIR, name, NO_CONVERT);
+	File_MakeCompleteFilename(c, sizeof(c), SEARCHDIR_PERSONAL_DATA_DIR, backup, NO_CONVERT);
+	/* Never discard a backup from a previously interrupted publish. */
+	struct stat info;
+	if (stat(c, &info) == 0) return false;
+	saved = stat(b, &info) == 0;
+	if (saved && rename(b, c) != 0) return false;
+	if (rename(a, b) != 0) {
+		if (saved && rename(c, b) != 0) Warning("Restore %s from %s\n", name, backup);
+		return false;
+	}
+	if (saved && unlink(c) != 0) Warning("Cannot remove pack backup %s\n", backup);
+	return true;
+}
+
+bool AtariPack_InstallFinish(bool publish)
+{
+	bool ok = true;
+	/* Finish every staged index before replacing any installed pack. */
+	for (unsigned group = 0; publish && ok && group < ATARI_PACK_COUNT; group++) {
+		for (unsigned mode = 0; ok && mode < PACK_MODES; mode++) {
+			AtariPackOutput *out = &s_packOutputs[group][mode];
+			char name[13];
+			uint8 footer[8] = {'A', 'P', 'K', '1'};
+			if (!out->staged) continue;
+			AtariPack_Name(name, group, mode, "NEW");
+			FILE *fp = fopendatadir(SEARCHDIR_PERSONAL_DATA_DIR, name, "ab");
+			if (fp == NULL) { ok = false; break; }
+			AtariPack_WriteLE32(footer + 4, out->count);
+			ok = fwrite(out->entries, sizeof(*out->entries), out->count, fp) == out->count &&
+			     fwrite(footer, 1, sizeof(footer), fp) == sizeof(footer);
+			if (fclose(fp) != 0) ok = false;
+		}
+	}
+	for (unsigned group = 0; group < ATARI_PACK_COUNT; group++) {
+		for (unsigned mode = 0; mode < PACK_MODES; mode++) {
+			AtariPackOutput *out = &s_packOutputs[group][mode];
+			if (out->staged) {
+				char name[13];
+				AtariPack_Name(name, group, mode, "NEW");
+				if (publish && ok && !AtariPack_Publish(group, mode)) {
+					Warning("Cannot publish prepared pack %s\n", name);
+					ok = false;
+				}
+				File_Delete_Personal(name);
+			}
+			free(out->entries);
+			*out = (AtariPackOutput){0};
+		}
+	}
+	return ok;
+}
+#endif
+
 
 /**
  * Memorize a file from the data/ directory.
@@ -656,6 +1089,18 @@ bool File_Init(void)
  */
 void File_Uninit(void)
 {
+#if defined(ATARI_ST_ONLY) && !defined(ATARI_WSA_INSTALLER)
+	AtariPack_Select(0);
+	for (unsigned mode = 0; mode < PACK_MODES; mode++) {
+		AtariPackIndex *index = &s_prepared[ATARI_PACK_COMMON][mode];
+		free(index->entries);
+		*index = (AtariPackIndex){0};
+	}
+#endif
+#if defined(ATARI_ASSET_TRACE) && defined(ATARI_LIBCMINI)
+	if (s_traceFile >= 0) Fclose((short)s_traceFile);
+	s_traceFile = -1;
+#endif
 	if (s_currentPakFp != NULL) fclose(s_currentPakFp);
 	s_currentPakFp = NULL;
 	s_currentPakInfo = NULL;
@@ -716,6 +1161,13 @@ uint8 File_Open_Ex(enum SearchDirectory dir, const char *filename, uint8 mode)
 	uint8 res;
 
 	res = _File_Open(dir, filename, mode);
+
+#if defined(ATARI_ASSET_TRACE) && defined(ATARI_LIBCMINI)
+	if (mode == FILE_MODE_READ) {
+		const FileInfo *pack = res != FILE_INVALID ? s_file[res].pakInfo : NULL;
+		File_Trace("open", dir, filename, pack != NULL ? pack->filename : NULL, res != FILE_INVALID);
+	}
+#endif
 
 	if (res == FILE_INVALID) {
 		if(dir == SEARCHDIR_PERSONAL_DATA_DIR) {

@@ -53,10 +53,44 @@ Choose `C` for colour (`.PWS`), `M` for mono (`.PWM`), or `B` for both.
 Enter selects only the current display mode. The installer prepares
 loose and archived WSAs, CPS artwork, and credits pictures for the selected mode(s), showing
 progress for each asset. It also converts loose and archived VOC samples to `.S6P` once,
-shared by both display modes. It leaves artwork for unselected modes untouched. The output goes to
-`SAVES` by default, or the `savedir` set in `opendune.ini`. Press Esc or
-Ctrl+C to stop after the current cache file; completed caches are kept.
-Detailed diagnostics go to `INSTALL.LOG` in the current directory.
+shared by both display modes. The output goes to `SAVES` by default, or
+the `savedir` set in `opendune.ini`. Detailed diagnostics go to `INSTALL.LOG`.
+
+The dedicated ST/STE installer writes `INTRO`, `MENU`, `MENTAT` (including
+Factory), `BATTLE`, `FINAL` (campaign and credits), and `COMMON` packs.
+Archive names end in `C.PAK` for colour, `M.PAK` for mono, and `X.PAK`
+for mode-independent data, including `AUDIOX.PAK` for shared PCM.
+On battle entry the ST-only game first loads shared effects from `BTSFXX.PAK`,
+then tries to load one speech pack into a separate ST RAM buffer:
+`BTSVAX.PAK`, `BTSVHX.PAK`, or `BTSVOX.PAK` for English (by house),
+`BTSVFX.PAK` for French, or `BTSVGX.PAK` for German. These packs split the
+battle preload subset and include the available language and house variants.
+If speech cannot load, battle effects remain available and alerts fall back
+to text and the configured sound driver. Battle PCM never falls back to
+loading individual files. `AUDIOX.PAK` is still used for nonbattle audio.
+On the dedicated ST/STE build, MIDI fallback uses one effect slot separate
+from music. It uses the PCM priority table even when no samples are loaded:
+repeats and equal- or lower-priority effects are dropped while the slot is busy.
+The game loads a scene index on its first request for a prepared asset and
+releases it on exit; shared indexes can stay resident. Payloads still load
+at the same call sites as before. Existing loose prepared files are a
+fallback and are not deleted; `DATA` is unchanged.
+
+Battle terrain requires the prepared `TILES.PCT` or `TILES.PMT` in its
+mode's `BATTLE` pack. The installer converts `ICON.ICN` using `ICON.MAP`,
+`IBM.PAL` and the current `dune2_enhanced` setting. Rerun the installer
+after changing these inputs or the ST-High polarity.
+
+The dedicated installer stages archives before publishing them. Esc or
+Ctrl+C stops after the current asset and leaves installed packs intact.
+Artwork packs for unselected modes are not replaced. Publishing replaces
+one archive at a time; an interrupted publish may leave a `.BAK` with
+the previous archive. Generic TOS builds continue to use loose caches.
+For pack planning, ST/STE libcmini builds compiled with `-DATARI_ASSET_TRACE`
+write `ASSETTRC.LOG` in the working directory. Each tab-separated read-open
+record contains the scene, operation (`open` or `direct`), result, search
+directory, requested filename, and source PAK (`-` for loose files or an
+unresolved open). Existence checks and archive indexing are not recorded.
 Run it in ST-High if your mono polarity differs from the default. After a successful
 pass it renames `OPENDUNE.STE` to `OPENDUNE.TOS` if the latter does not
 already exist. It will not overwrite an existing game executable.
@@ -457,15 +491,15 @@ erase/repaint interval, not all sprite flicker or raster tearing. STE6 reported
 that outline flicker was eliminated; its throughput gain also includes the
 sidebar and deferred house-remap changes.
 
-ST/STE battlefield terrain and structure tiles use permanent planar cache
-slots, decoded on first use and restored directly to visible screen memory.
-Tile mask opacity (empty/mixed/opaque) is cached during lazy decoding.
-Ground plus partial fog or an ordinary overlay uses a fixed 64-entry,
-direct-mapped composite cache (10,560 bytes including keys and opacity).
-Keys are pairs of stable tile/house slot indices, so unaffected house variants
-share composites too. Misses combine existing planar components without
-allocation or c2p; hits perform two slot-index lookups, a small hash/key check
-and one publication. Pixel/mask arrays have power-of-two strides rather than
+The dedicated ST/STE game restores terrain and structure tiles directly from
+the installer-prepared planar bank. It stores all house colours, sharing
+byte-identical variants of each tile, with masks and opacity precomputed.
+The game does not load the original packed pixels or build lazy tile slots.
+Ground plus partial fog or an ordinary overlay still uses the same fixed
+160-entry, direct-mapped composite cache (26,400 bytes excluding row indices).
+Keys are pairs of stable tile/house image indices, so identical house variants
+share composites too. Misses combine existing planar images without allocation
+or c2p. Pixel/mask arrays have power-of-two strides rather than
 requiring a general multiply for each cache-entry address.
 Ordinary overlays no longer publish ground and overlay separately.
 Cached opacity includes complementary mixed masks that form a fully opaque
@@ -688,7 +722,8 @@ shifts, and is invalidated when its image is evicted or the cache is freed.
 The directory occupies 1,280 bytes on Atari (16 bytes per record);
 insertion and eviction shift only directory records, never image pixels,
 masks, geometry plans or usage timestamps. Sprite reloads empty the directory.
-The component cache still has 64 slots; its lookup scans from slot zero.
+Generic Atari builds retain the 64-slot component cache. The ST/STE-only
+build uses one working component slot with the prepared battlefield bank.
 Hits publish the complete unit in one overlay-safe blit; the selection marker
 is not drawn separately. Entries accommodate aligned composites up to 48x48;
 oversized canvases are cropped to existing opaque bounds only on cache misses.
@@ -791,15 +826,18 @@ The native ST-Low action panel draws into the live planar screen using the
 CPU, even when the battlefield viewport uses the BLiTTER. Its existing widget
 callbacks draw planar frames, glyphs and sprites inside a sidebar scope. Wide
 mode keeps a private planar panel for widget state and does not publish it.
-There is no prepared sidebar asset bank or sidebar display-list batch.
-
-The sidebar has 82 direct sprite slots, indexed by sprite ID minus 24. Sprites
-are converted on demand through the shared planar encoder and retained until
-sidebar resources are freed. Flat pressed buttons do not remap their image.
-Stock 32x24 opaque portraits/icons (IDs 28-30 and 65-105) share a 96-byte
-all-ones compact mask. IDs 24-26 have rectangular padding masks; other IDs or
-unexpected dimensions use explicit opacity decoding. The opaque-ID contract
-assumes stock artwork; custom sprites with holes require adjusting the IDs.
+There is no sidebar display-list batch. The ST-only sidebar reads prepared
+sprites directly from SHAPES.PCS (colour) or SHAPES.PMS (mono) in the common
+pack, replacing the 82-slot lazy sprite cache. The installer uses the shared
+planar encoder and pads widths to a multiple of 16. Stock 32x24 portraits
+share a 96-byte mask, IDs 24-26 have rectangular padding masks, and other
+sprites carry explicit opacity. Flat pressed buttons remain unremapped.
+The bank also keeps each sprite's unpadded width for layout. The sidebar
+and Factory use it for the Construction Yard footprint without keeping
+packed copies of sprites 24 and 64.
+Colour radar icons keep their logical indices under a 16-pixel-aligned mask
+so they still follow the live palette; one-pixel writes use 16 pre-shifted
+masks. Mono radar keeps its procedural patterns.
 
 The visible-state key skips unchanged panels. Health, stats, repair and
 production have independent redraw flags. Health-only updates redraw the bar;
@@ -824,6 +862,17 @@ Both directions retain unavailable-item remapping and the selection outline;
 outline removal also uses the retained colour rather than sampling SCREEN_0.
 The item caption and Starport invoice draw on the current Factory planar
 page, leaving the saved battlefield page untouched.
+The ST-only installer prepares the localized CHOAM button banks (or the
+legacy CHOAMSHP bank) in the Mentat/Factory packs. Only the selected language
+and house variant are loaded during a Factory or Starport visit. Button
+state changes blit the prepared pixels and masks without converting SHP data.
+Factory portraits also draw directly from the common SHAPES bank. Unavailable
+portraits get a centred 16x16 X (red in colour, black in mono), not a grey
+copy. Rerun the installer to add these banks to packs prepared by earlier
+builds. Only SHAPES.SHP records still needed by indexed callers stay packed
+in RAM. Mentat controls and one house portrait bank are loaded for each
+Mentat visit, and PIECES.SHP is loaded only for the strategic map. These
+scene-local banks also retain their original Format80 compression.
 The planar viewport defers dirty terrain publication until the first
 foreground draw touching each tile. Independently dirty sprites still publish
 their whole visible bounds and propagate them to later foreground. Unchanged
@@ -877,10 +926,28 @@ The original canvases and load-time opaque bounds are retained. Each frame
 shares compiled launch code across its flips; vertical flips share phase
 plans. The resident arena is 35,528 bytes with the standard assets, plus a
 464-byte lookup directory and 1,536 bytes of persistent drawing descriptors
-in the existing composite cache. The ST/STE-only game reserves the resident
-image buffers before preloading battle voices. Images still use the shared
-palette-mapping c2p encoder at first native viewport activation, after the
-game palette is installed, and are freed with the sprite caches.
+in the existing composite cache. The ST/STE-only game allocates the battlefield
+sprite caches during battle setup, not during startup, and frees them after
+the mission debrief. It reserves the resident image buffers before preloading
+battle voices. Resident projectile images are assembled from the prepared
+planar source at first native viewport activation and are freed with the
+sprite caches.
+
+On ST/STE-only builds, rerun INSTALL to prepare `UNITS.PCS` (colour) or
+`UNITS.PMS` (mono) in the battle packs. These replace all runtime records
+from `UNITS2.SHP`, `UNITS1.SHP`, and `UNITS.SHP` (IDs 111-354). INSTALL uses
+the shared palette-mapping c2p encoder and stores one opacity mask per frame
+and compressed native words, with alternate house and mono contrast images
+encoded as XOR differences. The game mounts the whole bank for each battle;
+it expands native words and handles flips in memory, without loading source
+SHPs or reading disk on sprite cache misses. The final composite cache and
+specialized resident draw paths remain in place.
+
+The ST/STE-only intro leaves the SHP banks and gameplay scripts unloaded.
+The main menu starts with all cursor icons; a save browser with scroll
+arrows loads the UI sprite banks on demand. Other SHP banks wait for house
+confirmation or battle loading, and EMC scripts wait for scenario or save
+loading.
 CPU mode prebuilds eight even horizontal phases for each bullet/rocket
 variant above. Odd X positions round down by one logical pixel; Y is
 unchanged. The three moving unit-smoke frames (180-182) retain all sixteen

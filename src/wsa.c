@@ -18,6 +18,7 @@
 #include "gui/widget.h"
 #endif
 #include "file.h"
+#include "atari_pack.h"
 #ifdef TOS
 #include "video/video.h"
 #endif
@@ -170,7 +171,11 @@ static bool WSA_SavePlanar(WSAHeader *header, const char *name)
 	/* Keep the PWS5 record offsets; these bytes used to hold palette metadata. */
 	static const uint8 reserved[36] = {0};
 	WSAPlanarRecording *recording = header->planar;
+#ifdef ATARI_WSA_INSTALLER
+	FILE *file = AtariPack_InstallOpen(name);
+#else
 	FILE *file = fopendatadir(SEARCHDIR_PERSONAL_DATA_DIR, name, "wb");
+#endif
 	uint16 frame;
 	bool saved;
 
@@ -191,12 +196,16 @@ static bool WSA_SavePlanar(WSAHeader *header, const char *name)
 		    WSA_PlanarDeltaLength(recording->frames[frame]);
 		saved = fwrite_le_uint32(bytes, file) && WSA_WritePlanarWords(file, recording->frames[frame], bytes);
 	}
+#ifdef ATARI_WSA_INSTALLER
+	return AtariPack_InstallClose(name, file, saved);
+#else
 	if (fclose(file) != 0) saved = false;
 	if (!saved) {
 		File_Delete_Personal(name);
 		Warning("Planar WSA %s: writing %s failed; using in-memory recording\n", header->filename, name);
 	}
 	return saved;
+#endif
 }
 
 #endif
@@ -204,7 +213,7 @@ static bool WSA_SavePlanar(WSAHeader *header, const char *name)
 static void *WSA_LoadPlanar(const char *filename, const char *name, void *wsa, uint32 wsaSize,
 	WSAPlanarLayout intro, bool firstOnly)
 {
-	FILE *file = fopendatadir(SEARCHDIR_PERSONAL_DATA_DIR, name, "rb");
+	AtariAsset file = AtariAsset_Open(name, Video_Atari_Mono());
 	WSAPlanarRecording *recording = NULL;
 	WSAHeader *header;
 	uint16 frames, lastFrame = 0, width, height, flags, frame;
@@ -216,25 +225,25 @@ static void *WSA_LoadPlanar(const char *filename, const char *name, void *wsa, u
 	uint8 reserved[36];
 	const char *failure = "invalid or incomplete recording";
 
-	if (file == NULL) {
+	if (file == ATARI_ASSET_INVALID) {
 		if (errno != ENOENT)
 			Warning("Planar WSA %s: cannot read %s\n", filename, name);
 		return NULL;
 	}
-	if (fseek(file, 0, SEEK_END) != 0 || (size = ftell(file)) < 12 ||
+	if ((size = AtariAsset_Size(file)) < 12 ||
 	    (unsigned long)size > 0xffffffffUL ||
-	    fseek(file, 0, SEEK_SET) != 0 ||
-	    fread(magic, 1, 4, file) != 4) goto fail;
+	    !AtariAsset_Seek(file, 0, SEEK_SET) ||
+	    AtariAsset_Read(magic, 1, 4, file) != 4) goto fail;
 	if (memcmp(magic, "PWS5", 4) != 0) {
 		failure = "unsupported recording version";
 		goto fail;
 	}
-	if (size < 52 || !fread_le_uint16(&frames, file) || !fread_le_uint16(&width, file) ||
-	    !fread_le_uint16(&height, file) || !fread_le_uint16(&flags, file) ||
+	if (size < 52 || !AtariAsset_LE16(&frames, file) || !AtariAsset_LE16(&width, file) ||
+	    !AtariAsset_LE16(&height, file) || !AtariAsset_LE16(&flags, file) ||
 	    frames == 0 || frames > 0x7fff || width == 0 || width > SCREEN_WIDTH ||
 	    height == 0 || height > SCREEN_HEIGHT || flags > 15 ||
-	    !fread_le_uint32(&format, file) ||
-	    fread(reserved, 1, sizeof(reserved), file) != sizeof(reserved)) goto fail;
+	    !AtariAsset_LE32(&format, file) ||
+	    AtariAsset_Read(reserved, 1, sizeof(reserved), file) != sizeof(reserved)) goto fail;
 	intro = WSA_ResolvePlanarLayout(intro, width, height);
 	if ((flags & 12) != intro) {
 		failure = "incompatible intro canvas layout";
@@ -265,14 +274,14 @@ static void *WSA_LoadPlanar(const char *filename, const char *name, void *wsa, u
 	}
 	for (frame = 0; frame <= lastFrame; frame++) {
 		uint32 bytes;
-		if (remaining < 4 || !fread_le_uint32(&bytes, file)) goto fail;
+		if (remaining < 4 || !AtariAsset_LE32(&bytes, file)) goto fail;
 		remaining -= 4;
 		if ((bytes & 1) != 0 || bytes > remaining ||
 		    (frame == 0 ? bytes != imageBytes :
 		        bytes < 4 || bytes > (uint32)recording->groups * height * 12 + 4)) goto fail;
 		recording->frames[frame] = malloc(bytes);
 		if (recording->frames[frame] == NULL) goto memory_fail;
-		if (fread(recording->frames[frame], 1, bytes, file) != bytes) goto fail;
+		if (AtariAsset_Read(recording->frames[frame], 1, bytes, file) != bytes) goto fail;
 		remaining -= bytes;
 #if __BYTE_ORDER == __LITTLE_ENDIAN
 		{
@@ -288,11 +297,11 @@ static void *WSA_LoadPlanar(const char *filename, const char *name, void *wsa, u
 	}
 	/* Preview reads do not inspect the animation transitions. */
 	if (firstOnly ? remaining < (uint32)frames * 8 : remaining != 0) goto fail;
-	if (fclose(file) != 0) {
-		file = NULL;
+	if (AtariAsset_Close(file) != 0) {
+		file = ATARI_ASSET_INVALID;
 		goto fail;
 	}
-	file = NULL;
+	file = ATARI_ASSET_INVALID;
 	header = wsa != NULL ? wsa : malloc(sizeof(*header));
 	if (header == NULL) goto memory_fail;
 	memset(header, 0, sizeof(*header));
@@ -312,7 +321,7 @@ static void *WSA_LoadPlanar(const char *filename, const char *name, void *wsa, u
 memory_fail:
 	failure = "out of memory";
 fail:
-	if (file != NULL) fclose(file);
+	if (file != ATARI_ASSET_INVALID) AtariAsset_Close(file);
 	WSA_FreePlanar(recording, lastFrame);
 	Warning("Planar WSA %s: %s in %s\n", filename, failure, name);
 	return NULL;

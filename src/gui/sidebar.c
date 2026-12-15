@@ -15,10 +15,12 @@
 #include "../os/endian.h"
 #include "../sprites.h"
 #include "../video/video.h"
+#include "../video/atari_shapes.h"
 
 enum { SIDEBAR_GROUPS = 4, SIDEBAR_SPRITE_FIRST = 24, SIDEBAR_SPRITE_LAST = 105,
        SIDEBAR_SPRITES = SIDEBAR_SPRITE_LAST - SIDEBAR_SPRITE_FIRST + 1, SIDEBAR_STATS_Y = 88 };
 
+#ifndef ATARI_ST_ONLY
 typedef struct SidebarSprite {
 	uint16 width, height;
 	uint16 *masks;
@@ -30,6 +32,7 @@ static uint16 s_opaqueSpriteMasks[2 * 24];
 
 /* Pixels (4 words per group); only transparent/padded sprites also own compact masks. */
 static SidebarSprite *s_sprites[SIDEBAR_SPRITES];
+#endif
 
 /* Destination of the primitives: the sidebar's top-left group in a planar surface. */
 static uint16 *s_dst;
@@ -54,13 +57,13 @@ void GUI_Sidebar_Invalidate(void) { s_valid = false; }
 
 void GUI_Sidebar_Free(void)
 {
-	uint16 i;
-
 	assert(!s_active);
-	for (i = 0; i < SIDEBAR_SPRITES; i++) {
+#ifndef ATARI_ST_ONLY
+	for (uint16 i = 0; i < SIDEBAR_SPRITES; i++) {
 		free(s_sprites[i]);
 		s_sprites[i] = NULL;
 	}
+#endif
 	s_valid = false;
 }
 
@@ -216,6 +219,7 @@ bool GUI_Sidebar_Text(const char *string, int16 left, int16 top, const uint8 col
 	return true;
 }
 
+#ifndef ATARI_ST_ONLY
 static bool GUI_Sidebar_SpriteOpaque(uint16 spriteID, uint16 width, uint16 height)
 {
 	/* Stock SHAPES.SHP rectangles; changed geometry keeps the generic opacity decoder. */
@@ -260,14 +264,25 @@ static void GCC_OPTIMIZE_SIZE GUI_Sidebar_DecodeSprite(const uint8 *sprite, uint
 	Video_Atari_EncodePlanar(chunky.bytes, pixels, width, height);
 	if (masks != NULL) Video_Atari_ExpandSpriteMasks(pixels, NULL, masks, width, height);
 }
+#else
+bool GUI_Sidebar_PortraitOpaque(uint16 spriteID)
+{
+	AtariShape shape;
+	return AtariShapes_Get(spriteID, &shape) && shape.opaque;
+}
+#endif
 
 void GUI_Sidebar_Sprite(const uint8 *sprite, uint16 spriteID, int16 x, int16 y,
                         int flags, const uint8 *remap, uint16 remapCount)
 {
+#ifdef ATARI_ST_ONLY
+	AtariShape shape;
+#else
 	SidebarSprite *entry;
 	uint16 groups, words;
 	const uint16 *masks, *pixels;
 	uint16 height;
+#endif
 	int16 localX = x - SIDEBAR_X, localY = y - SIDEBAR_Y;
 
 	if (spriteID < SIDEBAR_SPRITE_FIRST || spriteID > SIDEBAR_SPRITE_LAST ||
@@ -278,6 +293,14 @@ void GUI_Sidebar_Sprite(const uint8 *sprite, uint16 spriteID, int16 x, int16 y,
 	}
 	assert(g_sprites[spriteID] == sprite);
 	VARIABLE_NOT_USED(remap);
+#ifdef ATARI_ST_ONLY
+	VARIABLE_NOT_USED(sprite);
+	if (!AtariShapes_Get(spriteID, &shape))
+		GUI_Atari_ArtworkError("Missing prepared sidebar sprite.", NULL);
+	assert(localX >= 0 && localY >= 0 && localY + shape.height <= SIDEBAR_HEIGHT);
+	Video_Atari_BlitPlanarSprite(s_dst + localY * s_stride, s_stride, SIDEBAR_GROUPS,
+	    shape.pixels, shape.masks, shape.width, shape.height, localX);
+#else
 	entry = s_sprites[spriteID - SIDEBAR_SPRITE_FIRST];
 	if (entry == NULL) {
 		uint16 sourceWidth = READ_LE_UINT16(sprite + 3);
@@ -311,4 +334,5 @@ void GUI_Sidebar_Sprite(const uint8 *sprite, uint16 spriteID, int16 x, int16 y,
 	assert(localX >= 0 && localY >= 0 && localY + height <= SIDEBAR_HEIGHT);
 	Video_Atari_BlitPlanarSprite(s_dst + localY * s_stride, s_stride, SIDEBAR_GROUPS,
 	    pixels, masks, entry->width, height, localX);
+#endif
 }

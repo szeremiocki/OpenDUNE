@@ -40,6 +40,9 @@ extern void Music_Play(uint16 musicID);
 extern void Music_InitMT32(void);
 extern void Voice_PlayAtTile(int16 voiceID, tile32 position);
 extern void Voice_Play(int16 voiceID);
+#ifdef TOS
+extern int16 Sound_EffectPriority(int16 effect, uint16 voice);
+#endif
 extern void Voice_LoadVoices(uint16 voiceSet);
 extern void Voice_UnloadVoices(void);
 #ifdef ATARI_ST_ONLY

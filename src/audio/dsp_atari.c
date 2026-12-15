@@ -16,6 +16,7 @@
 #ifdef ATARI_ST_ONLY
 #include "atari_pcm.h"
 #include "../file.h"
+#include "../atari_pack.h"
 #endif
 
 extern void set_dma_sound(const void *buffer, uint32 len, uint32 mode);
@@ -127,6 +128,7 @@ void DSP_FreeSample(void *sample)
 	if (sample == NULL) return;
 	if (sample == s_playingSample) DSP_Stop();
 #ifdef ATARI_ST_ONLY
+	if (AtariPack_OwnsAudio(sample)) return;
 	free(sample);
 #else
 	Mfree(sample);
@@ -174,40 +176,55 @@ bool DSP_Init(void)
 }
 
 #ifdef ATARI_ST_ONLY
-void *DSP_LoadInstalled(const char *filename, uint32 *outLength)
+static bool DSP_ValidInstalled(const uint8 *header, uint32 bytes)
+{
+	return bytes > ATARI_PCM_HEADER && bytes <= ATARI_PCM_HEADER + ATARI_PCM_MAX &&
+	    (bytes & 1) == 0 && memcmp(header, ATARI_PCM_MAGIC, 4) == 0 &&
+	    bytes - ATARI_PCM_HEADER == READ_BE_UINT32(header + 4);
+}
+
+void *DSP_LoadInstalled(const char *filename, uint32 *outLength, bool residentOnly)
 {
 	char name[13];
-	uint8 header[ATARI_PCM_HEADER];
+	uint8 header[ATARI_PCM_HEADER], *resident;
 	uint32 bytes, *sample = NULL;
-	uint8 file;
+	AtariAsset file;
 
 	*outLength = 0;
 	if (!AtariPCM_Name(filename, name)) return NULL;
-	file = File_Open_Personal(name, FILE_MODE_READ);
-	if (file == FILE_INVALID) {
+	if (residentOnly) {
+		resident = AtariPack_FindAudio(name, &bytes);
+		if (resident == NULL) return NULL;
+		if (!DSP_ValidInstalled(resident, bytes)) {
+			Warning("Invalid installed audio %s; rerun INSTALL.TOS.\n", name);
+			return NULL;
+		}
+		*outLength = bytes - 4;
+		return resident + 4;
+	}
+	file = AtariAsset_Open(name, false);
+	if (file == ATARI_ASSET_INVALID) {
 		if (File_Exists(filename)) Warning("Missing %s; run INSTALL.TOS for STE audio.\n", name);
 		return NULL;
 	}
-	bytes = File_GetSize(file);
-	if (bytes <= ATARI_PCM_HEADER || bytes > ATARI_PCM_HEADER + ATARI_PCM_MAX ||
-	    (bytes & 1) != 0 || File_Read(file, header, sizeof(header)) != sizeof(header) ||
-	    memcmp(header, ATARI_PCM_MAGIC, 4) != 0 ||
-	    bytes - ATARI_PCM_HEADER != READ_BE_UINT32(header + 4)) {
+	bytes = AtariAsset_Size(file);
+	if (AtariAsset_Read(header, 1, sizeof(header), file) != sizeof(header) ||
+	    !DSP_ValidInstalled(header, bytes)) {
 		Warning("Invalid installed audio %s; rerun INSTALL.TOS.\n", name);
 		goto done;
 	}
 	sample = DSP_AllocSample(sizeof(*sample) + bytes - ATARI_PCM_HEADER);
 	if (sample == NULL) goto done;
-	*sample = bytes - ATARI_PCM_HEADER;
-	if (File_Read(file, sample + 1, *sample) != *sample) {
+	memcpy(sample, header + 4, sizeof(*sample));
+	if (AtariAsset_Read(sample + 1, 1, bytes - ATARI_PCM_HEADER, file) != bytes - ATARI_PCM_HEADER) {
 		Warning("Short read of installed audio %s.\n", name);
 		DSP_FreeSample(sample);
 		sample = NULL;
 	} else {
-		*outLength = sizeof(*sample) + *sample;
+		*outLength = sizeof(*sample) + bytes - ATARI_PCM_HEADER;
 	}
 done:
-	File_Close(file);
+	AtariAsset_Close(file);
 	return sample;
 }
 #else
@@ -403,7 +420,7 @@ void DSP_Play(const uint8 *data)
 {
 	const uint8 *sample = data;
 #ifdef ATARI_ST_ONLY
-	uint32 len = *(const uint32 *)data;
+	uint32 len = READ_BE_UINT32(data);
 	const uint8 *pcm = data + sizeof(uint32);
 #else
 	uint32 len;

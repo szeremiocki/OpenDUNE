@@ -162,6 +162,10 @@ bool GUI_Security_Show(void)
 	wsaHouseFilename = House_GetWSAHouseFilename(g_playerHouseID);
 	if (wsaHouseFilename == NULL) return true;
 
+#ifdef ATARI_ST_ONLY
+	if (!Sprites_LoadMentat(g_playerHouseID))
+		GUI_Atari_ArtworkError("Cannot load security Mentat sprites. See error.log.", NULL);
+#endif
 #ifdef TOS
 #ifndef ATARI_ST_ONLY
 	if (native)
@@ -388,6 +392,9 @@ bool GUI_Security_Show(void)
 
 #ifdef TOS
 	GUI_Mentat_FreePlanarFrames();
+#endif
+#ifdef ATARI_ST_ONLY
+	Sprites_UnloadMentat();
 #endif
 	Load_Palette_Mercenaries();
 

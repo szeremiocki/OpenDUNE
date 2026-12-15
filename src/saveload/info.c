@@ -170,7 +170,11 @@ bool Info_Load(FILE *fp, uint32 length)
 	g_viewportPosition = g_minimapPosition;
 	g_selectionPosition = g_selectionRectanglePosition;
 
+#ifdef ATARI_ST_ONLY
+	Sprites_LoadTileMap();
+#else
 	Sprites_LoadTiles();
+#endif
 
 	Map_CreateLandscape(g_scenario.mapSeed);
 

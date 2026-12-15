@@ -647,9 +647,12 @@ static uint8 s_palette4BitMap[256];
 static uint8 s_paletteMonoCoverage[256];
 static bool s_monoPaletteNeedsSync = true;
 
-static AtariDitherLookup s_palette4BitDither = {.flat = true}, s_tileDither = {.flat = true};
-static AtariMonoPackedLookup s_paletteMonoPacked, s_tileMonoPacked, s_unitMonoPacked;
-static AtariMonoPackedLookup s_buildingMonoPacked;
+static AtariDitherLookup s_palette4BitDither = {.flat = true};
+static AtariMonoPackedLookup s_paletteMonoPacked, s_unitMonoPacked;
+#if !defined(ATARI_ST_ONLY) || defined(ATARI_WSA_INSTALLER)
+static AtariDitherLookup s_tileDither = {.flat = true};
+static AtariMonoPackedLookup s_tileMonoPacked, s_buildingMonoPacked;
+#endif
 
 typedef struct AtariPlanarBackend {
 	void (*prepare)(const AtariDitherSource *, const AtariDitherLookup *, uint16 *, uint16);
@@ -4378,8 +4381,10 @@ static void Video_Atari_PrepareMono(const AtariDitherSource *source,
 {
 	if (lookup == NULL || lookup == &s_palette4BitDither)
 		Video_Atari_MonoPackNative(source, &s_paletteMonoPacked, pixels, stride);
+#if !defined(ATARI_ST_ONLY) || defined(ATARI_WSA_INSTALLER)
 	else if (lookup == &s_tileDither)
 		Video_Atari_MonoPackNative(source, &s_tileMonoPacked, pixels, stride);
+#endif
 	else Video_Atari_PrepareMonoCustom(source, lookup, pixels, stride);
 }
 
@@ -4716,6 +4721,7 @@ bool Video_Atari_PresentActive(void)
 	return s_presentMode;
 }
 
+#if !defined(ATARI_ST_ONLY) || defined(ATARI_WSA_INSTALLER)
 void GCC_OPTIMIZE_SIZE Video_Atari_InitTileMapping(const uint8 *palette)
 {
 	unsigned hi;
@@ -4736,7 +4742,18 @@ void GCC_OPTIMIZE_SIZE Video_Atari_InitTileMapping(const uint8 *palette)
 		Video_Atari_MonoPreparePackedLookup(&s_tileMonoPacked, &s_tileDither, 0, 256, s_monoWhiteIsOne);
 }
 
+#ifdef ATARI_WSA_INSTALLER
+static void Video_Atari_ExpandTileNibbles(const uint8 *src, const uint8 *pens, uint8 *chunky)
+{
+	for (uint16 i = 0; i < 128; i++) {
+		uint8 pair = *src++;
+		*chunky++ = pens[pair >> 4];
+		*chunky++ = pens[pair & 15];
+	}
+}
+#else
 extern void Video_Atari_ExpandTileNibbles(const uint8 *src, const uint8 *pens, uint8 *chunky);
+#endif
 
 void Video_Atari_DecodePlanarTile(const uint8 *src, const uint8 *palette, uint16 *pixels)
 {
@@ -4765,6 +4782,7 @@ void Video_Atari_DecodePlanarBuildingTile(const uint8 *src, const uint8 *palette
 	Video_Atari_ExpandTileNibbles(src, palette, chunky.bytes);
 	Video_Atari_MonoPackNative(&source, &s_buildingMonoPacked, pixels, 4);
 }
+#endif
 
 void Video_Atari_ComposePlanarTile(const uint16 *pixels, const uint16 *masks,
 	const uint16 *overlay, const uint16 *overlayMasks, uint16 *result, uint16 *resultMasks)

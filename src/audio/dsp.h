@@ -19,7 +19,7 @@ extern void DSP_FreeSample(void *sample);
 
 #ifdef ATARI_ST_ONLY
 /* Returns owned ST RAM; release with DSP_FreeSample. */
-extern void *DSP_LoadInstalled(const char *filename, uint32 *outLength);
+extern void *DSP_LoadInstalled(const char *filename, uint32 *outLength, bool residentOnly);
 #else
 /* Atari DMA sound needs signed 8bit PCM at a fixed hardware rate, but VOC
  * files store unsigned 8bit PCM at whatever rate the original recording

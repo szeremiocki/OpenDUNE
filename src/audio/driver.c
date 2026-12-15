@@ -12,6 +12,7 @@
 
 #include "dsp.h"
 #include "mt32mpu.h"
+#include "sound.h"
 #include "../config.h"
 #include "../file.h"
 #include "../timer.h"
@@ -29,16 +30,31 @@ static Driver s_driverSound;
 static Driver s_driverVoice;
 
 static MSBuffer s_bufferMusic;
-static MSBuffer s_bufferSound[4];
+#ifdef ATARI_ST_ONLY
+enum { SOUND_SLOTS = 1 };
+static int16 s_midiEffect, s_midiPriority;
+#else
+enum { SOUND_SLOTS = 4 };
+static uint8 s_bufferSoundIndex;
+#endif
+static MSBuffer s_bufferSound[SOUND_SLOTS];
 
 Driver *g_driverMusic = &s_driverMusic;
 Driver *g_driverSound = &s_driverSound;
 Driver *g_driverVoice = &s_driverVoice;
 
 MSBuffer *g_bufferMusic = &s_bufferMusic;
-MSBuffer *g_bufferSound[4] = { &s_bufferSound[0], &s_bufferSound[1], &s_bufferSound[2], &s_bufferSound[3] };
-
-static uint8 s_bufferSoundIndex;
+#ifdef ATARI_ST_ONLY
+static void Driver_MidiTick(void)
+{
+	MSBuffer *effect = &s_bufferSound[0];
+	MPU_Interrupt();
+	if (effect->index != 0xFFFF && MPU_IsPlaying(effect->index) != 1) {
+		MPU_ClearData(effect->index);
+		effect->index = 0xFFFF;
+	}
+}
+#endif
 
 #ifdef TOS
 static uint8 s_creditsPSG[] = {
@@ -187,19 +203,23 @@ static bool Drivers_SoundMusic_Init(bool enable)
 
 #if defined(_WIN32)
 	MPU_StartThread(1000000 / 120);
+#elif defined(ATARI_ST_ONLY)
+	Timer_Add(Driver_MidiTick, 1000000 / 120, false);
 #else
 	Timer_Add(MPU_Interrupt, 1000000 / 120, false);
 #endif
 
 	size = MPU_GetDataSize();
 
-	for (i = 0; i < 4; i++) {
-		MSBuffer *buf = g_bufferSound[i];
+	for (i = 0; i < SOUND_SLOTS; i++) {
+		MSBuffer *buf = &s_bufferSound[i];
 
 		buf->buffer = calloc(1, size);
 		buf->index  = 0xFFFF;
 	}
+#ifndef ATARI_ST_ONLY
 	s_bufferSoundIndex = 0;
+#endif
 
 	g_bufferMusic->buffer = calloc(1, size);
 	g_bufferMusic->index  = 0xFFFF;
@@ -261,13 +281,24 @@ bool Driver_Voice_IsPlaying(void)
 void Driver_Sound_Play(int16 index, int16 volume)
 {
 	Driver *sound = g_driverSound;
-	MSBuffer *soundBuffer = g_bufferSound[s_bufferSoundIndex];
+#ifdef ATARI_ST_ONLY
+	MSBuffer *soundBuffer = &s_bufferSound[0];
+	int16 priority;
+#else
+	MSBuffer *soundBuffer = &s_bufferSound[s_bufferSoundIndex];
+#endif
 
 	if (index < 0 || index >= 120) return;
 
 	if (g_gameConfig.sounds == 0 && index > 1) return;
 
-	if (sound->index == 0xFFFF) return;
+	if (sound->index == 0xFFFF || soundBuffer->buffer == NULL) return;
+
+#ifdef ATARI_ST_ONLY
+	priority = Sound_EffectPriority(index, g_table_voiceMapping[index]);
+	if (soundBuffer->index != 0xFFFF && MPU_IsPlaying(soundBuffer->index) == 1 &&
+	    (index == s_midiEffect || priority <= s_midiPriority)) return;
+#endif
 
 	if (soundBuffer->index != 0xFFFF) {
 		MPU_Stop(soundBuffer->index);
@@ -276,11 +307,19 @@ void Driver_Sound_Play(int16 index, int16 volume)
 	}
 
 	soundBuffer->index = MPU_SetData(sound->content, index, soundBuffer->buffer);
+#ifdef ATARI_ST_ONLY
+	if (soundBuffer->index == 0xFFFF) return;
+#endif
 
 	MPU_Play(soundBuffer->index);
 	MPU_SetVolume(soundBuffer->index, ((volume & 0xFF) * 90) / 256, 0);
 
-	s_bufferSoundIndex = (s_bufferSoundIndex + 1) % 4;
+#ifdef ATARI_ST_ONLY
+	s_midiEffect = index;
+	s_midiPriority = priority;
+#else
+	s_bufferSoundIndex = (s_bufferSoundIndex + 1) % SOUND_SLOTS;
+#endif
 }
 
 void Driver_Sound_PlayCredits(bool increasing)
@@ -319,8 +358,8 @@ void Driver_Sound_Stop(void)
 #endif
 	if (sound->index == 0xFFFF) return;
 
-	for (i = 0; i < 4; i++) {
-		MSBuffer *soundBuffer = g_bufferSound[i];
+	for (i = 0; i < SOUND_SLOTS; i++) {
+		MSBuffer *soundBuffer = &s_bufferSound[i];
 		if (soundBuffer->index == 0xFFFF) continue;
 
 		MPU_Stop(soundBuffer->index);
@@ -539,8 +578,8 @@ static void Drivers_SoundMusic_Uninit(void)
 		uint8 i;
 		MSBuffer *buffer = NULL;
 
-		for (i = 0; i < 4; i++) {
-			buffer = g_bufferSound[i];
+		for (i = 0; i < SOUND_SLOTS; i++) {
+			buffer = &s_bufferSound[i];
 			if (buffer->index != 0xFFFF) {
 				MPU_Stop(buffer->index);
 				MPU_ClearData(buffer->index);
@@ -557,6 +596,8 @@ static void Drivers_SoundMusic_Uninit(void)
 
 #if defined(_WIN32)
 		MPU_StopThread();
+#elif defined(ATARI_ST_ONLY)
+		Timer_Remove(Driver_MidiTick);
 #else
 		Timer_Remove(MPU_Interrupt);
 #endif
@@ -564,8 +605,8 @@ static void Drivers_SoundMusic_Uninit(void)
 		free(buffer->buffer);
 		buffer->buffer = NULL;
 
-		for (i = 0; i < 4; i++) {
-			buffer = g_bufferSound[i];
+		for (i = 0; i < SOUND_SLOTS; i++) {
+			buffer = &s_bufferSound[i];
 			free(buffer->buffer);
 			buffer->buffer = NULL;
 		}

@@ -25,6 +25,7 @@
 #include "../table/strings.h"
 #include "../tile.h"
 #include "../unit.h"
+#include "../video/atari_shapes.h"
 #include "../video/video.h"
 
 #ifdef TOS
@@ -355,7 +356,16 @@ void GUI_Widget_SpriteTextButton_Draw(Widget *w)
 					GUI_DrawSprite(SCREEN_ACTIVE, g_sprites[63], 63, GUI_SPRITE_COLOUR_EMBEDDED, positionX + 37, positionY + 5, 0, DRAWSPRITE_FLAG_REMAP, g_paletteMapping1, buttonDown && !flat ? 2 : 0);
 
 					sprite = g_sprites[24];
+#ifdef ATARI_ST_ONLY
+					AtariShape cell;
+					if (!AtariShapes_Get(24, &cell)) {
+						GUI_Atari_ArtworkError("Cannot load the prepared sidebar footprint cell.", NULL);
+						return;
+					}
+					spriteWidth = cell.logicalWidth + 1;
+#else
 					spriteWidth = Sprite_GetWidth(sprite) + 1;
+#endif
 
 					si = &g_table_structureInfo[s->objectType];
 
