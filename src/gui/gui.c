@@ -2941,10 +2941,13 @@ void GUI_ViewportPlanarSprite(const uint8 *sprite, uint16 spriteID, uint8 colour
 
 	assert(s_viewportPlanar && s_viewportPlanarSprites != NULL && s_viewportPlanarComponents != NULL);
 	assert(spriteID != 0 && spriteID <= 354);
+	mask = GUI_ViewportSpriteMaskSlot(spriteID);
+	assert(mask->sprite != NULL);
 #ifdef ATARI_ST_ONLY
-	if (AtariBattleSprites_Contains(spriteID)) sprite = AtariBattleSprites_Record(spriteID);
+	assert(AtariBattleSprites_Contains(spriteID) || mask->sprite == sprite);
+#else
+	assert(mask->sprite == sprite);
 #endif
-	assert(sprite != NULL);
 	assert((flags & ~(DRAWSPRITE_FLAG_RTL | DRAWSPRITE_FLAG_BOTTOMUP | DRAWSPRITE_FLAG_PAL |
 	                 DRAWSPRITE_FLAG_REMAP | DRAWSPRITE_FLAG_SPRITEPAL |
 	                 DRAWSPRITE_FLAG_CENTER | DRAWSPRITE_FLAG_WIDGETPOS |
@@ -2953,14 +2956,12 @@ void GUI_ViewportPlanarSprite(const uint8 *sprite, uint16 spriteID, uint8 colour
 	assert((flags & DRAWSPRITE_FLAG_PAL) ?
 	       colourHouse < HOUSE_MAX &&
 #ifdef ATARI_ST_ONLY
-	       (AtariBattleSprites_Contains(spriteID) ? sprite[2] & 1 : sprite[0] & 1) != 0 :
+	       (AtariBattleSprites_Contains(spriteID) ? mask->sprite[2] & 1 : mask->sprite[0] & 1) != 0 :
 #else
-	       (sprite[0] & 1) != 0 :
+	       (mask->sprite[0] & 1) != 0 :
 #endif
 	       colourHouse == GUI_SPRITE_COLOUR_EMBEDDED);
 	VARIABLE_NOT_USED(sprite);
-	mask = GUI_ViewportSpriteMaskSlot(spriteID);
-	assert(mask->sprite == sprite);
 	if (flags & DRAWSPRITE_FLAG_WIDGETPOS) {
 		x += g_widgetProperties[2].xBase << 3;
 		y += g_widgetProperties[2].yBase;
