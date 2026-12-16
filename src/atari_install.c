@@ -14,7 +14,9 @@
 #include "file.h"
 #include "atari_pack.h"
 #include "gfx.h"
+#include "gui/font.h"
 #include "inifile.h"
+#include "string.h"
 #include "video/atari_cps.h"
 #include "video/atari_tiles.h"
 #include "video/atari_shapes.h"
@@ -326,8 +328,25 @@ static bool Install_Asset(const char *name, const char *pak, void *context)
 	if (extension == NULL) return true;
 	AtariPack_InstallGroup(Install_PackGroup(name, pak));
 #ifdef ATARI_ST_ONLY
+	if (extension - name == 7 && !strncasecmp(name, "MENTAT", 6) &&
+	    strchr("AHO", toupper((uint8)name[6])) != NULL) {
+		for (unsigned i = 0; i < LANGUAGE_MAX; i++) {
+			if (strcasecmp(extension + 1, g_languageSuffixes[i])) continue;
+			AtariPack_InstallGroup(ATARI_PACK_MENTAT);
+			bool installed = String_InstallHelp(name);
+			printf("%.12s (Help text)... %s\n", name, installed ? "OK" : "FAILED");
+			return installed && !Install_StopRequested();
+		}
+	}
 	if ((!strncasecmp(name, "BTTN.", 5) && AtariCPS_Name(name, false, pictureName)) ||
 	    !strcasecmp(name, "SHAPES.SHP")) {
+		if (!strncasecmp(name, "BTTN.", 5)) {
+			AtariPack_InstallGroup(ATARI_PACK_COMMON);
+			if (!AtariUI_InstallButtons(name)) {
+				printf("%.12s (sprite records): FAILED\n", name);
+				return false;
+			}
+		}
 		AtariPack_InstallGroup(ATARI_PACK_BATTLE);
 		for (unsigned mode = INSTALL_COLOUR; mode <= INSTALL_MONO; mode <<= 1) {
 			bool mono = mode == INSTALL_MONO;
@@ -487,7 +506,28 @@ int main(void)
 		puts(installed ? "OK" : "FAILED (check UNITS*.SHP and IBM.PAL)");
 		if (!installed || Install_StopRequested()) goto done;
 	}
+	AtariPack_InstallGroup(ATARI_PACK_CAMPAIGN);
+	printf("Strategic map pieces... ");
+	bool piecesInstalled = AtariPieces_Install();
+	puts(piecesInstalled ? "OK" : "FAILED (check PIECES.SHP)");
+	if (!piecesInstalled || Install_StopRequested()) goto done;
 	AtariPack_InstallGroup(ATARI_PACK_COMMON);
+	printf("Common UI sprites... ");
+	bool uiInstalled = AtariUI_Install();
+	puts(uiInstalled ? "OK" : "FAILED (check SHAPES.SHP and ARROWS.SHP)");
+	if (!uiInstalled || Install_StopRequested()) goto done;
+	printf("Cursor shapes... ");
+	bool cursorsInstalled = AtariCursor_Install();
+	puts(cursorsInstalled ? "OK" : "FAILED (check MOUSE.SHP)");
+	if (!cursorsInstalled || Install_StopRequested()) goto done;
+	printf("Planar fonts... ");
+	bool fontsInstalled = Font_Install();
+	puts(fontsInstalled ? "OK" : "FAILED (check FNT files)");
+	if (!fontsInstalled || Install_StopRequested()) goto done;
+	printf("Localized game text... ");
+	bool textInstalled = String_Install();
+	puts(textInstalled ? "OK" : "FAILED (check localized text files)");
+	if (!textInstalled || Install_StopRequested()) goto done;
 	for (unsigned mode = INSTALL_COLOUR; mode <= INSTALL_MONO; mode <<= 1) {
 		if (!(state.modes & mode)) continue;
 		bool mono = mode == INSTALL_MONO;
@@ -495,6 +535,17 @@ int main(void)
 		bool installed = state.available[PALETTE_GAME] &&
 		    AtariShapes_Install(state.palettes[PALETTE_GAME], mono, state.monoWhiteIsOne);
 		puts(installed ? "OK" : "FAILED");
+		if (!installed || Install_StopRequested()) goto done;
+	}
+	AtariPack_InstallGroup(ATARI_PACK_MENTAT);
+	for (unsigned mode = INSTALL_COLOUR; mode <= INSTALL_MONO; mode <<= 1) {
+		if (!(state.modes & mode)) continue;
+		bool mono = mode == INSTALL_MONO;
+		printf("Mentat sprites (%s)... ", mono ? "mono" : "colour");
+		bool installed = state.available[PALETTE_GAME] && state.available[PALETTE_MENTAT] &&
+		    AtariMentatSprites_Install(state.palettes[PALETTE_GAME], state.palettes[PALETTE_MENTAT],
+		        mono, state.monoWhiteIsOne);
+		puts(installed ? "OK" : "FAILED (check MENTAT controls, MENSH*.SHP and palettes)");
 		if (!installed || Install_StopRequested()) goto done;
 	}
 #endif

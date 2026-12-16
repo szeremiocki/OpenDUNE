@@ -15,6 +15,7 @@
 #include "atari_mono.h"
 #include "atari_planar.h"
 #include "atari_mono_palette.h"
+#include "atari_shapes.h"
 #include "../config.h"
 #include "../gfx.h"
 #include "../gui/gui.h"
@@ -130,6 +131,11 @@ static int s_savedCpuSpeed = -1;	/* -1 = not touched, else value to restore */
 
 #define ST_PLANAR_LINE_BYTES	(SCREEN_WIDTH / 2)	/* 4 bitplanes, 1 nibble/pixel */
 #define ST_SHAKE_PADDING	(8 * ST_PLANAR_LINE_BYTES)
+#ifdef ATARI_ST_ONLY
+#define ST_SHAKE_CURSOR_BYTES	(VIDEO_ATARI_CURSOR_MAX_HEIGHT * VIDEO_ATARI_CURSOR_MAX_WIDTH / 2)
+#else
+#define ST_SHAKE_CURSOR_BYTES	0
+#endif
 
 static uint32 s_stScreenBase = 0;	/* address to program, incl. shake offset */
 const uint16 *g_videoBlitterHalftonePattern;	/* shared with the native cursor kernel */
@@ -1577,6 +1583,9 @@ static void GCC_OPTIMIZE_SIZE Video_Atari_InitBlitterDestination(void)
  * Initialize the video driver.
  */
 static void Video_Atari_CursorInitStorage(void);
+#ifdef ATARI_ST_ONLY
+static void Video_Atari_CursorFreePhases(void);
+#endif
 
 bool GCC_OPTIMIZE_SIZE Video_Init(int screen_magnification, VideoScaleFilter filter)
 {
@@ -1593,7 +1602,6 @@ bool GCC_OPTIMIZE_SIZE Video_Init(int screen_magnification, VideoScaleFilter fil
 #endif
 
 	s_blitterHalftonePattern = NULL;
-	Video_Atari_CursorInitStorage();
 
 #ifndef ATARI_ST_ONLY
 	s_framebuffer = calloc(1, SCREEN_WIDTH * (SCREEN_HEIGHT + 4));
@@ -1621,6 +1629,7 @@ bool GCC_OPTIMIZE_SIZE Video_Init(int screen_magnification, VideoScaleFilter fil
 		s_modalPage = s_planarBase + ATARI_PLANAR_PAGE_BYTES;
 		s_modalSlide = IniFile_GetInteger("atari_modal_slide", 0) != 0;
 	}
+	Video_Atari_CursorInitStorage();
 
 	(void)Cconws("Video_Init()\r\n");
 	if (IniFile_GetInteger("viewport_wide", 0) != 0 &&
@@ -1763,6 +1772,8 @@ void GCC_OPTIMIZE_SIZE Video_Uninit(void)
 #ifndef ATARI_ST_ONLY
 	free(s_framebuffer);
 	s_framebuffer = NULL;
+#else
+	Video_Atari_CursorFreePhases();
 #endif
 	s_viewportBlitter = false;
 }
@@ -1888,20 +1899,25 @@ static bool s_curVisible = false;	/* the game wants a cursor displayed */
 static bool s_curDrawn = false;		/* the cursor is currently in the planar screen */
 static bool s_curDirty = true;		/* position or content changed */
 
-static uint16 s_curY, s_curW, s_curH;
-static uint16 s_curGroup, s_curGroups, s_curShift;
+static uint16 s_curY, s_curH;
+static uint16 s_curGroup, s_curGroups;
 
 /* geometry of the composite that is currently on screen, needed to undo it */
 static uint8 *s_curDrawnBase = NULL;
 static uint16 s_curDrawnY, s_curDrawnH, s_curDrawnGroup, s_curDrawnGroups;
 uint32 s_curViewportTiles[10];	/* read by atari_viewport_tile.s */
 
-/* cursor.s moves longs, but the AOUT object format only aligns statics to 2:
- * these buffers live in s_curStorage and are aligned by Video_Atari_CursorInitStorage(). */
+/* Keep the cursor.s buffers long-aligned even when AOUT only aligns
+ * statics to 2 bytes. The ST-only backup uses the aligned shake padding. */
 typedef uint16 CursorPlaneRow[CURSOR_MAX_GROUPS * 4];
+static CursorPlaneRow *s_curSave, *s_curDrawnData;
+#ifdef ATARI_ST_ONLY
+static uint16 s_curStorage[CURSOR_MAX_H * CURSOR_MAX_GROUPS * 4 + 2];
+#else
 static uint16 s_curStorage[3 * CURSOR_MAX_H * CURSOR_MAX_GROUPS * 4 + 2];
-static CursorPlaneRow *s_curData, *s_curSave, *s_curDrawnData;
+static CursorPlaneRow *s_curData;
 static uint16 s_curMask[CURSOR_MAX_H][CURSOR_MAX_GROUPS];
+#endif
 /* Requested icon caches can be rebuilt before the old cursor moves. Keep
  * the actual on-screen pixels/mask independent of those cache lifetimes. */
 static uint16 s_curDrawnMask[CURSOR_MAX_H][CURSOR_MAX_GROUPS];
@@ -1911,16 +1927,28 @@ static void Video_Atari_CursorInitStorage(void)
 	uint16 *p = s_curStorage;
 
 	if (((size_t)p & 3) != 0) p++;
+#ifdef ATARI_ST_ONLY
+	assert(s_planarBase != NULL);
+	assert(sizeof(CursorPlaneRow) * CURSOR_MAX_H == ST_SHAKE_CURSOR_BYTES);
+	s_curSave = (CursorPlaneRow *)(s_planarBase - ST_SHAKE_PADDING);
+	s_curDrawnData = (CursorPlaneRow *)p;
+#else
 	s_curData = (CursorPlaneRow *)p;
-	s_curSave = s_curData + CURSOR_MAX_H;
+	p += CURSOR_MAX_H * CURSOR_MAX_GROUPS * 4;
+	s_curSave = (CursorPlaneRow *)p;
 	s_curDrawnData = s_curSave + CURSOR_MAX_H;
+#endif
 }
 
 /* cache key of the currently built bitplane form (slow/edge path, see
  * Video_Atari_CursorPrepare() below) */
+#ifndef ATARI_ST_ONLY
+static uint16 s_curW, s_curShift;
+static bool s_curKeyPointer;
 static const void *s_curKeySprite = NULL;
 static uint16 s_curKeyW = 0, s_curKeyH = 0, s_curKeyShift = 0, s_curKeyPal = 0xffff;
 static int16 s_curKeyDx = 0, s_curKeyDy = 0;
+#endif
 static uint16 s_paletteGeneration = 0;
 static bool s_minimapPaletteChanged;
 static uint16 s_curSelectedIcon = 0xffff;
@@ -1935,7 +1963,7 @@ static int16 s_curIconLeft, s_curIconTop;
 static const uint16 *s_curDrawData = NULL;
 static const uint16 *s_curDrawMask = NULL;
 static uint16 s_curDrawStride = CURSOR_MAX_GROUPS;
-static bool s_curPointer, s_curDrawnPointer, s_curKeyPointer;
+static bool s_curPointer, s_curDrawnPointer;
 
 static uint8 Video_Atari_CursorPen(uint8 colour, bool pointer)
 {
@@ -1945,29 +1973,17 @@ static uint8 Video_Atari_CursorPen(uint8 colour, bool pointer)
 }
 
 /* ------------------------------------------------------------------------
- * Cursor icon preload -- persistent, pre-shifted bitplane cache
- *
- * MOUSE.SHP only ever contains a handful of distinct icons (the pointer,
- * the four scroll arrows and the targeting cross-hair -- MOUSE_ICON_COUNT
- * below must track Sprites_Init()'s `Sprites_Load("MOUSE.SHP", NULL, 7)`).
- * All of them are tiny and every one of them is shown repeatedly for the
- * entire length of a game session, so instead of rebuilding the bitplane
- * form of whichever icon is current every time its horizontal sub-16px
- * phase changes (i.e. on almost every mouse movement, see the history in
- * ATARI_C2P_DIRTY_RUNS.md), each icon is decoded and transposed for all 16
- * possible phases exactly once -- at load time, right after MOUSE.SHP is
- * read in Sprites_Init(), and again (for all icons at once) on the rare
- * event of a palette-quantization change. Normal cursor movement, even
- * across 16px group boundaries, then costs nothing but picking the right
- * pointer out of this table: no chunky render, no per-pixel transpose.
- *
- * Sizing is per icon/phase (not the worst-case CURSOR_MAX_H x
- * CURSOR_MAX_GROUPS used by the slow path), because real cursor icons are
- * far smaller than that: a handful of KB total for all 7 icons x 16
- * phases, instead of the ~430KB a naive CURSOR_MAX_H x CURSOR_MAX_GROUPS x
- * 16 x 7 static table would cost. */
+ * Cursor phases: the ST-only build keeps one active icon, rebuilt from
+ * the prepared bank on a shape or palette change. Other Atari builds
+ * retain the per-icon cache. Movement within an icon only selects a phase.
+ * The drawn copy is separate so a refill cannot change live overlay pixels.
+ * ------------------------------------------------------------------------ */
 
-#define MOUSE_ICON_COUNT  7
+#ifdef ATARI_ST_ONLY
+#define MOUSE_ICON_COUNT ATARI_CURSOR_COUNT
+#else
+#define MOUSE_ICON_COUNT 7
+#endif
 #define CURSOR_PHASES     16
 
 typedef struct {
@@ -1986,7 +2002,13 @@ typedef struct {
 	uint16 *mask[CURSOR_PHASES];	/* h rows of groups[phase] words each */
 } CursorIcon;
 
+#ifdef ATARI_ST_ONLY
+static CursorIcon s_curActiveIcon;
+static uint16 *s_curPhases;
+static uint16 s_curCachedIndex = 0xffff;
+#else
 static CursorIcon s_curIcon[MOUSE_ICON_COUNT];
+#endif
 static uint16 s_curIconPaletteGeneration = 0xffff;
 
 #if !defined(__m68k__) && !defined(ATARI_ST_ONLY)
@@ -1996,6 +2018,7 @@ bool Video_Atari_CursorDirect(void)
 }
 #endif
 
+#ifndef ATARI_ST_ONLY
 /**
  * Record the cursor geometry for this frame.
  * @return true when the caller must render the sprite and call
@@ -2092,30 +2115,17 @@ void Video_Atari_CursorBuild(const uint8 *chunky, uint16 stride)
 	}
 }
 
+#endif
+
 /**
- * Build one of the 16 pre-shifted phase variants of `icon` from a single
- * canonical (unshifted) chunky render of that icon -- see the "Cursor icon
- * preload" block comment above for why this is mathematically sufficient
- * to cover every on-screen horizontal sub-position. Otherwise identical to
- * Video_Atari_CursorBuild() above, just writing into freshly malloc()'d,
- * exactly-sized per-phase buffers instead of the shared, worst-case-sized
- * slow-path arrays.
- * @return false if malloc() failed (icon left invalid for this phase).
+ * Transpose the unshifted palette-index image into an assigned phase buffer.
  */
-static bool Video_Atari_CursorBuildPhase(CursorIcon *icon, uint16 phase, const uint8 *chunky,
+static void Video_Atari_CursorFillPhase(const CursorIcon *icon, uint16 phase, const uint8 *chunky,
                                         uint16 stride, bool pointer)
 {
-	uint16 groups = (uint16)((phase + icon->w + 0xf) >> 4);
+	uint16 groups = icon->groups[phase];
 	uint16 line, g, px;
-	uint16 *data, *mask;
-
-	icon->groups[phase] = groups;
-	data = (uint16 *)malloc(sizeof(uint16) * (size_t)icon->h * groups * 4);
-	mask = (uint16 *)malloc(sizeof(uint16) * (size_t)icon->h * groups);
-	icon->data[phase] = data;
-	icon->mask[phase] = mask;
-	/* cursor.s reads the data in longs */
-	if (data == NULL || mask == NULL || (((size_t)data) & 3) != 0) return false;
+	uint16 *data = icon->data[phase], *mask = icon->mask[phase];
 
 	for (line = 0; line < icon->h; line++) {
 		uint16 *d = data + (uint32)line * groups * 4;
@@ -2153,6 +2163,19 @@ static bool Video_Atari_CursorBuildPhase(CursorIcon *icon, uint16 phase, const u
 		}
 		chunky += stride;
 	}
+}
+
+#ifndef ATARI_ST_ONLY
+static bool Video_Atari_CursorBuildPhase(CursorIcon *icon, uint16 phase, const uint8 *chunky,
+                                        uint16 stride, bool pointer)
+{
+	uint16 groups = (phase + icon->w + 0xf) >> 4;
+	icon->groups[phase] = groups;
+	icon->data[phase] = malloc(sizeof(uint16) * (size_t)icon->h * groups * 4);
+	icon->mask[phase] = malloc(sizeof(uint16) * (size_t)icon->h * groups);
+	if (icon->data[phase] == NULL || icon->mask[phase] == NULL ||
+	    (((size_t)icon->data[phase]) & 3) != 0) return false;
+	Video_Atari_CursorFillPhase(icon, phase, chunky, stride, pointer);
 	return true;
 }
 
@@ -2198,17 +2221,18 @@ void Video_Atari_CursorPreloadIcons(void)
 		uint8 *box;
 
 		Video_Atari_CursorFreeIcon(&s_curIcon[i]);
-		if (sprite == NULL) continue;
+		if (sprite == NULL) goto invalid;
 
 		w = READ_LE_UINT16(sprite + 3);
 		h = sprite[2];
 		/* implausible size (corrupt data?) -- be defensive, just skip it */
-		if (w == 0 || h == 0 || w > SCREEN_WIDTH || h > CURSOR_MAX_H) continue;
+		if (w == 0 || h == 0 || h > CURSOR_MAX_H ||
+		    w > SCREEN_WIDTH) goto invalid;
 
 		box = (uint8 *)calloc((size_t)w, h);
 		if (box == NULL) {
 			Warning("Unable to allocate cursor icon scratch buffer\n");
-			continue;
+			goto invalid;
 		}
 		GUI_DrawSpriteToBuffer(box, w, h, sprite, 0, 0);
 
@@ -2240,7 +2264,7 @@ void Video_Atari_CursorPreloadIcons(void)
 			 * but be defensive) -- leave it invalid rather than divide by
 			 * a zero-sized box */
 			free(box);
-			continue;
+			goto invalid;
 		}
 
 		s_curIcon[i].bboxX = minX;
@@ -2255,6 +2279,9 @@ void Video_Atari_CursorPreloadIcons(void)
 		s_curIcon[i].valid = ok;
 
 		free(box);
+		if (ok) continue;
+invalid:
+		continue;
 	}
 	s_curIconPaletteGeneration = s_paletteGeneration;
 	if (s_curSelectedIcon != 0xffff) {
@@ -2268,6 +2295,103 @@ void Video_Atari_CursorPreloadIcons(void)
 		}
 	}
 }
+#else
+
+static void Video_Atari_CursorFreePhases(void)
+{
+	free(s_curPhases);
+	s_curPhases = NULL;
+	s_curCachedIndex = 0xffff;
+}
+
+void Video_Atari_CursorPreloadIcons(void)
+{
+	bool visible = s_curVisible;
+
+	if (s_curPhases == NULL) {
+		uint16 cells = 0;
+		if (g_sprites == NULL) return;
+		/* For w <= 16, exactly w-1 of the 16 phases need two groups. */
+		for (uint16 i = 0; i < MOUSE_ICON_COUNT; i++) {
+			const uint8 *r = g_sprites[i];
+			cells = max(cells, r[1] * (15 + r[0]));
+		}
+		s_curPhases = malloc(10u * cells);
+		if (s_curPhases == NULL || ((size_t)s_curPhases & 3) != 0) {
+			GUI_Atari_ArtworkError("Cannot allocate the active cursor phases.", NULL);
+			return;
+		}
+	}
+	if (s_curSelectedIcon != 0xffff) {
+		Video_Atari_CursorUseIcon(s_curSelectedIcon, s_curIconLeft, s_curIconTop);
+		if (!visible) Video_Atari_CursorHide();
+	}
+}
+
+static void Video_Atari_CursorShiftPhase(CursorIcon *icon, uint16 phase, bool mono)
+{
+	uint16 prev = phase - 1, before = icon->groups[prev], after = icon->groups[phase];
+	const uint16 *src = icon->data[prev], *srcMask = icon->mask[prev];
+	uint16 *dst = icon->data[phase], *dstMask = icon->mask[phase];
+
+	for (uint16 y = 0; y < icon->h; y++) {
+		uint16 carryMask = 0;
+		uint16 carry[4] = {0, 0, 0, 0};
+		for (uint16 g = 0; g < after; g++) {
+			const uint16 *s = src + g * 4;
+			uint16 a = g < before ? s[0] : 0, b = g < before ? s[1] : 0;
+			uint16 c = g < before ? s[2] : 0, d = g < before ? s[3] : 0;
+			uint16 m = g < before ? srcMask[g] : 0;
+			if (mono) {
+				dst[0] = (a >> 2) | carry[0];
+				dst[1] = (b >> 2) | (a << 14);
+				dst[2] = (c >> 2) | carry[2];
+				dst[3] = (d >> 2) | (c << 14);
+				carry[0] = b << 14;
+				carry[2] = d << 14;
+			} else {
+				dst[0] = (a >> 1) | carry[0];
+				dst[1] = (b >> 1) | carry[1];
+				dst[2] = (c >> 1) | carry[2];
+				dst[3] = (d >> 1) | carry[3];
+				carry[0] = a << 15;
+				carry[1] = b << 15;
+				carry[2] = c << 15;
+				carry[3] = d << 15;
+			}
+			dst += 4;
+			*dstMask++ = (m >> 1) | carryMask;
+			carryMask = m << 15;
+		}
+		src += before * 4;
+		srcMask += before;
+	}
+}
+
+static __attribute__((noinline)) void Video_Atari_CursorBuildActive(uint16 index)
+{
+	CursorIcon *icon = &s_curActiveIcon;
+	const uint8 *r = g_sprites[index];
+	uint16 *data = s_curPhases, *mask = data + 4 * r[1] * (15 + r[0]);
+	bool mono = Video_Atari_Mono();
+
+	icon->w = r[0]; icon->h = r[1];
+	icon->bboxX = r[2]; icon->bboxY = r[3];
+	for (uint16 phase = 0; phase < CURSOR_PHASES; phase++) {
+		uint16 groups = (phase + icon->w + 15) >> 4;
+		uint16 cells = groups * icon->h;
+		icon->groups[phase] = groups;
+		icon->data[phase] = data;
+		icon->mask[phase] = mask;
+		if (phase == 0) Video_Atari_CursorFillPhase(icon, 0, r + 4, icon->w, index == 0);
+		else Video_Atari_CursorShiftPhase(icon, phase, mono);
+		data += cells * 4;
+		mask += cells;
+	}
+	s_curCachedIndex = index;
+	s_curIconPaletteGeneration = s_paletteGeneration;
+}
+#endif
 
 /**
  * Select the pre-shifted bitplane phase of icon `iconIndex` for a cursor
@@ -2306,10 +2430,17 @@ bool Video_Atari_CursorUseIcon(uint16 iconIndex, int16 left, int16 top)
 
 	if (iconIndex >= MOUSE_ICON_COUNT) return false;
 
+#ifdef ATARI_ST_ONLY
+	if (s_curPhases == NULL) return false;
+	if (s_curCachedIndex != iconIndex || s_curIconPaletteGeneration != s_paletteGeneration)
+		Video_Atari_CursorBuildActive(iconIndex);
+	icon = &s_curActiveIcon;
+#else
 	if (s_curIconPaletteGeneration != s_paletteGeneration) Video_Atari_CursorPreloadIcons();
 
 	icon = &s_curIcon[iconIndex];
 	if (!icon->valid) return false;
+#endif
 	s_curSelectedIcon = iconIndex;
 	s_curIconLeft = left;
 	s_curIconTop = top;
@@ -2347,13 +2478,14 @@ bool Video_Atari_CursorUseIcon(uint16 iconIndex, int16 left, int16 top)
 		s_curDirty = true;
 		s_curGroups = 0;
 		s_curH = 0;
+#ifndef ATARI_ST_ONLY
 		s_curKeySprite = NULL;
+#endif
 		return true;
 	}
 
 	s_curY = top + (int16)lineSkip;
 	s_curH = (uint16)(lineEnd - s_curY);
-	s_curShift = phase;
 	s_curGroup = visGroup0;
 	s_curGroups = (uint16)(visGroupEnd - visGroup0);
 	s_curVisible = true;
@@ -2367,7 +2499,9 @@ bool Video_Atari_CursorUseIcon(uint16 iconIndex, int16 left, int16 top)
 	/* the slow-path cache key no longer describes what is on screen --
 	 * make sure a later fall-back call always rebuilds rather than
 	 * wrongly trusting a stale cache hit */
+#ifndef ATARI_ST_ONLY
 	s_curKeySprite = NULL;
+#endif
 
 	return true;
 }
@@ -2437,7 +2571,10 @@ extern void Video_Atari_CursorRefreshPointer(CursorRefreshArgs *args);
 extern long Video_Atari_CursorRowsEqual(const uint16 *a, long strideA, const uint16 *b,
                                         long strideB, long lines, long words);
 static const uint16 s_cursorAllOnes[CURSOR_MAX_GROUPS] = {
-	0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff
+	0xffff, 0xffff
+#ifndef ATARI_ST_ONLY
+	, 0xffff, 0xffff, 0xffff, 0xffff
+#endif
 };
 
 /* Movement, actual hiding and screen shifts restore this backup.
@@ -2537,6 +2674,7 @@ static void Video_Atari_CursorSync(uint8 *base)
 {
 	bool same;
 
+#ifndef ATARI_ST_ONLY
 	/* Palette changes rebuild icon caches eagerly. Uncached sprites need
 	 * their private chunky render again; defer it if a GUI mouse lock or
 	 * an outstanding hide is active. */
@@ -2546,6 +2684,7 @@ static void Video_Atari_CursorSync(uint8 *base)
 		GUI_Mouse_Hide();
 		GUI_Mouse_Show();
 	}
+#endif
 	if (Video_Atari_CursorSuppressed()) {
 		if (s_curDrawn) Video_Atari_CursorEraseFull();
 		s_curDirty = false;
@@ -3503,6 +3642,14 @@ static uint8 *Video_Atari_PlanarBase(void)
 {
 	if (s_planarBase != NULL) return s_planarBase;
 	return (uint8 *)Logbase() + s_center_image_offset;
+}
+
+uint16 *Video_Atari_ShakeScratch(uint16 bytes)
+{
+	if (s_modalPage == NULL || bytes > ST_SHAKE_PADDING - ST_SHAKE_CURSOR_BYTES) return NULL;
+	/* Anchor to the paired allocation, not the current (possibly modal) target.
+	 * Start after the cursor backup, which can be live throughout this call. */
+	return (uint16 *)(s_modalPage - (ATARI_PLANAR_PAGE_BYTES + ST_SHAKE_PADDING - ST_SHAKE_CURSOR_BYTES));
 }
 
 static void GCC_OPTIMIZE_SIZE Video_Atari_SelectModalTarget(uint8 *page)
@@ -7207,12 +7354,7 @@ void Video_SetPalette(void *palette, int from, int length)
 			s_paletteGeneration++;
 			s_minimapPaletteChanged = true;
 		}
-		/* Eagerly rebuild the persistent per-icon pre-shift cache too: it
-		 * has no per-call key check like the slow path, so without this it
-		 * would otherwise go on serving stale pen values until the next
-		 * icon switch happens to fall through to the (also stale-generation-
-		 * aware) Video_Atari_CursorUseIcon() check. Rare event, cheap to
-		 * redo eagerly here. */
+		/* Refresh the selected icon even if the pointer does not move. */
 		if (changedFrom >= 0) Video_Atari_CursorPreloadIcons();
 #ifndef ATARI_ST_ONLY
 		/* Repaint only when a large amount of colors are changing, for fading

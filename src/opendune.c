@@ -1095,7 +1095,13 @@ static void GameLoop_Main(void)
 
 	uint16 key;
 
-	String_Init();
+	if (!String_Init()) {
+#ifdef ATARI_ST_ONLY
+		GUI_Atari_ArtworkError("Cannot load prepared game text. See error.log.", NULL);
+#else
+		return;
+#endif
+	}
 #ifndef ATARI_ST_ONLY
 	Sprites_Init();
 #endif
@@ -1363,6 +1369,9 @@ static void GameLoop_Main(void)
 static bool OpenDune_Init(int screen_magnification, VideoScaleFilter filter, int frame_rate)
 {
 	if (!Font_Init()) {
+#ifdef ATARI_ST_ONLY
+		GUI_Atari_ArtworkError("Cannot load prepared fonts. Run INSTALL.TOS.", NULL);
+#else
 		Error(
 			"--------------------------\n"
 			"ERROR LOADING DATA FILE\n"
@@ -1370,6 +1379,7 @@ static bool OpenDune_Init(int screen_magnification, VideoScaleFilter filter, int
 			"Did you copy the Dune2 1.07eu data files into the data directory ?\n"
 			"\n"
 		);
+#endif
 
 		return false;
 	}

@@ -1594,9 +1594,15 @@ bool Structure_BuildObject(Structure *s, uint16 objectType)
 
 			{
 				FILE_TRACE_BEGIN("factory");
+#ifdef ATARI_ST_ONLY
+				bool restoreEffects = Voice_SuspendBattleEffects();
+#endif
 				ATARI_PACK_ADD(ATARI_PACK_BIT(ATARI_PACK_MENTAT));
 				res = GUI_DisplayFactoryWindow(s->o.type, upgradeCost);
 				ATARI_PACK_END();
+#ifdef ATARI_ST_ONLY
+				Voice_ResumeBattleEffects(restoreEffects);
+#endif
 				FILE_TRACE_END();
 			}
 

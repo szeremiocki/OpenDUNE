@@ -125,6 +125,7 @@ static void GUI_Widget_DrawRepairUpgrade(Widget *w, const Structure *s)
 		return;
 	}
 #ifdef TOS
+	if (VIEWPORT_WIDE) w->shortcut = GUI_Widget_GetShortcut(*String_Get_ByIndex(w->stringID));
 	if (GUI_Sidebar_Active()) w->flags.invisible = false;
 	else
 #endif
@@ -284,6 +285,35 @@ void GUI_Widget_SpriteButton_Draw(Widget *w)
  *
  * @param w The widget (which is a button) to draw.
  */
+static uint16 GUI_Widget_ProductionLabelTop(const Widget *w)
+{
+	return w->offsetY + w->height - (g_productionStringID == STR_UPGRADINGD_DONE ? 19 : 9);
+}
+
+static void GUI_Widget_SetProductionShortcut(Widget *w)
+{
+	uint16 id = g_productionStringID;
+
+	if (id == STR_D_DONE || id == STR_UPGRADINGD_DONE) id = STR_ON_HOLD;
+	w->shortcut = GUI_Widget_GetShortcut(*String_Get_ByIndex(id));
+}
+
+static void GUI_Widget_DrawProductionLabel(const Widget *w, uint8 colour, uint16 percent)
+{
+	const char *text = String_Get_ByIndex(g_productionStringID);
+	uint16 y = GUI_Widget_ProductionLabelTop(w);
+
+	if (g_productionStringID == STR_UPGRADINGD_DONE) {
+		GUI_DrawText_Wrapper(text, w->offsetX + 1, y, colour, 0, 0x021, percent);
+	} else {
+		uint16 x = w->offsetX + w->width / 2;
+		if (g_productionStringID == STR_D_DONE)
+			GUI_DrawText_Wrapper(text, x, y, colour, 0, 0x121, percent);
+		else
+			GUI_DrawText_Wrapper(text, x, y, g_productionStringID == STR_PLACE_IT ? 0xEF : colour, 0, 0x121);
+	}
+}
+
 void GUI_Widget_SpriteTextButton_Draw(Widget *w)
 {
 	Screen oldScreenID;
@@ -291,14 +321,12 @@ void GUI_Widget_SpriteTextButton_Draw(Widget *w)
 	uint16 positionX, positionY;
 	uint16 width, height;
 	uint16 spriteID;
-	uint16 percentDone;
 	bool buttonDown;
 	bool flat = false;
 
 	if (w == NULL) return;
 
 	spriteID    = 0;
-	percentDone = 0;
 
 	s = Structure_Get_ByPackedTile(g_selectionPosition);
 	if (s == NULL) return;
@@ -388,40 +416,16 @@ void GUI_Widget_SpriteTextButton_Draw(Widget *w)
 		if (spriteID != 0) GUI_DrawSprite(SCREEN_ACTIVE, g_sprites[spriteID], spriteID, GUI_SPRITE_COLOUR_EMBEDDED, positionX + 2, positionY + 2, 0, DRAWSPRITE_FLAG_REMAP, g_paletteMapping1, buttonDown && !flat ? 1 : 0);
 	}
 
-	percentDone = GUI_Widget_ProductionPercent(s);
-
-	if (g_productionStringID == STR_UPGRADINGD_DONE) {
-		GUI_DrawText_Wrapper(
-			String_Get_ByIndex(g_productionStringID),
-			positionX + 1,
-			positionY + height - 19,
-			buttonDown && !flat ? 0xE : 0xF,
-			0,
-			0x021,
-			percentDone
-		);
-	} else if (g_productionStringID == STR_D_DONE) {
-		GUI_DrawText_Wrapper(
-			String_Get_ByIndex(g_productionStringID),
-			positionX + width / 2,
-			positionY + height - 9,
-			(g_productionStringID == STR_PLACE_IT) ? 0xEF : (buttonDown && !flat ? 0xE : 0xF),
-			0,
-			0x121,
-			percentDone
-		);
-	} else {
-		GUI_DrawText_Wrapper(String_Get_ByIndex(g_productionStringID),
-		    positionX + width / 2, positionY + height - 9,
-		    g_productionStringID == STR_PLACE_IT ? 0xEF : buttonDown && !flat ? 0xE : 0xF, 0, 0x121);
+#ifdef TOS
+	if (GUI_Sidebar_Active()) {
+		bool progress = g_productionStringID == STR_D_DONE || g_productionStringID == STR_UPGRADINGD_DONE;
+		GUI_Sidebar_CaptureProductionLabel(progress && !buttonDown ? GUI_Widget_ProductionLabelTop(w) : 0);
 	}
+#endif
+	GUI_Widget_DrawProductionLabel(w, buttonDown && !flat ? 0xE : 0xF, GUI_Widget_ProductionPercent(s));
 	if (buttonDown && flat) GUI_Widget_FlatButtonFrame(w);
 
-	if (g_productionStringID == STR_D_DONE || g_productionStringID == STR_UPGRADINGD_DONE) {
-		w->shortcut = GUI_Widget_GetShortcut(*String_Get_ByIndex(STR_ON_HOLD));
-	} else {
-		w->shortcut = GUI_Widget_GetShortcut(*String_Get_ByIndex(g_productionStringID));
-	}
+	GUI_Widget_SetProductionShortcut(w);
 
 #ifdef TOS
 	if (GUI_Sidebar_Active()) {
@@ -579,6 +583,18 @@ void GUI_Widget_Scrollbar_Draw(Widget *w)
 	scrollbar->dirty = 0;
 }
 
+static void GUI_Widget_SetCommand(Widget *w, uint16 action)
+{
+	w->stringID = g_table_actionInfo[action].stringID;
+	w->shortcut = GUI_Widget_GetShortcut(*String_Get_ByIndex(w->stringID));
+	if (g_config.language == LANGUAGE_FRENCH) {
+		if (w->stringID == STR_MOVE) w->shortcut2 = 0x27;
+		else if (w->stringID == STR_RETURN) w->shortcut2 = 0x13;
+	} else if (g_config.language == LANGUAGE_GERMAN && w->stringID == STR_GUARD) {
+		w->shortcut2 = 0x17;
+	}
+}
+
 /**
  * Gets the action type used to determine how to draw the panel on the right side of the screen.
  *
@@ -716,7 +732,8 @@ typedef struct SidebarVisibleState {
 /* Set when the unit's command is the only thing that changed since the last panel draw. */
 static bool s_planarActionOnly;
 enum { SIDEBAR_UPDATE_HEALTH = 1, SIDEBAR_UPDATE_STATS = 2,
-       SIDEBAR_UPDATE_REPAIR = 4, SIDEBAR_UPDATE_PRODUCTION = 8 };
+       SIDEBAR_UPDATE_REPAIR = 4, SIDEBAR_UPDATE_PRODUCTION = 8,
+       SIDEBAR_UPDATE_PRODUCTION_LABEL = 16 };
 static uint16 s_planarUpdates;
 enum { SIDEBAR_REDRAW_BACKGROUND = 1, SIDEBAR_REDRAW_PORTRAIT = 2,
        SIDEBAR_REDRAW_NAME = 4, SIDEBAR_REDRAW_GAUGE = 8,
@@ -727,6 +744,8 @@ static uint16 s_planarRedraw;
 static uint16 GUI_Widget_ActionPanel_GetPlanarActionType(bool forceDraw)
 {
 	static SidebarVisibleState displayed;
+	static bool wasWide;
+	const bool wide = VIEWPORT_WIDE;
 	SidebarVisibleState state;
 	bool valid;
 	const Object *o = NULL;
@@ -744,7 +763,7 @@ static uint16 GUI_Widget_ActionPanel_GetPlanarActionType(bool forceDraw)
 		state.type = g_structureActiveType;
 	} else if (g_unitHouseMissile != NULL) {
 		state.actionType = 8;
-		state.value1 = g_houseMissileCountdown > 1 ? g_houseMissileCountdown - 1 : 0;
+		if (!wide) state.value1 = g_houseMissileCountdown > 1 ? g_houseMissileCountdown - 1 : 0;
 	} else if (g_unitSelected != NULL) {
 		if (g_selectionType == SELECTIONTYPE_TARGET) {
 			state.actionType = g_activeAction == ACTION_ATTACK ? 4 : g_activeAction == ACTION_MOVE ? 5 : 6;
@@ -769,28 +788,34 @@ static uint16 GUI_Widget_ActionPanel_GetPlanarActionType(bool forceDraw)
 		GUI_UpdateProductionStringID();
 	}
 	if (o != NULL) {
-		uint16 current = min(o->hitpoints, oi->hitpoints), maximum = max(1, oi->hitpoints);
 		state.type = o->type;
 		state.index = o->index;
 		state.house = o->houseID;
-		state.healthWidth = max(1, current * 24 / maximum);
-		state.healthColour = current <= maximum / 4 ? 8 : current <= maximum / 2 ? 5 : 4;
+		if (!wide) {
+			uint16 current = min(o->hitpoints, oi->hitpoints), maximum = max(1, oi->hitpoints);
+			state.healthWidth = max(1, current * 24 / maximum);
+			state.healthColour = current <= maximum / 4 ? 8 : current <= maximum / 2 ? 5 : 4;
+		}
 	}
 	if (s != NULL && (state.owner == g_playerHouseID || g_debugGame)) {
-		House *h = House_Get_ByIndex(o->houseID);
-		const StructureInfo *si = &g_table_structureInfo[o->type];
-		Unit *linked;
-
 		g_structureHighHealth = o->hitpoints > oi->hitpoints / 2;
 		state.repair = o->flags.s.upgrading ? 3 : o->hitpoints != oi->hitpoints ?
 		               (o->flags.s.repairing ? 2 : 1) : 0;
 		state.upgrade = s->upgradeTimeLeft != 0;
 		if (oi->flags.factory || o->type == STRUCTURE_PALACE) {
 			state.production = g_productionStringID;
-			state.percent = GUI_Widget_ProductionPercent(s);
-			state.objectType = s->objectType;
+			if (!wide) {
+				state.percent = GUI_Widget_ProductionPercent(s);
+				state.objectType = s->objectType;
+			}
 			state.value3 = s->countDown == 0;
 		}
+	}
+	if (!wide && s != NULL && (state.owner == g_playerHouseID || g_debugGame)) {
+		House *h = House_Get_ByIndex(o->houseID);
+		const StructureInfo *si = &g_table_structureInfo[o->type];
+		Unit *linked;
+
 		switch (o->type) {
 			case STRUCTURE_REPAIR:
 				linked = Structure_GetLinkedUnit(s);
@@ -824,7 +849,16 @@ static uint16 GUI_Widget_ActionPanel_GetPlanarActionType(bool forceDraw)
 	s_planarActionOnly = false;
 	s_planarUpdates = 0;
 	s_planarRedraw = SIDEBAR_REDRAW_ALL;
-	valid = GUI_Sidebar_Valid();
+	if (wide) {
+		bool update = forceDraw || !wasWide || !Memory_Equal16(&state, &displayed, sizeof(state));
+
+		wasWide = true;
+		if (!update) return 0;
+		displayed = state;
+		return state.actionType;
+	}
+	valid = !wasWide && GUI_Sidebar_Valid();
+	wasWide = false;
 	if (!forceDraw && valid && Memory_Equal16(&state, &displayed, sizeof(state))) return 0;
 	/* Selection changes also request forceDraw; an unchanged selection still forces restoration. */
 	if (valid && state.actionType == 2 && displayed.actionType == 2 &&
@@ -879,7 +913,12 @@ static uint16 GUI_Widget_ActionPanel_GetPlanarActionType(bool forceDraw)
 					same.percent = displayed.percent;
 					same.objectType = displayed.objectType;
 					if (state.type != STRUCTURE_PALACE) same.value3 = displayed.value3;
-					updates |= SIDEBAR_UPDATE_PRODUCTION;
+					if (state.production == displayed.production && state.objectType == displayed.objectType &&
+					    state.value3 == displayed.value3 && !production->state.hover2 &&
+					    (state.production == STR_D_DONE || state.production == STR_UPGRADINGD_DONE))
+						updates |= SIDEBAR_UPDATE_PRODUCTION_LABEL;
+					else
+						updates |= SIDEBAR_UPDATE_PRODUCTION;
 				}
 			}
 			if (Memory_Equal16(&same, &displayed, sizeof(state))) s_planarUpdates = updates;
@@ -919,7 +958,11 @@ void GUI_Widget_ActionPanel_Draw(bool forceDraw)
 	Widget *widget24, *widget28, *widget2C, *widget30, *widget34;
 #ifdef TOS
 	bool native = Video_Atari_CursorDirect();
+	const bool wide = native && VIEWPORT_WIDE;
+#else
+	const bool wide = false;
 #endif
+	bool factoryPreview;
 
 	o  = NULL;
 	u  = NULL;
@@ -932,8 +975,7 @@ void GUI_Widget_ActionPanel_Draw(bool forceDraw)
 	isNotPlayerOwned = false;
 
 	actionType = GUI_Widget_ActionPanel_GetActionType(forceDraw);
-#ifdef TOS
-#endif
+	if (actionType == 0) return;
 
 	switch (actionType) {
 		case 2: { /* Unit */
@@ -993,9 +1035,20 @@ void GUI_Widget_ActionPanel_Draw(bool forceDraw)
 			break;
 
 	}
+	factoryPreview = actionType == 3 && !isNotPlayerOwned && oi->flags.factory;
 
 #ifdef TOS
 	if (native && s_planarUpdates != 0) {
+		if (s_planarUpdates == SIDEBAR_UPDATE_PRODUCTION_LABEL) {
+			const Widget *production = GUI_Widget_Get_ByIndex(g_widgetLinkedListHead, 5);
+			uint16 top = GUI_Widget_ProductionLabelTop(production);
+
+			if (GUI_Sidebar_BeginProductionLabel(top)) {
+				GUI_Widget_DrawProductionLabel(production, 0xF, GUI_Widget_ProductionPercent(s));
+				GUI_Sidebar_EndProductionLabel(top);
+				return;
+			}
+		}
 		oldScreenID = GFX_Screen_SetActive(SCREEN_1);
 		GUI_Sidebar_Begin();
 		if ((s_planarUpdates & SIDEBAR_UPDATE_HEALTH) != 0) GUI_DrawProgressbar(o->hitpoints, oi->hitpoints);
@@ -1008,8 +1061,15 @@ void GUI_Widget_ActionPanel_Draw(bool forceDraw)
 
 			GUI_Widget_DrawRepairUpgrade(repair, s);
 		}
-		if ((s_planarUpdates & SIDEBAR_UPDATE_PRODUCTION) != 0)
-			GUI_Widget_Draw(GUI_Widget_Get_ByIndex(g_widgetLinkedListHead, 5));
+		if ((s_planarUpdates & (SIDEBAR_UPDATE_PRODUCTION | SIDEBAR_UPDATE_PRODUCTION_LABEL)) != 0) {
+			Widget *production = GUI_Widget_Get_ByIndex(g_widgetLinkedListHead, 5);
+			if ((s_planarUpdates & SIDEBAR_UPDATE_PRODUCTION_LABEL) != 0 &&
+			    GUI_Sidebar_RestoreProductionLabel(GUI_Widget_ProductionLabelTop(production))) {
+				GUI_Widget_DrawProductionLabel(production, 0xF, GUI_Widget_ProductionPercent(s));
+			} else {
+				GUI_Widget_Draw(production);
+			}
+		}
 		GUI_Sidebar_End();
 		GFX_Screen_SetActive(oldScreenID);
 		return;
@@ -1044,12 +1104,14 @@ void GUI_Widget_ActionPanel_Draw(bool forceDraw)
 		Widget *w = g_widgetLinkedListHead;
 		int i;
 
-		oldScreenID = GFX_Screen_SetActive(SCREEN_1);
-		oldWidgetID = Widget_SetCurrentWidget(6);
+		if (!wide) {
+			oldScreenID = GFX_Screen_SetActive(SCREEN_1);
+			oldWidgetID = Widget_SetCurrentWidget(6);
+		}
 #ifdef TOS
 		if (native) {
 			GUI_Widget_InvalidateIdleBattle();
-			GUI_Sidebar_Begin();
+			if (!wide) GUI_Sidebar_Begin();
 		}
 #endif
 
@@ -1074,11 +1136,11 @@ void GUI_Widget_ActionPanel_Draw(bool forceDraw)
 			GUI_Widget_MakeInvisible(widget2C);
 			GUI_Widget_MakeInvisible(widget34);
 			for (i = 0; i < 4; i++) GUI_Widget_MakeInvisible(buttons[i]);
-			GUI_Widget_DrawBorder(g_curWidgetIndex, 0, 0);
+			if (!wide) GUI_Widget_DrawBorder(g_curWidgetIndex, 0, 0);
 		}
 	}
 
-	if (actionType > 1) {
+	if (!wide && actionType > 1) {
 		uint16 stringID = STR_NULL;
 		uint16 spriteID = 0xFFFF;
 
@@ -1111,10 +1173,7 @@ void GUI_Widget_ActionPanel_Draw(bool forceDraw)
 
 		switch (actionType) {
 			case 3: /* Structure */
-				if (oi->flags.factory && !isNotPlayerOwned) {
-					GUI_Widget_MakeVisible(widget28);
-					break;
-				}
+				if (factoryPreview) break;
 				/* Fall through */
 			case 2: /* Unit */
 			case 7: /* Placement */
@@ -1165,6 +1224,13 @@ void GUI_Widget_ActionPanel_Draw(bool forceDraw)
 			}
 		}
 
+	}
+
+	/* Wide layout uses the same widget state, with widget painting suppressed. */
+	if (factoryPreview) GUI_Widget_MakeVisible(widget28);
+	if (actionType >= 4 && actionType <= 7) GUI_Widget_MakeVisible(widget30);
+
+	if (actionType > 1) {
 		if (!isNotPlayerOwned || g_debugGame) {
 			switch (actionType) {
 				case 2: /* Unit */
@@ -1191,15 +1257,7 @@ void GUI_Widget_ActionPanel_Draw(bool forceDraw)
 						    buttons[i]->state.selected == (actions[i] == actionCurrent) &&
 						    (actions[i] == actionCurrent || (!buttons[i]->state.hover1 && !buttons[i]->state.hover2));
 #endif
-						buttons[i]->stringID = g_table_actionInfo[actions[i]].stringID;
-						buttons[i]->shortcut = GUI_Widget_GetShortcut(String_Get_ByIndex(buttons[i]->stringID)[0]);
-
-						if (g_config.language == LANGUAGE_FRENCH) {
-							if (buttons[i]->stringID == STR_MOVE) buttons[i]->shortcut2 = 0x27;	/* L key */
-							else if (buttons[i]->stringID == STR_RETURN) buttons[i]->shortcut2 = 0x13;	/* E key */
-						} else if (g_config.language == LANGUAGE_GERMAN) {
-							if (buttons[i]->stringID == STR_GUARD) buttons[i]->shortcut2 = 0x17;	/* U key */
-						}
+						GUI_Widget_SetCommand(buttons[i], actions[i]);
 
 #ifdef TOS
 						if (native) buttons[i]->flags.invisible = false;
@@ -1231,10 +1289,12 @@ void GUI_Widget_ActionPanel_Draw(bool forceDraw)
 							else
 #endif
 							GUI_Widget_MakeVisible(widget2C);
-							GUI_Widget_Draw(widget2C);
+							if (wide) GUI_Widget_SetProductionShortcut(widget2C);
+							else GUI_Widget_Draw(widget2C);
 						}
 					}
 
+					if (wide) break;
 					switch (o->type) {
 						case STRUCTURE_SLAB_1x1: break;
 						case STRUCTURE_SLAB_2x2: break;
@@ -1277,28 +1337,25 @@ void GUI_Widget_ActionPanel_Draw(bool forceDraw)
 				} break;
 
 				case 4: /* Attack */
-					GUI_Widget_MakeVisible(widget30);
-					GUI_DrawText_Wrapper(String_Get_ByIndex(STR_SELECTTARGET), 259, 76, g_curWidgetFGColourBlink, 0, 0x11);
+					if (!wide) GUI_DrawText_Wrapper(String_Get_ByIndex(STR_SELECTTARGET), 259, 76, g_curWidgetFGColourBlink, 0, 0x11);
 					break;
 
 				case 5: /* Movement */
-					GUI_Widget_MakeVisible(widget30);
-					GUI_DrawText_Wrapper(String_Get_ByIndex(STR_SELECTDESTINATION), 259, 76, g_curWidgetFGColourBlink, 0, 0x11);
+					if (!wide) GUI_DrawText_Wrapper(String_Get_ByIndex(STR_SELECTDESTINATION), 259, 76, g_curWidgetFGColourBlink, 0, 0x11);
 					break;
 
 				case 6: /* Harvest */
-					GUI_Widget_MakeVisible(widget30);
-					GUI_DrawText_Wrapper(String_Get_ByIndex(STR_SELECTPLACE_TOHARVEST), 259, 76, g_curWidgetFGColourBlink, 0, 0x11);
+					if (!wide) GUI_DrawText_Wrapper(String_Get_ByIndex(STR_SELECTPLACE_TOHARVEST), 259, 76, g_curWidgetFGColourBlink, 0, 0x11);
 					break;
 
 				case 7: /* Placement */
-					GUI_Widget_MakeVisible(widget30);
-					GUI_DrawText_Wrapper(String_Get_ByIndex(STR_SELECTLOCATION_TOBUILD), 259, 84, g_curWidgetFGColourBlink, 0, 0x11);
+					if (!wide) GUI_DrawText_Wrapper(String_Get_ByIndex(STR_SELECTLOCATION_TOBUILD), 259, 84, g_curWidgetFGColourBlink, 0, 0x11);
 					break;
 
 				case 8: /* House Missile */
 				{
 					int16 count = (int16)g_houseMissileCountdown - 1;
+					if (wide) break;
 					if (count <= 0) count = 0;
 
 					GUI_DrawText_Wrapper(String_Get_ByIndex(STR_PICK_TARGETTMINUS_D), 259, 84, g_curWidgetFGColourBlink, 0, 0x11, count);
@@ -1310,6 +1367,7 @@ void GUI_Widget_ActionPanel_Draw(bool forceDraw)
 		}
 	}
 
+	if (wide) return;
 	if (actionType != 0) {
 		bool presented = false;
 #ifdef TOS

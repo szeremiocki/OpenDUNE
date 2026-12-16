@@ -48,6 +48,8 @@ extern void Voice_UnloadVoices(void);
 #ifdef ATARI_ST_ONLY
 extern void Voice_PreloadEffect(uint16 effect);
 extern void Voice_PreloadFeedback(uint16 feedback, uint16 houseID);
+extern bool Voice_SuspendBattleEffects(void);
+extern void Voice_ResumeBattleEffects(bool suspended);
 #endif
 
 extern void Sound_StartSound(uint16 index);

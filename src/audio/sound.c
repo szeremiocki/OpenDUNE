@@ -299,6 +299,39 @@ void Voice_PreloadFeedback(uint16 feedback, uint16 houseID)
 	for (uint16 i = 0; i < NUM_SPEECH_PARTS; i++) Voice_PreloadSample(words[i], houseID);
 }
 
+static void Voice_PreloadBattle(uint16 houseID)
+{
+	for (uint16 voice = 0; voice < NUM_VOICES; voice++) {
+		char prefix = g_table_voices[voice].string[0];
+		if (prefix == '-' || prefix == '/' || prefix == '?') continue;
+		Voice_PreloadSample(voice, houseID);
+		sleepIdle();
+	}
+	/* Unit/carryall scripts also use this effect from the intro set. */
+	Voice_PreloadEffect(24);
+}
+
+bool Voice_SuspendBattleEffects(void)
+{
+	if (!AtariPack_HasBattleSfx()) return false;
+	Driver_Voice_Stop();
+	s_currentVoicePriority = 0;
+	for (uint16 voice = 0; voice < NUM_VOICES; voice++)
+		if (AtariPack_OwnsBattleSfx(g_voiceData[voice])) Voice_UnloadVoice(voice);
+	if (AtariPack_OwnsBattleSfx(s_onDemandVoice)) {
+		DSP_FreeSample(s_onDemandVoice);
+		s_onDemandVoice = NULL;
+	}
+	AtariPack_UnloadBattleSfx();
+	return true;
+}
+
+void Voice_ResumeBattleEffects(bool suspended)
+{
+	if (suspended && s_battleVoiceHouse < HOUSE_MAX && AtariPack_LoadAudio(ATARI_PACK_BATTLE_SFX))
+		Voice_PreloadBattle(s_battleVoiceHouse);
+}
+
 void Voice_LoadVoices(uint16 houseID)
 {
 	unsigned speech;
@@ -319,14 +352,7 @@ void Voice_LoadVoices(uint16 houseID)
 		}
 	}
 	s_battleSpeechReady = speech != ATARI_PACK_COUNT && AtariPack_LoadAudio(speech);
-	for (uint16 voice = 0; voice < NUM_VOICES; voice++) {
-		char prefix = g_table_voices[voice].string[0];
-		if (prefix == '-' || prefix == '/' || prefix == '?') continue;
-		Voice_PreloadSample(voice, houseID);
-		sleepIdle();
-	}
-	/* Unit/carryall scripts also use this effect from the intro set. */
-	Voice_PreloadEffect(24);
+	Voice_PreloadBattle(houseID);
 }
 #else
 /**

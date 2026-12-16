@@ -61,8 +61,10 @@ extern uint16 g_mouseSpriteIconIndex;
 extern void *g_fileRegionINI;
 extern uint16 *g_regions;
 
+#ifndef ATARI_ST_ONLY
 extern void *g_mouseSprite;
 extern void *g_mouseSpriteBuffer;
+#endif
 
 extern uint16 g_veiledTileID;     /*!< TileID of the veiled tile, at the end of the partily veiled tiles. */
 extern uint16 g_bloomTileID;      /*!< First bloom field ID. */
@@ -81,9 +83,11 @@ extern void Sprites_Uninit(void);
 extern uint8 Sprite_GetWidth(uint8 *sprite);
 extern uint8 Sprite_GetHeight(uint8 *sprite);
 #ifdef ATARI_ST_ONLY
+extern const uint8 *Sprites_GetCreditsArt(void);
 extern bool Sprites_LoadMentat(uint8 houseID);
 extern void Sprites_UnloadMentat(void);
 extern bool Sprites_LoadStrategicPieces(void);
+extern uint8 *Sprites_GetStrategicPiece(uint16 region);
 extern void Sprites_UnloadStrategicPieces(void);
 extern void Sprites_LoadTileMap(void);
 #endif

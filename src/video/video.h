@@ -101,18 +101,21 @@ static inline bool Video_Atari_CursorDirect(void)
 #else
 extern bool Video_Atari_CursorDirect(void);
 #endif
-extern bool Video_Atari_CursorPrepare(const void *sprite, uint16 x, uint16 y,
-                                      uint16 w, uint16 h, int16 dx, int16 dy);
+#ifdef ATARI_ST_ONLY
+#define VIDEO_ATARI_CURSOR_MAX_WIDTH 32
+#define VIDEO_ATARI_CURSOR_MAX_HEIGHT 16
+#else
 #define VIDEO_ATARI_CURSOR_MAX_WIDTH 96
 #define VIDEO_ATARI_CURSOR_MAX_HEIGHT 64
+extern bool Video_Atari_CursorPrepare(const void *sprite, uint16 x, uint16 y,
+                                      uint16 w, uint16 h, int16 dx, int16 dy);
 extern void Video_Atari_CursorBuild(const uint8 *chunky, uint16 stride);
+#endif
 extern void Video_Atari_CursorHide(void);
 extern void Video_Atari_CursorEraseHidden(void);
 
-/* Persistent, pre-shifted (all 16 sub-16px horizontal phases) bitplane cache
- * for every mouse cursor icon (MOUSE.SHP), built once at load time and once
- * more whenever the palette quantization changes -- never on the movement
- * hot path. See the "Cursor icon preload" section of video_atari.c. */
+/* Reserve the active icon's 16 phases on ST-only; other Atari builds
+ * cache every icon. Refresh the selected icon after a palette change. */
 extern void Video_Atari_CursorPreloadIcons(void);
 extern bool Video_Atari_CursorUseIcon(uint16 iconIndex, int16 left, int16 top);
 
@@ -221,6 +224,9 @@ typedef enum AtariModalPage {
 extern bool Video_Atari_BeginRetainedModalPage(AtariModalPage owner, bool *reused);
 extern void Video_Atari_RetainModalPage(AtariModalPage owner);
 extern void Video_Atari_ForgetModalPage(void);
+/* Transient ST/STE shake scratch, separate from the cursor backup, or NULL if unavailable.
+ * Contents are not cleared and may be scanned by the shifter during a shake. */
+extern uint16 *Video_Atari_ShakeScratch(uint16 bytes);
 extern uint8 *Video_Atari_BorrowModalScratch(void);
 extern void Video_Atari_ReleaseModalScratch(void);
 extern void Video_Atari_ShowModalPage(bool forceSlide);

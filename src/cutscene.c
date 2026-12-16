@@ -415,7 +415,7 @@ static void GameLoop_PlayAnimation(const HouseAnimation_Animation *animation, bo
 #endif
 			{
 				Video_Atari_PresentPalette(g_palette1);
-				wsa = WSA_LoadInstalledCutscene(filenameBuffer, posX);
+				wsa = WSA_LoadInstalledCutscene(filenameBuffer, posX, intro);
 				if (wsa == NULL) return;
 				/* Cache loading must not consume narration/playback time. */
 				sleepIdle();
@@ -1589,7 +1589,7 @@ static void Gameloop_Logos(void)
 	if (native) {
 		/* Install the logo mapping before playback. */
 		Video_Atari_PresentPalette(g_palette_998A);
-		wsa = WSA_LoadInstalledCutscene("WESTWOOD.WSA", 0);
+		wsa = WSA_LoadInstalledCutscene("WESTWOOD.WSA", 0, true);
 	}
 #ifndef ATARI_ST_ONLY
 	else
@@ -1690,6 +1690,16 @@ logos_exit:
  */
 void GameLoop_GameIntroAnimation(void)
 {
+#ifdef ATARI_ST_ONLY
+	const HouseAnimation_Animation *scene = g_table_houseAnimation_animation[HOUSEANIMATION_INTRO];
+	uint32 largest = WSA_InstalledSize("WESTWOOD.WSA");
+	for (; scene->duration != 0; scene++) {
+		if ((scene->flags & 3) == 0) continue;
+		uint32 size = WSA_InstalledSize(scene->string);
+		if (size > largest) largest = size;
+	}
+	if (!WSA_BeginIntro(largest)) return;
+#endif
 #ifdef TOS
 	const bool native = Video_Atari_CursorDirect();
 
@@ -1729,6 +1739,9 @@ void GameLoop_GameIntroAnimation(void)
 	}
 
 	GUI_ChangeSelectionType(SELECTIONTYPE_MENTAT);
+#ifdef ATARI_ST_ONLY
+	WSA_EndIntro();
+#endif
 #ifdef TOS
 	if (native) Timer_Change(Timer_Tick, 1000000 / 50);
 #endif

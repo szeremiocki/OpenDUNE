@@ -32,7 +32,12 @@ extern bool WSA_DisplayFrame(void *wsa, uint16 frameNext, uint16 posX, uint16 po
 /* The 304x120 intro window at x=8 uses a black-padded, screen-width canvas.
  * The display becomes the XOR accumulator until an offscreen operation.
  * The caller must not overwrite that window during direct playback. */
-extern void *WSA_LoadInstalledCutscene(const char *filename, uint16 x);
+extern void *WSA_LoadInstalledCutscene(const char *filename, uint16 x, bool intro);
+#ifdef ATARI_ST_ONLY
+extern uint32 WSA_InstalledSize(const char *filename);
+extern bool WSA_BeginIntro(uint32 size);
+extern void WSA_EndIntro(void);
+#endif
 #ifdef WSA_ENABLE_LEGACY
 extern void *WSA_LoadIntro(const char *filename, bool reserveDisplayFrame, uint16 x);
 /* screenX is -1 for compact or the intro's 0/8 origin. */
@@ -57,10 +62,16 @@ extern bool WSA_PresentInstalledPreview(const char *filename, uint16 x, uint16 y
                                        uint16 width, uint16 height);
 extern bool WSA_PresentPlanarRegion(void *wsa, uint16 x, uint16 y,
                                   uint16 left, uint16 top, uint16 width, uint16 height);
+#ifdef WSA_ENABLE_LEGACY
 /* Publish pending groups, optionally compositing equally sized, group-aligned
  * planar overlay rows and one opacity word per group. */
 extern bool WSA_PresentPlanar(void *wsa, uint16 x, uint16 y,
                              const uint16 *overlay, const uint16 *masks, bool force);
+#else
+/* One logical protection word per padded 16-pixel group per row. */
+extern bool WSA_DisplayMaskedFrame(void *wsa, uint16 frame, uint16 x, uint16 y,
+                                   Screen screen, const uint16 *mask);
+#endif
 #endif
 
 #endif /* WSA_H */

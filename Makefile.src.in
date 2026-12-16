@@ -86,7 +86,7 @@ all: $(BIN_DIR)/$(INSTALL)
 INSTALL_SHARED := file wsa video/video_atari video/atari_mono video/atari_dither video/atari_cps \
 	codec/format40 codec/format80 inifile ini string os/error os/readdir_atari
 ifneq ($(filter -DATARI_ST_ONLY,$(CFLAGS)),)
-INSTALL_SHARED += gfx video/atari_shapes
+INSTALL_SHARED += gfx video/atari_shapes gui/font
 endif
 INSTALL_SOURCES := $(addprefix $(SRC_DIR)/,$(addsuffix .c,atari_install $(INSTALL_SHARED)))
 INSTALL_OBJS := atari_install.o video/c2p1x1_8.o os/endian.o

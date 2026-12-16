@@ -418,12 +418,17 @@ fail:
 	return false;
 }
 
+void AtariPack_UnloadBattleSfx(void)
+{
+	free(s_battleSfx.bank);
+	s_battleSfx = (AtariResidentAudio){0};
+}
+
 void AtariPack_UnloadAudio(void)
 {
 	free(s_battleSpeech.bank);
-	free(s_battleSfx.bank);
 	s_battleSpeech = (AtariResidentAudio){0};
-	s_battleSfx = (AtariResidentAudio){0};
+	AtariPack_UnloadBattleSfx();
 }
 
 static uint8 *AtariPack_FindResidentAudio(const AtariResidentAudio *audio, const char *name, uint32 *length)
@@ -445,11 +450,20 @@ uint8 *AtariPack_FindAudio(const char *name, uint32 *length)
 	return sample != NULL ? sample : AtariPack_FindResidentAudio(&s_battleSpeech, name, length);
 }
 
+bool AtariPack_HasBattleSfx(void)
+{
+	return s_battleSfx.bank != NULL;
+}
+
+bool AtariPack_OwnsBattleSfx(const void *sample)
+{
+	return AtariPack_HasBattleSfx() &&
+	    (uintptr_t)sample - (uintptr_t)s_battleSfx.bank < s_battleSfx.payloadSize;
+}
+
 bool AtariPack_OwnsAudio(const void *sample)
 {
-	return (s_battleSfx.bank != NULL &&
-	    (uintptr_t)sample - (uintptr_t)s_battleSfx.bank < s_battleSfx.payloadSize) ||
-	    (s_battleSpeech.bank != NULL &&
+	return AtariPack_OwnsBattleSfx(sample) || (s_battleSpeech.bank != NULL &&
 	    (uintptr_t)sample - (uintptr_t)s_battleSpeech.bank < s_battleSpeech.payloadSize);
 }
 
@@ -579,7 +593,10 @@ AtariAsset AtariAsset_Open(const char *name, bool mono)
 {
 	const char *ext = strrchr(name, '.');
 	bool audio = ext != NULL && !strcasecmp(ext, ".S6P");
-	unsigned mode = audio || (ext != NULL && !strcasecmp(ext, ".RLE"))
+	unsigned mode = audio || (ext != NULL && (!strcasecmp(ext, ".RLE") ||
+	    !strcasecmp(ext, ".FNB") || !strcasecmp(ext, ".MCB") ||
+	    !strcasecmp(ext, ".PRB") || !strcasecmp(ext, ".SRB") ||
+	    !strcasecmp(ext, ".STB") || !strcasecmp(ext, ".HTB")))
 	    ? PACK_NEUTRAL : mono ? PACK_MONO : PACK_COLOUR;
 	uint8 slot;
 
@@ -666,7 +683,7 @@ bool AtariPack_InstallClose(const char *name, FILE *file, bool ok)
 	AtariPackOutput *out;
 	FILE *src = NULL, *dst = NULL;
 	char pack[13];
-	long size, offset;
+	long size, offset, padding;
 	uint8 buf[2048];
 
 	if (file == NULL) return false;
@@ -693,7 +710,12 @@ bool AtariPack_InstallClose(const char *name, FILE *file, bool ok)
 	dst = fopendatadir(SEARCHDIR_PERSONAL_DATA_DIR, pack, out->staged ? "ab" : "wb");
 	if (dst == NULL) goto fail;
 	out->staged = true;
-	if (fseek(dst, 0, SEEK_END) != 0 || (offset = ftell(dst)) < 0 || size > LONG_MAX - offset) goto fail;
+	if (fseek(dst, 0, SEEK_END) != 0 || (offset = ftell(dst)) < 0) goto fail;
+	/* PWS5 records are four-byte aligned relative to the member start. */
+	padding = (!strcasecmp(ext, ".PWS") || !strcasecmp(ext, ".PWM")) ? (4 - offset % 4) % 4 : 0;
+	if (size > LONG_MAX - offset - padding) goto fail;
+	offset += padding;
+	while (padding-- > 0) if (fputc(0, dst) == EOF) goto fail;
 	for (long left = size; left != 0;) {
 		size_t chunk = left > (long)sizeof(buf) ? sizeof(buf) : (size_t)left;
 		if (fread(buf, 1, chunk, src) != chunk || fwrite(buf, 1, chunk, dst) != chunk) goto fail;

@@ -36,10 +36,13 @@ static SidebarSprite *s_sprites[SIDEBAR_SPRITES];
 
 /* Destination of the primitives: the sidebar's top-left group in a planar surface. */
 static uint16 *s_dst;
-static uint16 s_hiddenPanel[SIDEBAR_HEIGHT][SIDEBAR_GROUPS * 4];
-static uint16 s_stride;
+static uint16 s_stride, s_textOriginY;
 static bool s_active, s_valid, s_complete;
 static int16 s_clipLeft, s_clipTop, s_clipRight, s_clipBottom;
+
+enum { PRODUCTION_LABEL_MAX_ROWS = 21 };
+static uint16 s_productionBacking[PRODUCTION_LABEL_MAX_ROWS][SIDEBAR_GROUPS * 4];
+static uint16 s_productionTop, s_productionPalette;
 
 bool GUI_Sidebar_Active(void) { return s_active; }
 bool GUI_Sidebar_FlatButtons(const Widget *w)
@@ -53,7 +56,11 @@ bool GUI_Sidebar_Valid(void)
 {
 	return s_valid;
 }
-void GUI_Sidebar_Invalidate(void) { s_valid = false; }
+void GUI_Sidebar_Invalidate(void)
+{
+	s_valid = false;
+	s_productionTop = 0;
+}
 
 void GUI_Sidebar_Free(void)
 {
@@ -64,20 +71,15 @@ void GUI_Sidebar_Free(void)
 		s_sprites[i] = NULL;
 	}
 #endif
-	s_valid = false;
+	GUI_Sidebar_Invalidate();
 }
 
 void GUI_Sidebar_Begin(void)
 {
-	assert(Video_Atari_CursorDirect() && !s_active);
-	/* The panel still prepares button states and keyboard shortcuts. */
-	if (VIEWPORT_WIDE) {
-		s_dst = s_hiddenPanel[0];
-		s_stride = SIDEBAR_GROUPS * 4;
-	} else {
-		s_dst = Video_Atari_LiveBegin(SIDEBAR_X, SIDEBAR_Y, SIDEBAR_WIDTH, SIDEBAR_HEIGHT);
-		s_stride = VIDEO_ATARI_LIVE_STRIDE;
-	}
+	assert(Video_Atari_CursorDirect() && !s_active && !VIEWPORT_WIDE);
+	s_dst = Video_Atari_LiveBegin(SIDEBAR_X, SIDEBAR_Y, SIDEBAR_WIDTH, SIDEBAR_HEIGHT);
+	s_stride = VIDEO_ATARI_LIVE_STRIDE;
+	s_textOriginY = SIDEBAR_Y;
 	s_active = true;
 	s_complete = true;
 	s_clipLeft = s_clipTop = 0;
@@ -89,9 +91,70 @@ void GUI_Sidebar_End(void)
 {
 	assert(s_active);
 	s_active = false;
-	if (!VIEWPORT_WIDE) Video_Atari_LiveEnd(SIDEBAR_X, SIDEBAR_Y, SIDEBAR_WIDTH, SIDEBAR_HEIGHT);
+	Video_Atari_LiveEnd(SIDEBAR_X, SIDEBAR_Y, SIDEBAR_WIDTH, SIDEBAR_HEIGHT);
 	/* A widget-only update cannot validate the rest of a replaced panel. */
 	s_valid |= s_complete;
+}
+
+void GUI_Sidebar_CaptureProductionLabel(uint16 top)
+{
+	const uint16 end = SIDEBAR_Y + SIDEBAR_HEIGHT;
+
+	s_productionTop = 0;
+	if (!s_active || top < end - PRODUCTION_LABEL_MAX_ROWS || top >= end) return;
+	/* Capture after painting the button and portrait, before painting the caption. */
+	Video_Atari_CopyPlanar(s_productionBacking[0], SIDEBAR_GROUPS * 4, 0, 0,
+	    s_dst, s_stride, 0, top - SIDEBAR_Y, SIDEBAR_WIDTH, end - top);
+	s_productionPalette = Video_Atari_GetPaletteGeneration();
+	s_productionTop = top;
+}
+
+static bool GUI_Sidebar_ProductionLabelReady(uint16 top)
+{
+	return s_valid && top != 0 && top == s_productionTop &&
+	    s_productionPalette == Video_Atari_GetPaletteGeneration();
+}
+
+static void GUI_Sidebar_CopyProductionLabel(uint16 top)
+{
+	Video_Atari_CopyPlanar(s_dst, s_stride, 0, top - SIDEBAR_Y,
+	    s_productionBacking[0], SIDEBAR_GROUPS * 4, 0, 0,
+	    SIDEBAR_WIDTH, SIDEBAR_Y + SIDEBAR_HEIGHT - top);
+}
+
+bool GUI_Sidebar_RestoreProductionLabel(uint16 top)
+{
+	if (!s_active || !GUI_Sidebar_ProductionLabelReady(top)) return false;
+	GUI_Sidebar_CopyProductionLabel(top);
+	return true;
+}
+
+bool GUI_Sidebar_BeginProductionLabel(uint16 top)
+{
+	uint16 bytes;
+
+	assert(!s_active && !VIEWPORT_WIDE);
+	if (!GUI_Sidebar_ProductionLabelReady(top)) return false;
+	bytes = (SIDEBAR_Y + SIDEBAR_HEIGHT - top) * sizeof(s_productionBacking[0]);
+	s_dst = Video_Atari_ShakeScratch(bytes);
+	if (s_dst == NULL) return false;
+	s_stride = SIDEBAR_GROUPS * 4;
+	s_textOriginY = top;
+	s_clipLeft = 0;
+	s_clipRight = SIDEBAR_WIDTH - 1;
+	s_clipTop = top - SIDEBAR_Y;
+	s_clipBottom = SIDEBAR_HEIGHT - 1;
+	memcpy(s_dst, s_productionBacking, bytes);
+	s_active = true;
+	return true;
+}
+
+void GUI_Sidebar_EndProductionLabel(uint16 top)
+{
+	assert(s_active && top == s_productionTop);
+	s_active = false;
+	Video_Atari_PublishNativeRect(s_dst, NULL,
+	    SIDEBAR_WIDTH, 0, SIDEBAR_WIDTH, SIDEBAR_Y + SIDEBAR_HEIGHT - top, SIDEBAR_X, top);
 }
 
 static void GUI_Sidebar_RestoreBand(int16 top, int16 bottom)
@@ -135,7 +198,7 @@ void GUI_Sidebar_RestoreRepair(const Widget *w)
 
 bool GUI_Sidebar_WidgetBegin(const Widget *w)
 {
-	if (s_active || !GFX_Screen_IsActive(SCREEN_0) ||
+	if (s_active || VIEWPORT_WIDE || !GFX_Screen_IsActive(SCREEN_0) ||
 	    !Video_Atari_CursorDirect() || w->index < 3 || w->index > 11) return false;
 	if (w->parentID != 0 || w->offsetX <= SIDEBAR_X || w->offsetY <= SIDEBAR_Y ||
 	    w->offsetX + w->width >= SIDEBAR_X + SIDEBAR_WIDTH ||
@@ -173,10 +236,23 @@ bool GUI_Sidebar_Border(int16 left, int16 top, uint16 width, uint16 height, cons
 
 void GUI_Sidebar_Char(unsigned char c, uint16 x, uint16 y, const uint8 colours[16])
 {
-	uint16 planes[16 * 4], masks[16] = { 0 }, row;
-	const char text[2] = { (char)c, '\0' };
+	uint16 planes[16 * 4] = { 0 }, masks[16] = { 0 };
 	int16 localX = (int16)x - SIDEBAR_X, localY = (int16)y - SIDEBAR_Y;
+#ifdef ATARI_ST_ONLY
+	const Font *font = g_fontCurrent;
+	if (font == NULL || c >= font->count) return;
+	const FontChar *fc = &font->chars[c];
+	uint16 width = fc->width, height = font->height;
+	if (!FONT_CHAR_PRESENT(fc) || width == 0 || width > 16 || height == 0 || height > 16 ||
+	    localX < s_clipLeft || localX + width - 1 > s_clipRight ||
+	    localY < s_clipTop || localY + height - 1 > s_clipBottom) return;
+	GUI_Glyph_DrawOne(font, colours, c, 0, height, planes, 4, masks, 1);
+	Video_Atari_BlitPlanarSprite(s_dst + (y - s_textOriginY) * s_stride, s_stride, SIDEBAR_GROUPS,
+	    planes, masks, 16, height, localX);
+#else
+	const char text[2] = { (char)c, '\0' };
 	int16 left, right, top, bottom;
+	uint16 row;
 	const uint16 groups = GUI_Glyph_Line(g_fontCurrent, colours, text, 0, 1, 16, planes, 4, masks, 1);
 
 	if (groups != 1) return;
@@ -187,8 +263,9 @@ void GUI_Sidebar_Char(unsigned char c, uint16 x, uint16 y, const uint8 colours[1
 	if (left > right || top > bottom) return;
 	for (row = top - localY; row <= bottom - localY; row++)
 		masks[row] &= (0xffffu >> (left - localX)) & (0xffffu << (15 - (right - localX)));
-	Video_Atari_BlitPlanarSprite(s_dst + top * s_stride, s_stride, SIDEBAR_GROUPS,
+	Video_Atari_BlitPlanarSprite(s_dst + (top + SIDEBAR_Y - s_textOriginY) * s_stride, s_stride, SIDEBAR_GROUPS,
 	    planes + (top - localY) * 4, masks + top - localY, 16, bottom - top + 1, localX);
+#endif
 }
 
 bool GUI_Sidebar_Text(const char *string, int16 left, int16 top, const uint8 colours[16])
@@ -197,7 +274,7 @@ bool GUI_Sidebar_Text(const char *string, int16 left, int16 top, const uint8 col
 
 	if (g_fontCurrent == NULL) return false;
 	height = g_fontCurrent->height;
-	if (left < SIDEBAR_X || top < SIDEBAR_Y ||
+	if (left < SIDEBAR_X || top < s_textOriginY ||
 	    top + height > SIDEBAR_Y + SIDEBAR_HEIGHT) return false;
 	px = max(left - SIDEBAR_X, 0);
 	group = px >> 4;
@@ -205,7 +282,7 @@ bool GUI_Sidebar_Text(const char *string, int16 left, int16 top, const uint8 col
 	/* Glyphs that do not fit before the screen edge are skipped, not clipped. Each line break
 	 * restarts at the same left edge one font line lower; the caller provides the room. */
 	if (GUI_Glyph_Line(g_fontCurrent, colours, string, px & 15, SIDEBAR_GROUPS - group, height,
-	    s_dst + Video_Atari_PlanarOffset(s_stride, group * 16, top - SIDEBAR_Y), s_stride,
+	    s_dst + Video_Atari_PlanarOffset(s_stride, group * 16, top - s_textOriginY), s_stride,
 	    NULL, SIDEBAR_GROUPS) == GLYPH_LINE_UNSUPPORTED) return false;
 	for (string += strcspn(string, "\n\r"); *string != '\0'; string += strcspn(string, "\n\r")) {
 		while (*string == '\n' || *string == '\r') string++;
@@ -213,7 +290,7 @@ bool GUI_Sidebar_Text(const char *string, int16 left, int16 top, const uint8 col
 		if (top >= SIDEBAR_Y + SIDEBAR_HEIGHT) break;
 		GUI_Glyph_Line(g_fontCurrent, colours, string, px & 15, SIDEBAR_GROUPS - group,
 		    min(height, SIDEBAR_Y + SIDEBAR_HEIGHT - top),
-		    s_dst + Video_Atari_PlanarOffset(s_stride, group * 16, top - SIDEBAR_Y), s_stride,
+		    s_dst + Video_Atari_PlanarOffset(s_stride, group * 16, top - s_textOriginY), s_stride,
 		    NULL, SIDEBAR_GROUPS);
 	}
 	return true;

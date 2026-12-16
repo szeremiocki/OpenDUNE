@@ -5,10 +5,23 @@
 
 typedef struct FontChar {
 	uint8 width;
+#ifdef ATARI_ST_ONLY
+	uint8 reserved;
+	uint16 inks; /* Bit 0 denotes a present glyph; other bits denote used inks. */
+	uint16 maskOffset; /* Word offset into the aligned mask data. */
+#else
 	uint8 unusedLines;
 	uint8 usedLines;
 	uint8 *data;
+#endif
 } FontChar;
+
+#ifdef ATARI_ST_ONLY
+#define FONT_CHAR_PRESENT(fc) ((fc)->inks & 1)
+extern bool Font_Install(void);
+#else
+#define FONT_CHAR_PRESENT(fc) ((fc)->data != NULL)
+#endif
 
 typedef struct Font {
 	uint8 height;

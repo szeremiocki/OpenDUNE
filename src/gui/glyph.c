@@ -9,15 +9,7 @@
 #include "../os/math.h"
 #include "../video/video.h"
 
-enum { GLYPH_MAX_VALUES = 8 };
-
-typedef struct GlyphFont {
-	uint8 values;                     /*!< Number of glyph pixel values in use (value 0 excluded). */
-	uint8 value[GLYPH_MAX_VALUES];    /*!< The pixel values, ascending. */
-	uint8 firstRow, rows;             /*!< Row span used by any glyph of the font. */
-	uint16 masks[];                   /*!< [char][value][row]: bit 15 = leftmost pixel. */
-} GlyphFont;
-
+#ifndef ATARI_ST_ONLY
 void GUI_Glyph_FontFree(Font *f)
 {
 	free(f->planar);
@@ -70,6 +62,7 @@ void GUI_Glyph_FontBuild(Font *f)
 	}
 	f->planar = gf;
 }
+#endif
 
 bool GUI_Glyph_Usable(const Font *font)
 {
@@ -89,14 +82,31 @@ uint16 GUI_Glyph_LineAtY(const Font *font, const uint8 colours[16], const char *
 
 	if (!GUI_Glyph_Usable(font) || maxGroups > GLYPH_MAX_GROUPS || phase > 15 || colours[0] != 0) return GLYPH_LINE_UNSUPPORTED;
 	for (s = string; *s != '\0' && *s != '\n' && *s != '\r'; s++) {
+#ifdef ATARI_ST_ONLY
+		if ((unsigned char)*s >= font->count) continue;
+#endif
 		const FontChar *fc = &font->chars[(unsigned char)*s];
 
+#ifdef ATARI_ST_ONLY
+		if ((int)fc->width + g_fontCharOffset < 0 && !FONT_CHAR_PRESENT(fc)) continue;
+#endif
 		if ((int)fc->width + g_fontCharOffset < 0) return GLYPH_LINE_UNSUPPORTED;
 		/* As GUI_DrawChar(): a glyph that does not fit entirely is skipped. */
-		if (fc->data != NULL && count < GLYPH_MAX_CHARS && x + fc->width <= maxGroups * 16) {
+		if (FONT_CHAR_PRESENT(fc) && x + fc->width <= maxGroups * 16) {
+#ifdef ATARI_ST_ONLY
+			if (fc->inks & ~1) {
+				const uint16 *bits = gf->masks + fc->maskOffset;
+				if (count + (fc->width > 16 ? 2 : 1) > GLYPH_MAX_CHARS) return GLYPH_LINE_UNSUPPORTED;
+				s_glyphs[count++] = (VideoAtariGlyph){bits, x};
+				if (fc->width > 16)
+					s_glyphs[count++] = (VideoAtariGlyph){bits + values * spanRows, x + 16};
+			}
+#else
+			if (count == GLYPH_MAX_CHARS) break;
 			s_glyphs[count].masks = gf->masks + (size_t)(unsigned char)*s * values * spanRows;
 			s_glyphs[count].x = x;
 			count++;
+#endif
 			if (x + fc->width > extent) extent = x + fc->width;
 		}
 		x += fc->width + g_fontCharOffset;
@@ -122,6 +132,51 @@ uint16 GUI_Glyph_LineAtY(const Font *font, const uint8 colours[16], const char *
 	}
 	return groups;
 }
+
+#ifdef ATARI_ST_ONLY
+void GUI_Glyph_DrawOne(const Font *font, const uint8 colours[16], unsigned char c,
+                       uint16 phase, uint16 rows, uint16 *planes, uint16 planeStride,
+                       uint16 *masks, uint16 maskStride)
+{
+	const GlyphFont *gf = font->planar;
+	const FontChar *fc = &font->chars[c];
+	uint16 width = fc->width, count = width > 16 ? 2 : 1;
+	uint16 partWords = gf->values * gf->rows;
+	bool hasMasks = (fc->inks & ~1) != 0;
+	const uint16 *src = gf->masks + fc->maskOffset;
+	VideoAtariGlyph glyphs[2] = {{src, phase}, {count == 2 && hasMasks ? src + partWords : NULL, phase + 16}};
+	VideoAtariGlyphValue paint[GLYPH_MAX_VALUES];
+	uint16 listed = 0;
+
+	if (colours[0] != 0) {
+		uint16 zero[2][32];
+		VideoAtariGlyph bg[2] = {{zero[0], phase}, {zero[1], phase + 16}};
+		VideoAtariGlyphValue value = {0, colours[0]};
+		const VideoAtariGlyphRun run = {bg, &value, count, 1, 0, rows, 0};
+		for (uint16 p = 0; p < count; p++) {
+			uint16 bits = 0xffffu << (16 - min(16, width - p * 16));
+			for (uint16 y = 0; y < rows; y++) {
+				uint16 occupied = 0;
+				if (hasMasks && y >= gf->firstRow && y - gf->firstRow < gf->rows)
+					for (uint16 v = 0; v < gf->values; v++)
+						occupied |= src[p * partWords + v * gf->rows + y - gf->firstRow];
+				zero[p][y] = bits & ~occupied;
+			}
+		}
+		Video_Atari_DrawPlanarGlyphs(&run, planes, planeStride, masks, maskStride);
+	}
+	if (!hasMasks) return;
+	for (uint16 v = 0; v < gf->values; v++) {
+		uint8 ink = colours[gf->value[v]];
+		if (ink) paint[listed++] = (VideoAtariGlyphValue){v * gf->rows, ink};
+	}
+	if (listed && gf->firstRow < rows) {
+		const VideoAtariGlyphRun run = {glyphs, paint, count, listed, gf->firstRow,
+		    min(gf->rows, rows - gf->firstRow), 0};
+		Video_Atari_DrawPlanarGlyphs(&run, planes, planeStride, masks, maskStride);
+	}
+}
+#endif
 
 uint16 GUI_Glyph_Line(const Font *font, const uint8 colours[16], const char *string, uint16 phase,
                       uint16 maxGroups, uint16 rows, uint16 *planes, uint16 planeStride,
@@ -188,11 +243,14 @@ bool GUI_Glyph_CacheViewportMessage(const char *key, const Font *font, const uin
 	    left < 0 || top < 40 || top + height > SCREEN_HEIGHT) return false;
 
 	for (s = string; *s != '\0'; s++) {
+#ifdef ATARI_ST_ONLY
+		if ((unsigned char)*s >= font->count) continue;
+#endif
 		const FontChar *fc = &font->chars[(unsigned char)*s];
 		int advance = (int)fc->width + g_fontCharOffset;
 
 		if (*s == '\n' || *s == '\r' || advance < 0) return false;
-		if (fc->data != NULL) {
+		if (FONT_CHAR_PRESENT(fc)) {
 			if (++count > GLYPH_MAX_CHARS) return false;
 			if (x + fc->width > extent) extent = x + fc->width;
 		}

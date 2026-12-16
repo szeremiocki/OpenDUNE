@@ -184,10 +184,12 @@ static uint8 s_strategicMapArrowColors[24];
 static bool s_strategicMapFastForward;
 static uint8 s_strategicMapTextBgColor;	/*!< Logical parchment colour under the message strip. */
 
+#ifndef ATARI_ST_ONLY
 static uint16 s_mouseSpriteLeft;
 static uint16 s_mouseSpriteTop;
 static uint16 s_mouseSpriteWidth;
 static uint16 s_mouseSpriteHeight;
+#endif
 
 uint16 g_mouseSpriteHotspotX;
 uint16 g_mouseSpriteHotspotY;
@@ -740,6 +742,7 @@ static uint16 GUI_PlanarTarget_Text(const char *text, uint16 x, uint16 y)
 	return groups;
 }
 
+#ifndef ATARI_ST_ONLY
 static void GUI_RenderGlyph(const FontChar *fc, uint8 *screen, uint16 x, uint16 remainingWidth);
 
 /* Individual-glyph fallback through the same native preparation boundary. */
@@ -762,6 +765,7 @@ static void GUI_PlanarTarget_Chunky(const FontChar *fc, uint16 x, uint16 y)
 		PlanarBox_Union(s_planarTouch, &box);
 	}
 }
+#endif
 
 /* Draws a whole single-line string into s_planarTarget; false if it must go through GUI_DrawChar(). */
 static bool GUI_PlanarTarget_Line(const char *string, uint16 left, uint16 top)
@@ -782,6 +786,7 @@ static bool GUI_PlanarTarget_Line(const char *string, uint16 left, uint16 top)
 }
 #endif
 
+#ifndef ATARI_ST_ONLY
 static void GUI_RenderGlyph(const FontChar *fc, uint8 *screen, uint16 x, uint16 remainingWidth)
 {
 	uint8 i, j;
@@ -942,6 +947,47 @@ static void GUI_DrawChar(unsigned char c, uint16 x, uint16 y, bool viewportMessa
 #endif
 	return;
 }
+#else
+static void GUI_DrawChar(unsigned char c, uint16 x, uint16 y, bool viewportMessage)
+{
+	const Font *font = g_fontCurrent;
+	VARIABLE_NOT_USED(viewportMessage);
+	if (c >= font->count) return;
+	const FontChar *fc = &font->chars[c];
+	uint16 width = fc->width, height = font->height, phase = x & 15;
+	if (!FONT_CHAR_PRESENT(fc) || width == 0 || x + width > SCREEN_WIDTH || y + height > SCREEN_HEIGHT)
+		return;
+	if (GUI_Sidebar_Active()) {
+		GUI_Sidebar_Char(c, x, y, g_colours);
+	} else if (s_planarTarget != NULL) {
+		uint16 right = s_planarTargetStride * 4;
+		if (x + width > right || y >= s_planarTargetRows) return;
+		height = min(height, s_planarTargetRows - y);
+		GUI_Glyph_DrawOne(font, g_colours, c, phase, height,
+		    s_planarTarget + Video_Atari_PlanarOffset(s_planarTargetStride, x & ~15, y),
+		    s_planarTargetStride, NULL, 0);
+		if (s_planarTouch != NULL) {
+			PlanarBox box = {x & ~15, y, (x + width + 15) & ~15, y + height};
+			PlanarBox_Union(s_planarTouch, &box);
+		}
+	} else if (GFX_Screen_IsActive(SCREEN_0) && Video_Atari_CursorDirect()) {
+		uint16 groups = (phase + width + 15) >> 4;
+		uint16 pixels[groups * height * 4], masks[groups * height];
+		memset(pixels, 0, sizeof(pixels));
+		memset(masks, 0, sizeof(masks));
+		GUI_Glyph_DrawOne(font, g_colours, c, phase, height, pixels, groups * 4, masks, groups);
+		Video_Atari_DisplayListFlush();
+		Video_Atari_PresentPlanarText(pixels, masks, groups * 16, height, x & ~15, y);
+		Video_Atari_DisplayListFlush();
+	} else {
+		static bool warned;
+		if (!warned) {
+			warned = true;
+			Warning("ST/STE text was requested without a native target\n");
+		}
+	}
+}
+#endif
 
 #ifdef TOS
 static bool GUI_TextPlanar_Usable(void)
@@ -951,7 +997,9 @@ static bool GUI_TextPlanar_Usable(void)
 
 static bool GUI_DrawTextPlanarLive(const char *string, uint16 left, uint16 top)
 {
+#ifndef ATARI_ST_ONLY
 	uint16 pixels[GLYPH_MAX_GROUPS * 16 * 4], masks[GLYPH_MAX_GROUPS * 16];
+#endif
 	const Font *font = g_fontCurrent;
 	uint16 height = font->height, first = left & ~15;
 	uint16 x = left, right = left, count = 0, groups, drawn;
@@ -959,15 +1007,26 @@ static bool GUI_DrawTextPlanarLive(const char *string, uint16 left, uint16 top)
 
 	if (g_videoDisplayListActive || !GUI_TextPlanar_Usable() ||
 	    !GUI_Glyph_Usable(font) || g_colours[0] != 0 ||
-	    height == 0 || height > 16 || top + height > SCREEN_HEIGHT) return false;
+	    height == 0 ||
+#ifndef ATARI_ST_ONLY
+	    height > 16 ||
+#endif
+	    top + height > SCREEN_HEIGHT) return false;
 
 	for (s = string; *s != '\0'; s++) {
+#ifdef ATARI_ST_ONLY
+		if (*s == '\n' || *s == '\r') return false;
+		if ((unsigned char)*s >= font->count) continue;
+#endif
 		const FontChar *fc = &font->chars[(unsigned char)*s];
 		int advance = (int)fc->width + g_fontCharOffset;
 
+#ifdef ATARI_ST_ONLY
+		if (advance < 0 && !FONT_CHAR_PRESENT(fc)) continue;
+#endif
 		if (*s == '\n' || *s == '\r' || advance < 0 ||
 		    x + advance > SCREEN_WIDTH) return false;
-		if (fc->data != NULL && x + fc->width <= SCREEN_WIDTH) {
+		if (FONT_CHAR_PRESENT(fc) && x + fc->width <= SCREEN_WIDTH) {
 			if (++count > GLYPH_MAX_CHARS) return false;
 			if (x + fc->width > right) right = x + fc->width;
 		}
@@ -976,6 +1035,9 @@ static bool GUI_DrawTextPlanarLive(const char *string, uint16 left, uint16 top)
 	if (right == left) return true;
 
 	groups = (right - first + 15) >> 4;
+#ifdef ATARI_ST_ONLY
+	uint16 pixels[groups * height * 4], masks[groups * height];
+#endif
 	memset(pixels, 0, (size_t)groups * height * 4 * sizeof(*pixels));
 	memset(masks, 0, (size_t)groups * height * sizeof(*masks));
 	drawn = GUI_Glyph_Line(font, g_colours, string, left - first, groups, height,
@@ -1748,7 +1810,7 @@ void GUI_DrawSpriteToBuffer(uint8 *buffer, uint16 width, uint16 height,
 /* Keep the cold preparation path shared across cache fills and UI misses. */
 static bool __attribute__((noinline)) GUI_EncodePlanarSprite(GUI_PlanarSprite *frame, const uint8 *sprite,
     uint16 stride, uint16 height, int16 x, int16 y, uint16 first,
-    const uint8 *remap, uint8 colours[32])
+    const uint8 *remap, uint8 colours[32], uint16 decodedWidth)
 {
 	size_t cells = (size_t)(stride / 16) * height;
 	uint8 *chunky, *src;
@@ -1762,7 +1824,15 @@ static bool __attribute__((noinline)) GUI_EncodePlanarSprite(GUI_PlanarSprite *f
 		free(pixels);
 		return false;
 	}
-	GUI_DrawSpriteToBuffer(chunky, stride, height, sprite, x, y);
+#ifdef ATARI_ST_ONLY
+	if (decodedWidth != 0) {
+		for (uint16 row = 0; row < height; row++)
+			memcpy(chunky + (uint32)row * stride + x, sprite + (uint32)row * decodedWidth, decodedWidth);
+	} else
+#else
+	VARIABLE_NOT_USED(decodedWidth);
+#endif
+		GUI_DrawSpriteToBuffer(chunky, stride, height, sprite, x, y);
 	masks = pixels + cells * 4;
 	src = chunky;
 	for (i = 0; i < cells; i++) {
@@ -1794,7 +1864,7 @@ bool GUI_PreparePlanarSpriteWithColours(GUI_PlanarSprite *frame, uint8 *sprite,
 
 	if (width == 0 || height == 0 || left >= SCREEN_WIDTH || top >= SCREEN_HEIGHT ||
 	    (left & ~15) + stride > SCREEN_WIDTH || top + height > SCREEN_HEIGHT) return true;
-	return GUI_EncodePlanarSprite(frame, sprite, stride, height, phase, 0, phase, remap, colours);
+	return GUI_EncodePlanarSprite(frame, sprite, stride, height, phase, 0, phase, remap, colours, 0);
 }
 
 #ifdef ATARI_ST_ONLY
@@ -1817,7 +1887,7 @@ void GUI_DrawClippedPlanarSprite(uint8 *sprite, int16 x, int16 y, uint16 windowI
 
 	base = first & ~15;
 	if (!GUI_EncodePlanarSprite(&frame, sprite, ((end + 15) & ~15) - base,
-	    last - row, x - base, y - row, first - base, remap, NULL)) {
+	    last - row, x - base, y - row, first - base, remap, NULL, 0)) {
 		Warning("Could not allocate a clipped planar UI sprite\n");
 		return;
 	}
@@ -3220,8 +3290,12 @@ void GUI_DrawSpriteInternal(Screen screenID, const uint8 *sprite, int16 posX, in
 	const uint8 *spriteSave = NULL;
 	int16  distX;
 	const uint8 *palette = NULL;
-	uint16 spriteDecodedLength; /* if encoded with Format80 */
+#if !defined(ATARI_ST_ONLY) || defined(GUI_SPRITE_PREDECODE_STATS)
+	uint16 spriteDecodedLength;
+#endif
+#ifndef ATARI_ST_ONLY
 	uint8 spriteBuffer[SPRITE_DECODE_BUFFER_SIZE];	/* Format80 scratch; stock credits need up to 19841 bytes. */
+#endif
 	uint16 rowStride = SCREEN_WIDTH;	/* per-row pointer advance; overridden below when writing into a tightly packed scratch buffer */
 #if defined(TOS) && !defined(ATARI_ST_ONLY)
 	/* Private scratch rendering for direct planar UI sprites.
@@ -3313,7 +3387,9 @@ void GUI_DrawSpriteInternal(Screen screenID, const uint8 *sprite, int16 posX, in
 	spriteHeight = *sprite++;
 	spriteWidth = READ_LE_UINT16(sprite);
 	sprite += 5;
+#if !defined(ATARI_ST_ONLY) || defined(GUI_SPRITE_PREDECODE_STATS)
 	spriteDecodedLength = READ_LE_UINT16(sprite);
+#endif
 	sprite += 2;
 
 	spriteWidthZoomed = spriteWidth;
@@ -3337,11 +3413,15 @@ void GUI_DrawSpriteInternal(Screen screenID, const uint8 *sprite, int16 posX, in
 		sprite += 16;
 	}
 
+#ifdef ATARI_ST_ONLY
+	assert((spriteFlags & 0x2) != 0);
+#else
 	if ((spriteFlags & 0x2) == 0) {
 		Format80_Decode(spriteBuffer, sprite, spriteDecodedLength);
 
 		sprite = spriteBuffer;
 	}
+#endif
 
 	if ((flags & DRAWSPRITE_FLAG_BOTTOMUP) == 0) {
 		/* distance between top of window and top of sprite */
@@ -4885,7 +4965,7 @@ void GUI_RedrawViewportLayout(void)
  * Draw the interface (borders etc etc) and radar on the screen.
  * @param screenID The screen to draw the radar on. if SCREEN_0, SCREEN_1 is used as back buffer
  */
-void GUI_DrawInterfaceAndRadar(Screen screenID)
+static void GUI_DrawInterfaceAndRadarInternal(Screen screenID, bool deferActionPanel)
 {
 	PoolFindStruct find;
 	Screen oldScreenID;
@@ -4895,6 +4975,8 @@ void GUI_DrawInterfaceAndRadar(Screen screenID)
 	directViewport = Video_Atari_CursorDirect();
 	assert(!directViewport || screenID == SCREEN_0);
 	if (directViewport) GUI_Sidebar_Invalidate();
+#else
+	VARIABLE_NOT_USED(deferActionPanel);
 #endif
 
 	oldScreenID = GFX_Screen_SetActive(!directViewport && screenID == SCREEN_0 ? SCREEN_1 : screenID);
@@ -4974,8 +5056,10 @@ void GUI_DrawInterfaceAndRadar(Screen screenID)
 #ifdef TOS
 		if (directViewport) {
 			GUI_Widget_Viewport_ShowMinimap();
-			GUI_Widget_ActionPanel_Draw(true);
-			GUI_DrawScreen(SCREEN_0);
+			if (!deferActionPanel) {
+				GUI_Widget_ActionPanel_Draw(true);
+				GUI_DrawScreen(SCREEN_0);
+			}
 		}
 #endif
 		GUI_Mouse_Show_Safe();
@@ -4986,6 +5070,11 @@ void GUI_DrawInterfaceAndRadar(Screen screenID)
 	GUI_DrawCredits(g_playerHouseID, 2);
 
 	Input_History_Clear();
+}
+
+void GUI_DrawInterfaceAndRadar(Screen screenID)
+{
+	GUI_DrawInterfaceAndRadarInternal(screenID, false);
 }
 
 #ifdef TOS
@@ -5001,8 +5090,14 @@ enum {
 	CREDITS_STROKE_COLOUR = 31
 };
 
+#ifdef ATARI_ST_ONLY
+#define s_creditsBackground (Sprites_GetCreditsArt())
+#define s_creditsGlyphs (*(const uint8 (*)[ATARI_CREDITS_GLYPHS][ATARI_CREDITS_GLYPH * ATARI_CREDITS_GLYPH]) \
+    (Sprites_GetCreditsArt() + ATARI_CREDITS_WIDTH * ATARI_CREDITS_HEIGHT))
+#else
 static uint32 s_creditsBackground[CREDITS_CACHE_WIDTH * CREDITS_CACHE_HEIGHT / sizeof(uint32)];
 static uint32 s_creditsGlyphs[11][CREDITS_CACHE_GLYPH_SIZE * CREDITS_CACHE_GLYPH_SIZE / sizeof(uint32)];
+#endif
 static bool s_creditsCacheReady = false;
 static uint16 s_creditsPlanarBackground[CREDITS_CACHE_WIDTH * CREDITS_CACHE_HEIGHT / 4];
 static uint16 s_creditsPlanarGlyphs[6][11][CREDITS_CACHE_GLYPH_SIZE][8];
@@ -5016,13 +5111,16 @@ static uint16 s_creditsPlanarDisplayX, s_creditsPlanarDisplayY;
 
 void GCC_OPTIMIZE_SIZE GUI_InitCreditsCache(void)
 {
+#ifndef ATARI_ST_ONLY
 	uint16 i;
+#endif
 
 	s_creditsCacheReady = false;
 	s_creditsPlanarReady = false;
 	s_creditsPlanarDisplayReady = false;
 	if (!Video_Atari_CursorDirect()) return;
 
+#ifndef ATARI_ST_ONLY
 	if (g_sprites == NULL || g_sprites[12] == NULL ||
 	    READ_LE_UINT16(g_sprites[12] + 3) < CREDITS_CACHE_WIDTH ||
 	    g_sprites[12][2] < CREDITS_CACHE_HEIGHT) {
@@ -5059,6 +5157,7 @@ void GCC_OPTIMIZE_SIZE GUI_InitCreditsCache(void)
 			return;
 		}
 	}
+#endif
 	s_creditsCacheReady = true;
 }
 
@@ -5091,7 +5190,7 @@ static void GCC_OPTIMIZE_SIZE GUI_BuildCreditsPlanarCache(uint16 paletteGenerati
 	const bool mono = Video_Atari_Mono();
 
 	if (mono) {
-		uint32 field[lengthof(s_creditsBackground)];
+		uint32 field[CREDITS_CACHE_WIDTH * CREDITS_CACHE_HEIGHT / sizeof(uint32)];
 		uint8 *dst = (uint8 *)field;
 		const uint8 *src = (const uint8 *)s_creditsBackground;
 		uint16 i, black[4];
@@ -5570,6 +5669,7 @@ void GUI_ChangeSelectionType(uint16 selectionType)
 		bool skipIntroWidgetDraw = false;
 
 #ifdef TOS
+		bool deferActionPanel = false;
 		/* Don't flash the headers before the logos, but keep their visibility:
 		 * the first battlefield redraw uses it before updating widget flags. */
 		skipIntroWidgetDraw = target == SCREEN_0 && selectionType == SELECTIONTYPE_INTRO;
@@ -5618,7 +5718,14 @@ void GUI_ChangeSelectionType(uint16 selectionType)
 			g_viewport_forceRedraw = true;
 			g_viewport_fadein = Config_ViewportFadeEnabled();
 
+#ifdef TOS
+			/* The structure transition resets widget visibility below. Paint
+			 * the native sidebar only after that reset. */
+			deferActionPanel = target == SCREEN_0 && selectionType == SELECTIONTYPE_STRUCTURE;
+			GUI_DrawInterfaceAndRadarInternal(SCREEN_0, deferActionPanel);
+#else
 			GUI_DrawInterfaceAndRadar(SCREEN_0);
+#endif
 		}
 
 		Widget_SetCurrentWidget(g_table_selectionType[selectionType].defaultWidget);
@@ -5708,6 +5815,12 @@ void GUI_ChangeSelectionType(uint16 selectionType)
 #endif
 					GUI_Widget_ActionPanel_Draw(true);
 
+#ifdef TOS
+				if (deferActionPanel) {
+					GUI_DrawScreen(SCREEN_0);
+					GUI_Widget_MarkWindowPainted(g_widgetLinkedListHead);
+				}
+#endif
 				Timer_SetTimer(TIMER_GAME, true);
 				break;
 
@@ -6670,13 +6783,26 @@ static void GCC_OPTIMIZE_SIZE GUI_StrategicMap_CapturePlanarFrame(uint16 *page)
 }
 
 /* A NULL page targets the visible page (with the mouse already hidden). */
-static void GCC_OPTIMIZE_SIZE GUI_StrategicMap_DrawPlanarSprite(uint16 *page, uint8 *sprite, uint16 x, uint16 y, const uint8 *remap)
+static void GCC_OPTIMIZE_SIZE GUI_StrategicMap_DrawPlanarSprite(uint16 *page, uint8 *sprite,
+    uint16 x, uint16 y, const uint8 *remap, bool piece)
 {
 	GUI_PlanarSprite frame = {0};
 	uint16 left = x & ~15;
 	uint16 *dst;
+	bool ok;
 
-	if (!GUI_PreparePlanarSprite(&frame, sprite, x, y, remap) || frame.pixels == NULL)
+#ifdef ATARI_ST_ONLY
+	if (piece) {
+		uint16 phase = x & 15, width = sprite[0], height = sprite[1];
+		uint16 stride = (phase + width + 15) & ~15;
+		ok = (uint32)left + stride <= SCREEN_WIDTH && (uint32)y + height <= SCREEN_HEIGHT &&
+		    GUI_EncodePlanarSprite(&frame, sprite + 4, stride, height, phase, 0, phase, remap, NULL, width);
+	} else
+#else
+	VARIABLE_NOT_USED(piece);
+#endif
+		ok = GUI_PreparePlanarSprite(&frame, sprite, x, y, remap);
+	if (!ok || frame.pixels == NULL)
 		GUI_Atari_ArtworkError("Cannot prepare a strategic map sprite.", NULL);
 	dst = page != NULL ? page + Video_Atari_PlanarOffset(SCREEN_WIDTH / 4, left, y) :
 	    Video_Atari_LiveBegin(left, y, frame.width, frame.height);
@@ -6702,11 +6828,11 @@ static void GCC_OPTIMIZE_SIZE GUI_StrategicMap_FlashPlanar(uint16 *page, uint16 
 	if (original == NULL) GUI_Atari_ArtworkError("Cannot save the strategic map selection.", NULL);
 	/* Keep only the selected rectangle for the unhighlighted frames. */
 	Video_Atari_CopyPlanar(original, stride, 0, 0, page, SCREEN_WIDTH / 4, left, y, span, height);
-	GUI_StrategicMap_DrawPlanarSprite(page, sprite, x, y, g_remap);
+	GUI_StrategicMap_DrawPlanarSprite(page, sprite, x, y, g_remap, true);
 	for (uint16 i = 0; i < 20; i++) {
 		if (data[i].index == selected)
 			GUI_StrategicMap_DrawPlanarSprite(page, g_sprites[505 + data[i].arrow],
-			    data[i].offsetX, data[i].offsetY, arrowRemap);
+			    data[i].offsetX, data[i].offsetY, arrowRemap, false);
 	}
 	for (uint16 i = 0; i < 4; i++) {
 		GUI_Mouse_Hide_Safe();
@@ -6763,9 +6889,16 @@ static void GCC_OPTIMIZE_SIZE GUI_StrategicMap_AnimateSelected(uint16 selected, 
 	x = coords[0];
 	y = coords[1];
 
+#ifdef ATARI_ST_ONLY
+	sprite = Sprites_GetStrategicPiece(selected);
+	if (sprite == NULL) GUI_Atari_ArtworkError("Missing selected strategic map piece.", NULL);
+	width = sprite[0];
+	height = sprite[1];
+#else
 	sprite = g_sprites[477 + selected];
-	width  = Sprite_GetWidth(sprite);
+	width = Sprite_GetWidth(sprite);
 	height = Sprite_GetHeight(sprite);
+#endif
 
 	x += 8;
 	y += 24;
@@ -7022,7 +7155,7 @@ static uint16 GCC_OPTIMIZE_SIZE GUI_StrategicMap_ScenarioSelection(uint16 campai
 #ifdef TOS
 		if (page != NULL) {
 			GUI_StrategicMap_DrawPlanarSprite(NULL, g_sprites[505 + data[i].arrow],
-			    data[i].offsetX, data[i].offsetY, arrowRemap);
+			    data[i].offsetX, data[i].offsetY, arrowRemap, false);
 			continue;
 		}
 #endif
@@ -7108,15 +7241,29 @@ static void GCC_OPTIMIZE_SIZE GUI_StrategicMap_DrawRegion(uint8 houseId, uint16 
 	x = coords[0];
 	y = coords[1];
 
+#ifdef ATARI_ST_ONLY
+	sprite = Sprites_GetStrategicPiece(region);
+	if (sprite == NULL) GUI_Atari_ArtworkError("Missing strategic map piece.", NULL);
+#else
 	sprite = g_sprites[477 + region];
+#endif
 
 #ifdef TOS
+#ifndef ATARI_ST_ONLY
 	if (page != NULL) {
+#else
+	{
+#endif
 		uint16 left = (x + 8) & ~7, top = y + 24;
+#ifdef ATARI_ST_ONLY
+		uint16 width = ((x + 8 + sprite[0] + 7) & ~7) - left;
+		uint16 height = sprite[1];
+#else
 		uint16 width = ((x + 8 + Sprite_GetWidth(sprite) + 7) & ~7) - left;
 		uint16 height = Sprite_GetHeight(sprite);
+#endif
 
-		GUI_StrategicMap_DrawPlanarSprite(page, sprite, x + 8, top, g_remap);
+		GUI_StrategicMap_DrawPlanarSprite(page, sprite, x + 8, top, g_remap, true);
 		if (progressive) {
 			GUI_StrategicMap_FastForwardToggleWithESC();
 			/* Include the last scanline of odd-height pieces without writing below the pane. */
@@ -7130,11 +7277,13 @@ static void GCC_OPTIMIZE_SIZE GUI_StrategicMap_DrawRegion(uint8 houseId, uint16 
 	VARIABLE_NOT_USED(page);
 #endif
 
+#ifndef ATARI_ST_ONLY
 	GUI_DrawSprite(SCREEN_1, sprite, GUI_SPRITE_ID_UNKNOWN, GUI_SPRITE_COLOUR_EMBEDDED, x + 8, y + 24, 0, DRAWSPRITE_FLAG_REMAP, g_remap, 1);
 
 	if (!progressive) return;
 
 	GUI_Screen_FadeIn2(x + 8, y + 24, Sprite_GetWidth(sprite), Sprite_GetHeight(sprite), SCREEN_1, SCREEN_0, GUI_StrategicMap_FastForwardToggleWithESC() ? 0 : 1, false);
+#endif
 }
 
 static void GCC_OPTIMIZE_SIZE GUI_StrategicMap_PrepareRegions(uint16 campaignID, uint16 *page)
@@ -7399,7 +7548,7 @@ uint16 GCC_OPTIMIZE_SIZE GUI_StrategicMap_Show(uint16 campaignID, bool win)
 #ifdef ATARI_ST_ONLY
 	FILE_TRACE_BEGIN("strategic-map");
 	if (!Sprites_LoadStrategicPieces())
-		GUI_Atari_ArtworkError("Cannot load strategic map sprites. See error.log.", NULL);
+		GUI_Atari_ArtworkError("Cannot load prepared strategic map pieces. Run INSTALL again.", NULL);
 #endif
 	Timer_Sleep(10);
 	Music_Play(0x1D);
@@ -8265,6 +8414,9 @@ void GUI_Screen_FadeIn2(int16 x, int16 y, int16 width, int16 height, Screen scre
  * Show the mouse on the screen. Copy the screen behind the mouse in a safe
  *  buffer.
  */
+#ifdef ATARI_ST_ONLY
+__attribute__((noinline))
+#endif
 void GUI_Mouse_Show(void)
 {
 	int left, top;
@@ -8275,6 +8427,11 @@ void GUI_Mouse_Show(void)
 	left = g_mouseX - g_mouseSpriteHotspotX;
 	top  = g_mouseY - g_mouseSpriteHotspotY;
 
+#ifdef ATARI_ST_ONLY
+	if (g_mouseSpriteIconIndex == 0xffff) return;
+	if (!Video_Atari_CursorUseIcon(g_mouseSpriteIconIndex, (int16)left, (int16)top))
+		GUI_Atari_ArtworkError("Cannot display the prepared cursor.", NULL);
+#else
 	s_mouseSpriteLeft = (left < 0) ? 0 : (left >> 3);
 	s_mouseSpriteTop = (top < 0) ? 0 : top;
 
@@ -8326,10 +8483,6 @@ void GUI_Mouse_Show(void)
 	}
 #endif /* TOS */
 
-#ifdef ATARI_ST_ONLY
-	/* A missing or empty cursor cannot fall back to a chunky screen. */
-	Video_Atari_CursorHide();
-#else
 	if (g_mouseSpriteBuffer != NULL) {
 		GFX_CopyToBuffer(s_mouseSpriteLeft * 8, s_mouseSpriteTop, s_mouseSpriteWidth * 8, s_mouseSpriteHeight, g_mouseSpriteBuffer);
 	}
@@ -8352,6 +8505,9 @@ void GUI_Mouse_Hide(void)
 {
 	if (g_mouseDisabled == 1) return;
 
+#ifdef ATARI_ST_ONLY
+	if (g_mouseHiddenDepth == 0) Video_Atari_CursorHide();
+#else
 	if (g_mouseHiddenDepth == 0 && s_mouseSpriteWidth != 0) {
 #ifdef TOS
 		/* the cursor never made it into SCREEN_0, see GUI_Mouse_Show() */
@@ -8368,6 +8524,7 @@ void GUI_Mouse_Hide(void)
 
 		s_mouseSpriteWidth = 0;
 	}
+#endif
 
 	g_mouseHiddenDepth++;
 }

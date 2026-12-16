@@ -46,7 +46,8 @@ typedef enum DrawMode {
 	DRAW_MODE_XORFILLED_RECTANGLE = 6,                      /*!< Draw a filled rectangle using xor. */
 
 	DRAW_MODE_SPRITE_HOUSE_INK   = 7,                      /*!< Sprite with a black house ramp in ST-High. */
-	DRAW_MODE_MAX                 = 8
+	DRAW_MODE_MENTAT_SPRITE      = 8,
+	DRAW_MODE_MAX                 = 9
 } DrawMode;
 
 struct Widget;
@@ -55,7 +56,7 @@ struct Widget;
  * The parameter for a given DrawMode.
  */
 typedef union WidgetDrawParameter {
-	uint16 spriteID;                                        /*!< Parameter for DRAW_MODE_UNKNOWN3. */
+	uint16 spriteID;                                        /*!< Parameter for tile and native sprite modes. */
 	void *sprite;                                           /*!< Parameter for DRAW_MODE_SPRITE. */
 	char *text;                                             /*!< Parameter for DRAW_MODE_TEXT. */
 	void (*proc)(struct Widget *);                          /*!< Parameter for DRAW_MODE_CUSTOM_PROC. */

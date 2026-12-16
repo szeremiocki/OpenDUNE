@@ -33,6 +33,7 @@
 #include "tile.h"
 #include "video/video.h"
 #ifdef TOS
+#include "atari_pack.h"
 #include "video/atari_cps.h"
 #include "video/atari_shapes.h"
 #endif
@@ -60,11 +61,13 @@ uint16 g_landscapeTileID;
 uint16 g_builtSlabTileID;
 uint16 g_wallTileID;
 
+#ifndef ATARI_ST_ONLY
 void *g_mouseSprite = NULL;
 void *g_mouseSpriteBuffer = NULL;
 
 static uint16 s_mouseSpriteSize = 0;
 static uint16 s_mouseSpriteBufferSize = 0;
+#endif
 
 static bool s_iconLoaded = false;
 
@@ -74,6 +77,7 @@ static bool s_iconLoaded = false;
  * @param index The index of the list of sprite files to load.
  * @param sprites The array where to store CSIP for each loaded sprite.
  */
+#ifndef ATARI_ST_ONLY
 static void Sprites_Load(const char *filename, const char *altFilename, uint16 expectedCount)
 {
 	uint8 *buffer;
@@ -82,10 +86,6 @@ static void Sprites_Load(const char *filename, const char *altFilename, uint16 e
 	uint16 size;
 	bool oldFormat;	// true for Dune2 v1.0 format
 	bool unpack = g_unpackSHPonLoad;
-
-#ifdef ATARI_ST_ONLY
-	if (!strcasecmp(filename, "SHAPES.SHP")) unpack = false;
-#endif
 
 	if (!File_Exists(filename)) {
 		if (altFilename != NULL && File_Exists(altFilename)) {
@@ -113,16 +113,6 @@ static void Sprites_Load(const char *filename, const char *altFilename, uint16 e
 		uint8 *dst = NULL;
 		uint32 offset = oldFormat ? (uint32)READ_LE_UINT16(buffer + 2 + 2 * i) : READ_LE_UINT32(buffer + 2 + 4 * i);
 
-#ifdef ATARI_ST_ONLY
-		if (expectedCount == 99 && (count == 99 || count == 103) &&
-		    !(count == 103 && i >= 94 && i < 98)) {
-			uint16 id = 12 + i - (count == 103 && i >= 98 ? 4 : 0);
-			if (AtariShapes_Prepared(id)) {
-				g_sprites[s_spritesCount - count + i] = NULL;
-				continue;
-			}
-		}
-#endif
 		if (offset == 0) {
 			Warning("Sprites %-12s %3d : Load Error\n", filename, i);
 		} else {
@@ -182,7 +172,6 @@ static void Sprites_Load(const char *filename, const char *altFilename, uint16 e
 	free(buffer);
 }
 
-#ifndef ATARI_ST_ONLY
 /* Credits use standalone one-sprite files. Return an owned sprite record
  * without adding it to the resident sprite table or unpacking it twice. */
 uint8 *Sprite_LoadSingle(const char *filename)
@@ -531,18 +520,13 @@ uint16 Sprites_LoadImage(const char *filename, Screen screenID, uint8 *palette)
 	return Sprites_LoadCPSFile(filename, screenID, palette) / 8000;
 }
 
-uint16 g_mouseSpriteIconIndex = 0xffff;	/*!< Index of `sprite` within g_sprites[], or 0xffff if not one of them.
-                                          *   ENHANCEMENT -- lets the Atari ST/STE direct-planar cursor identify
-                                          *   *which* MOUSE.SHP icon is being selected, so it can use a persistent
-                                          *   per-icon pre-shifted bitplane cache (see Video_Atari_CursorUseIcon())
-                                          *   instead of a pointer-identity cache key: g_mouseSprite is a single
-                                          *   realloc()'d buffer reused (same address) across every icon, so
-                                          *   comparing sprite pointers cannot tell two icons of the same size
-                                          *   apart. */
+uint16 g_mouseSpriteIconIndex = 0xffff;	/*!< Selected cursor's index in g_sprites[], or 0xffff. */
 
 void Sprites_SetMouseSprite(uint16 hotSpotX, uint16 hotSpotY, const uint8 *sprite)
 {
+#ifndef ATARI_ST_ONLY
 	uint16 size;
+#endif
 
 	if (sprite == NULL || g_mouseDisabled != 0) return;
 
@@ -556,6 +540,12 @@ void Sprites_SetMouseSprite(uint16 hotSpotX, uint16 hotSpotY, const uint8 *sprit
 			}
 		}
 	}
+#ifdef ATARI_ST_ONLY
+	if (g_mouseSpriteIconIndex >= 7) {
+		GUI_Atari_ArtworkError("Cannot select a cursor outside MOUSE.SHP.", NULL);
+		return;
+	}
+#endif
 
 	while (g_mouseLock != 0) sleepIdle();
 
@@ -563,6 +553,7 @@ void Sprites_SetMouseSprite(uint16 hotSpotX, uint16 hotSpotY, const uint8 *sprit
 
 	GUI_Mouse_Hide();
 
+#ifndef ATARI_ST_ONLY
 	size = GFX_GetSize(READ_LE_UINT16(sprite + 3) + 16, sprite[5]);
 
 	if (s_mouseSpriteBufferSize < size) {
@@ -607,11 +598,12 @@ void Sprites_SetMouseSprite(uint16 hotSpotX, uint16 hotSpotY, const uint8 *sprit
 
 		Format80_Decode(dst, sprite, size);
 	}
+	sprite = g_mouseSprite;
+#endif
 
 	g_mouseSpriteHotspotX = hotSpotX;
 	g_mouseSpriteHotspotY = hotSpotY;
 
-	sprite = g_mouseSprite;
 	g_mouseHeight = sprite[5];
 	g_mouseWidth = (READ_LE_UINT16(sprite + 3) >> 3) + 2;
 
@@ -748,120 +740,165 @@ bool Tile_IsUnveiled(uint16 tileID)
 	return false;
 }
 
+#ifdef ATARI_ST_ONLY
+static uint8 *s_cursorBank;
+
+static bool Sprites_LoadCursorBank(void)
+{
+	AtariAsset file = AtariAsset_Open(ATARI_CURSOR_BANK_NAME, false);
+	uint8 *bank = NULL, **sprites = NULL;
+	long size;
+	uint16 offset = ATARI_CURSOR_BANK_HEADER;
+
+	if (file == ATARI_ASSET_INVALID) return false;
+	size = AtariAsset_Size(file);
+	if (size < ATARI_CURSOR_BANK_HEADER || size > ATARI_CURSOR_BANK_MAX) goto done;
+	bank = malloc(size);
+	sprites = malloc(ATARI_CURSOR_COUNT * sizeof(*sprites));
+	if (bank == NULL || sprites == NULL || AtariAsset_Read(bank, 1, size, file) != (size_t)size ||
+	    memcmp(bank, "MCB1", 4) != 0) goto done;
+	for (uint16 i = 0; i < ATARI_CURSOR_COUNT; i++) {
+		const uint8 *r;
+		if (READ_LE_UINT16(bank + 4 + 2 * i) != offset || offset + 4 > size) goto done;
+		r = bank + offset;
+		if (!r[0] || !r[1] || r[0] + r[2] > ATARI_CURSOR_EDGE || r[1] + r[3] > ATARI_CURSOR_EDGE)
+			goto done;
+		sprites[i] = bank + offset;
+		offset += (4 + r[0] * r[1] + 3) & ~3;
+	}
+	if (offset == size) {
+		/* Cursor IDs use these records for identity, not as SHP streams. */
+		s_cursorBank = bank;
+		g_sprites = sprites;
+		s_spritesCount = ATARI_CURSOR_COUNT;
+		AtariAsset_Close(file);
+		return true;
+	}
+done:
+	free(sprites);
+	free(bank);
+	AtariAsset_Close(file);
+	return false;
+}
+#endif
+
 void Sprites_InitCursor(void)
 {
 #ifdef ATARI_ST_ONLY
 	if (s_spritesCount != 0) return;
-#endif
+	if (!Sprites_LoadCursorBank()) {
+		GUI_Atari_ArtworkError("Cannot load prepared cursor shapes. Run INSTALL again.", NULL);
+		return;
+	}
+#else
 	Sprites_Load("MOUSE.SHP", NULL, 7);              /*   0 -   6 */
+#endif
 #ifdef TOS
-	/* ENHANCEMENT -- pre-shift every cursor icon into all 16 possible
-	 * horizontal sub-16px phases exactly once, right after it is loaded,
-	 * instead of re-rendering/re-transposing it on almost every mouse
-	 * move. See Video_Atari_CursorUseIcon() in video_atari.c. */
 	Video_Atari_CursorPreloadIcons();
 #endif /* TOS */
 }
 
 #ifdef ATARI_ST_ONLY
 static bool s_uiSpritesLoaded;
+static uint8 *s_uiArt, *s_uiButtons;
+static uint8 *s_regionSprites;
 
-enum {
-	MENTAT_CONTROLS_FIRST = 373, MENTAT_CONTROLS_COUNT = 14,
-	MENTAT_PORTRAIT_FIRST = 387, MENTAT_PORTRAIT_COUNT = 15,
-	REGION_SPRITES_FIRST = 477, REGION_SPRITES_COUNT = 28
-};
-static uint8 *s_mentatControls, *s_mentatPortrait, *s_regionSprites;
-
-/* The scene owns the packed file. Its sprite slots borrow pointers into it. */
-static uint8 *Sprites_LoadSceneBank(const char *filename, uint16 first, uint16 count)
+static uint8 *Sprites_LoadPreparedUI(const char *name, uint16 count, uint16 firstRecord, uint16 required)
 {
-	uint8 *records[REGION_SPRITES_COUNT] = {NULL};
-	uint8 file, *data;
-	uint32 length, tableEnd;
-	bool wide;
+	AtariAsset file = AtariAsset_Open(name, false);
+	uint8 *bank = NULL;
+	uint32 next = firstRecord;
+	long size;
 
-	if (!File_Exists(filename)) {
-		Warning("Missing scene sprite bank %s\n", filename);
-		return NULL;
-	}
-	file = File_Open(filename, FILE_MODE_READ);
-	length = File_GetSize(file);
-	data = malloc(length);
-	if (data == NULL) {
-		File_Close(file);
-		Error("Out of memory loading %s (%lu bytes)\n", filename, (unsigned long)length);
-		return NULL;
-	}
-	bool readOK = File_Read(file, data, length) == length;
-	File_Close(file);
-	if (!readOK || length < 6 || READ_LE_UINT16(data) != count) goto invalid;
-
-	wide = READ_LE_UINT32(data + 2) == 4 + (uint32)count * 4;
-	tableEnd = 2 + (uint32)count * (wide ? 4 : 2);
-	if (tableEnd > length) goto invalid;
+	if (file == ATARI_ASSET_INVALID) return NULL;
+	size = AtariAsset_Size(file);
+	if (size < firstRecord || size > 65535) goto fail;
+	bank = malloc(size);
+	if (bank == NULL || AtariAsset_Read(bank, 1, size, file) != (size_t)size ||
+	    memcmp(bank, "SRB1", 4) != 0) goto fail;
 	for (uint16 i = 0; i < count; i++) {
-		uint32 offset = wide ? READ_LE_UINT32(data + 2 + 4 * i) : READ_LE_UINT16(data + 2 + 2 * i);
-		uint16 flags, size;
-		if (offset == 0) continue;
-		if (offset > length || (wide && length - offset < 2)) goto invalid;
-		if (wide) offset += 2;
-		if (offset < tableEnd || length - offset < 10) goto invalid;
-		flags = READ_LE_UINT16(data + offset);
-		size = READ_LE_UINT16(data + offset + 6);
-		if (size < ((flags & 1) ? 26 : 10) || size > length - offset ||
-		    (!(flags & 2) && READ_LE_UINT16(data + offset + 8) > SPRITE_DECODE_BUFFER_SIZE)) goto invalid;
-		records[i] = data + offset;
+		uint16 offset = READ_LE_UINT16(bank + 4 + 2 * i), head, bytes;
+		if (!offset && i >= required) continue;
+		if (offset != next || next + 10 > (uint32)size || !(bank[next] & 2)) goto fail;
+		head = bank[next] & 1 ? 26 : 10;
+		bytes = READ_LE_UINT16(bank + next + 6);
+		if (bytes <= head || bytes != head + READ_LE_UINT16(bank + next + 8)) goto fail;
+		next += (bytes + 3u) & ~3u;
 	}
-	memcpy(g_sprites + first, records, count * sizeof(*records));
-	return data;
-
-invalid:
-	Error("Invalid scene sprite bank %s\n", filename);
-	free(data);
+	if (next != (uint32)size) goto fail;
+	AtariAsset_Close(file);
+	return bank;
+fail:
+	AtariAsset_Close(file);
+	free(bank);
 	return NULL;
+}
+
+static uint8 *Sprites_PreparedUIRecord(uint8 *bank, uint16 slot)
+{
+	uint16 offset = READ_LE_UINT16(bank + 4 + 2 * slot);
+	return offset ? bank + offset : NULL;
+}
+
+const uint8 *Sprites_GetCreditsArt(void)
+{
+	return s_uiArt + ATARI_UI_TABLE;
 }
 
 void Sprites_UnloadMentat(void)
 {
-	if (s_mentatControls == NULL) return;
-	memset(g_sprites + MENTAT_CONTROLS_FIRST, 0,
-	    (REGION_SPRITES_FIRST - MENTAT_CONTROLS_FIRST) * sizeof(*g_sprites));
-	free(s_mentatControls);
-	free(s_mentatPortrait);
-	s_mentatControls = s_mentatPortrait = NULL;
+	AtariMentatSprites_Free();
 }
 
 bool Sprites_LoadMentat(uint8 houseID)
 {
-	static const char * const portraits[HOUSE_MAX] = {
-		"MENSHPH.SHP", "MENSHPA.SHP", "MENSHPO.SHP",
-		"MENSHPM.SHP", "MENSHPM.SHP", "MENSHPM.SHP"
-	};
 	const char *controls = String_GenerateFilename("MENTAT");
-
-	assert(s_mentatControls == NULL && houseID < HOUSE_MAX);
 	if (!File_Exists(controls)) controls = "MENTAT.SHP";
-	s_mentatControls = Sprites_LoadSceneBank(controls, MENTAT_CONTROLS_FIRST, MENTAT_CONTROLS_COUNT);
-	if (s_mentatControls == NULL) return false;
-	s_mentatPortrait = Sprites_LoadSceneBank(portraits[houseID],
-	    MENTAT_PORTRAIT_FIRST + houseID * MENTAT_PORTRAIT_COUNT, MENTAT_PORTRAIT_COUNT);
-	if (s_mentatPortrait != NULL) return true;
-	Sprites_UnloadMentat();
-	return false;
+	return AtariMentatSprites_Load(controls, houseID);
 }
 
 bool Sprites_LoadStrategicPieces(void)
 {
+	AtariAsset file = AtariAsset_Open(ATARI_PIECES_BANK_NAME, false);
+	uint8 *data = NULL;
+	uint32 next = ATARI_PIECES_HEADER;
+	long size;
+
 	assert(s_regionSprites == NULL);
-	s_regionSprites = Sprites_LoadSceneBank("PIECES.SHP", REGION_SPRITES_FIRST, REGION_SPRITES_COUNT);
+	if (file == ATARI_ASSET_INVALID) return false;
+	size = AtariAsset_Size(file);
+	if (size <= ATARI_PIECES_HEADER ||
+	    size > ATARI_PIECES_HEADER + ATARI_PIECES_COUNT * ((4L + 255L * SCREEN_HEIGHT + 3) & ~3L))
+		goto done;
+	data = malloc(size);
+	if (data == NULL || AtariAsset_Read(data, 1, size, file) != (size_t)size ||
+	    memcmp(data, "PRB1", 4) != 0) goto done;
+	for (uint16 i = 0; i < ATARI_PIECES_COUNT; i++) {
+		uint32 offset = READ_LE_UINT32(data + 4 + i * 4);
+		if (!offset) continue;
+		if (offset != next || next + 4 > (uint32)size || !data[next] ||
+		    !data[next + 1] || data[next + 1] > SCREEN_HEIGHT) goto done;
+		next += (4 + (uint32)data[next] * data[next + 1] + 3) & ~3UL;
+	}
+	if (next == (uint32)size) {
+		s_regionSprites = data;
+		data = NULL;
+	}
+done:
+	AtariAsset_Close(file);
+	free(data);
 	return s_regionSprites != NULL;
+}
+
+uint8 *Sprites_GetStrategicPiece(uint16 region)
+{
+	if (s_regionSprites == NULL || region >= ATARI_PIECES_COUNT) return NULL;
+	uint32 offset = READ_LE_UINT32(s_regionSprites + 4 + region * 4);
+	return offset ? s_regionSprites + offset : NULL;
 }
 
 void Sprites_UnloadStrategicPieces(void)
 {
-	if (s_regionSprites == NULL) return;
-	memset(g_sprites + REGION_SPRITES_FIRST, 0, REGION_SPRITES_COUNT * sizeof(*g_sprites));
 	free(s_regionSprites);
 	s_regionSprites = NULL;
 }
@@ -870,15 +907,41 @@ void Sprites_UnloadStrategicPieces(void)
 void Sprites_InitUI(void)
 {
 #ifdef ATARI_ST_ONLY
+	char name[13];
+	uint8 **slots;
+	const uint16 count = 505 + ATARI_UI_ARROW_COUNT;
+
 	if (s_uiSpritesLoaded) return;
-	s_uiSpritesLoaded = true;
-#endif
-	Sprites_Load(String_GenerateFilename("BTTN"), NULL, 5); /*   7 -  11 */
-#ifdef ATARI_ST_ONLY
+	Sprites_InitCursor();
+	AtariUI_ButtonBankName(String_GenerateFilename("BTTN"), name);
+	s_uiArt = Sprites_LoadPreparedUI(ATARI_UI_BANK_NAME, ATARI_UI_COUNT,
+	    ATARI_UI_TABLE + ATARI_CREDITS_BYTES, ATARI_UI_SCROLL_COUNT + ATARI_UI_ARROW_COUNT);
+	s_uiButtons = Sprites_LoadPreparedUI(name, ATARI_UI_BUTTON_COUNT,
+	    4 + 2 * ATARI_UI_BUTTON_COUNT + 2, ATARI_UI_BUTTON_COUNT);
+	if (s_uiArt == NULL || s_uiButtons == NULL)
+		GUI_Atari_ArtworkError("Cannot load prepared UI sprites. Run INSTALL again.", NULL);
 	if (!AtariShapes_Load())
 		GUI_Atari_ArtworkError("Cannot load prepared SHAPES artwork. See error.log.", NULL);
-#endif
+	slots = realloc(g_sprites, count * sizeof(*slots));
+	if (slots == NULL) GUI_Atari_ArtworkError("Cannot reserve UI sprite IDs.", NULL);
+	g_sprites = slots;
+	memset(g_sprites + s_spritesCount, 0, (count - s_spritesCount) * sizeof(*g_sprites));
+	s_spritesCount = count;
+	for (uint16 i = 0; i < ATARI_UI_BUTTON_COUNT; i++)
+		g_sprites[7 + i] = Sprites_PreparedUIRecord(s_uiButtons, i);
+	for (uint16 i = 0; i < ATARI_UI_EMBEDDED_BUTTONS; i++) {
+		uint8 *record = Sprites_PreparedUIRecord(s_uiArt, ATARI_UI_SCROLL_COUNT + ATARI_UI_ARROW_COUNT + i);
+		if (record != NULL) g_sprites[7 + i] = record;
+	}
+	for (uint16 i = 0; i < ATARI_UI_SCROLL_COUNT; i++)
+		g_sprites[59 + i] = Sprites_PreparedUIRecord(s_uiArt, i);
+	for (uint16 i = 0; i < ATARI_UI_ARROW_COUNT; i++)
+		g_sprites[505 + i] = Sprites_PreparedUIRecord(s_uiArt, ATARI_UI_SCROLL_COUNT + i);
+	s_uiSpritesLoaded = true;
+#else
+	Sprites_Load(String_GenerateFilename("BTTN"), NULL, 5); /*   7 -   11 */
 	Sprites_Load("SHAPES.SHP", NULL, 99);            /*  12 - 110 */
+#endif
 #ifdef TOS
 	GUI_InitCreditsCache();
 #ifndef ATARI_ST_ONLY
@@ -900,20 +963,6 @@ void Sprites_Init(void)
 	Sprites_Load("UNITS2.SHP", NULL, 40);            /* 111 - 150 */
 	Sprites_Load("UNITS1.SHP", NULL, 87);            /* 151 - 237 */
 	Sprites_Load("UNITS.SHP", NULL, 117);            /* 238 - 354 */
-#endif
-#ifdef ATARI_ST_ONLY
-	/* Keep the original IDs for the scene-local banks and strategic arrows. */
-	const uint16 count = ATARI_FACTORY_BUTTON_COUNT + REGION_SPRITES_FIRST +
-	    REGION_SPRITES_COUNT - s_spritesCount;
-	uint8 **slots = realloc(g_sprites, (s_spritesCount + count) * sizeof(*g_sprites));
-	if (slots == NULL) {
-		Error("Cannot reserve scene sprite IDs\n");
-		exit(EXIT_FAILURE);
-	}
-	g_sprites = slots;
-	memset(g_sprites + s_spritesCount, 0, count * sizeof(*g_sprites));
-	s_spritesCount += count;
-#else
 	Sprites_Load(String_GenerateFilename("CHOAM"), "CHOAMSHP.SHP", 18); /* 355 - 372 */
 	Sprites_Load(String_GenerateFilename("MENTAT"), "MENTAT.SHP", 14);  /* 373 - 386 */
 	Sprites_Load("MENSHPH.SHP", NULL, 15);           /* 387 - 401 */
@@ -923,16 +972,15 @@ void Sprites_Init(void)
 	Sprites_Load("MENSHPM.SHP", NULL, 15);                    /* 447 - 461 (Placeholder - Sardaukar) */
 	Sprites_Load("MENSHPM.SHP", NULL, 15);                    /* 462 - 476 */
 	Sprites_Load("PIECES.SHP", NULL, 28);                     /* 477 - 504 */
-#endif
 	Sprites_Load("ARROWS.SHP", NULL, 9);                      /* 505 - 513 */
-#if defined(TOS) && !defined(ATARI_ST_ONLY)
+#ifdef TOS
 	GUI_InitViewportSpriteCache();
+#endif
 #endif
 }
 
 void Sprites_Uninit(void)
 {
-	uint16 i;
 #ifdef TOS
 	Sprites_CPS_FreeRegionClick();
 	GUI_FreeViewportSpriteCache();
@@ -945,12 +993,19 @@ void Sprites_Uninit(void)
 	AtariShapes_Free();
 	Sprites_UnloadMentat();
 	Sprites_UnloadStrategicPieces();
+	free(s_cursorBank); s_cursorBank = NULL;
+	free(s_uiArt); s_uiArt = NULL;
+	free(s_uiButtons); s_uiButtons = NULL;
+#else
+	for (uint16 i = 0; i < s_spritesCount; i++) free(g_sprites[i]);
 #endif
-	for (i = 0; i < s_spritesCount; i++) free(g_sprites[i]);
 	free(g_sprites); g_sprites = NULL;
 
+#ifndef ATARI_ST_ONLY
 	free(g_mouseSpriteBuffer); g_mouseSpriteBuffer = NULL;
 	free(g_mouseSprite); g_mouseSprite = NULL;
+#endif
+	g_mouseSpriteIconIndex = 0xffff;
 
 #ifdef ATARI_ST_ONLY
 	AtariCPS_FreeHeaderButtons();

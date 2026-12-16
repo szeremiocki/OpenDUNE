@@ -977,6 +977,7 @@ int main(void) {
         ))
         harness = r"""
 #include <assert.h>
+#define GCC_OPTIMIZE_SIZE
 #include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
@@ -1086,6 +1087,17 @@ static void GUI_DrawInterfaceAndRadar(Screen screen) {
     interfaceHeadersVisible = !widgets[0].flags.invisible && !widgets[1].flags.invisible;
     interfaces++;
 }
+#ifdef TOS
+static unsigned entryViewportDraws;
+static void GUI_DrawInterfaceAndRadarInternal(Screen screen, bool deferActionPanel) {
+    GUI_DrawInterfaceAndRadar(screen);
+    if (direct && g_selectionType == SELECTIONTYPE_STRUCTURE) assert(deferActionPanel);
+}
+static void GUI_DrawScreen(Screen screen) {
+    assert(screen == SCREEN_0 && panels == 1);
+    entryViewportDraws++;
+}
+#endif
 static uint16 Widget_SetCurrentWidget(uint16 index) {
     uint16 old = g_curWidgetIndex;
     g_curWidgetIndex = index;
@@ -1232,8 +1244,11 @@ int main(void) {
     GUI_ChangeSelectionType(SELECTIONTYPE_INTRO);
     assert(fullPasses == 0 && draws[1] == 0 && draws[2] == 0);
     GUI_ChangeSelectionType(SELECTIONTYPE_MENTAT);
+    entryViewportDraws = 0;
+    paintedWindow = NULL;
     GUI_ChangeSelectionType(SELECTIONTYPE_STRUCTURE);
     assert(interfaces == 1 && interfaceHeadersVisible);
+    assert(panels == 1 && entryViewportDraws == 1 && paintedWindow == g_widgetLinkedListHead);
 #endif
     for (unsigned old = 0; old < SELECTIONTYPE_MAX; old++) {
         for (unsigned next = 0; next < SELECTIONTYPE_MAX; next++) {
@@ -1319,7 +1334,7 @@ int main(void) {
             assert(!widgets[4].flags.invisible && pixels[5] == 1 + changed && draws[5] == 0);
             assert(paintedWindow == g_widgetLinkedListHead);
         } else {
-            assert(paintedWindow == NULL);
+            assert(paintedWindow == g_widgetLinkedListHead);
         }
         assert(g_viewport_forceRedraw == !returns[i].fast && g_viewport_fadein == !returns[i].fast);
         assert(paletteSets == !returns[i].fast && creditRefreshes == returns[i].fast);

@@ -14,6 +14,7 @@
 #ifdef TOS
 #include "../video/video.h"
 #include "../video/atari_cps.h"
+#include "../video/atari_shapes.h"
 #endif
 #include "../input/input.h"
 #include "../input/mouse.h"
@@ -273,14 +274,7 @@ void GUI_Widget_Draw(Widget *w)
 #endif
 
 	if (w == NULL) return;
-	if (GUI_Widget_IsHiddenByLayout(w)) {
-#ifdef TOS
-		/* Private panel draws also update dynamic keyboard shortcuts. */
-		if (!VIEWPORT_WIDE || !GUI_Sidebar_Active()) return;
-#else
-		return;
-#endif
-	}
+	if (GUI_Widget_IsHiddenByLayout(w)) return;
 
 #ifdef TOS
 	sidebar = GUI_Sidebar_WidgetBegin(w);
@@ -352,6 +346,26 @@ void GUI_Widget_Draw(Widget *w)
 
 	switch (drawMode) {
 		case DRAW_MODE_NONE: break;
+
+#ifdef ATARI_ST_ONLY
+		case DRAW_MODE_MENTAT_SPRITE: {
+			const WidgetProperties *window = &g_widgetProperties[w->parentID];
+			AtariShape shape;
+			if (AtariMentatSprites_Get(drawParam.spriteID, &shape)) {
+				int16 left = max(positionLeft, window->xBase * 8);
+				int16 top = max(positionTop, window->yBase);
+				int16 right = min(positionLeft + shape.logicalWidth, (window->xBase + window->width) * 8);
+				int16 bottom = min(positionTop + shape.height, window->yBase + window->height);
+				if (left < right && top < bottom) {
+					uint16 skip = top - positionTop;
+					Video_Atari_PublishNativeRect(shape.pixels + skip * (shape.width / 4),
+					    shape.masks + skip * (shape.width / 16), shape.width,
+					    AtariMentatSprites_ControlPhase(drawParam.spriteID - ATARI_MENTAT_CONTROL_FIRST) +
+					    left - positionLeft, right - left, bottom - top, left, top);
+				}
+			}
+		} break;
+#endif
 
 		case DRAW_MODE_SPRITE:
 		case DRAW_MODE_SPRITE_HOUSE_INK: {
@@ -860,6 +874,19 @@ Widget *GUI_Widget_Allocate(uint16 index, uint16 shortcut, uint16 offsetX, uint1
 			break;
 
 		default:
+#ifdef ATARI_ST_ONLY
+			if (spriteID >= ATARI_MENTAT_CONTROL_FIRST && spriteID < ATARI_MENTAT_PORTRAIT_FIRST) {
+				AtariShape shape;
+				drawMode = DRAW_MODE_MENTAT_SPRITE;
+				drawParam1.spriteID = spriteID;
+				drawParam2.spriteID = spriteID + 1;
+				if (AtariMentatSprites_Get(spriteID, &shape)) {
+					w->width = shape.logicalWidth;
+					w->height = shape.height;
+				}
+				break;
+			}
+#endif
 			drawMode = DRAW_MODE_SPRITE;
 			drawParam1.sprite = g_sprites[spriteID];
 			drawParam2.sprite = g_sprites[spriteID + 1];

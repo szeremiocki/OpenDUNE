@@ -16,6 +16,9 @@ enum {
 extern unsigned AtariPack_Select(unsigned mask);
 extern bool AtariPack_LoadAudio(unsigned group);
 extern void AtariPack_UnloadAudio(void);
+extern bool AtariPack_HasBattleSfx(void);
+extern bool AtariPack_OwnsBattleSfx(const void *sample);
+extern void AtariPack_UnloadBattleSfx(void);
 extern uint8 *AtariPack_FindAudio(const char *name, uint32 *length);
 extern bool AtariPack_OwnsAudio(const void *sample);
 typedef uint8 AtariAsset;

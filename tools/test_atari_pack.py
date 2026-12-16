@@ -16,10 +16,279 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class AtariPackTest(unittest.TestCase):
+    def test_prepared_text_round_trip(self):
+        data = ROOT / "DATA"
+        languages = ("ENGLISH", "FRENCH", "GERMAN")
+        if not all((data / (name + ".PAK")).is_file() for name in ("INTRO", "DUNE", *languages)):
+            self.skipTest("stock text fixtures not installed")
+        assets = {}
+        for pack in ("INTRO", "DUNE", *languages):
+            assets.update(read_pak(data / (pack + ".PAK")))
+        harness = r"""
+#include <assert.h>
+#include "file.c"
+#include "os/endian.c"
+#include "string.c"
+void Error(const char *fmt, ...) { assert(false); }
+void Warning(const char *fmt, ...) { (void)fmt; }
+DuneCfg g_config;
+int main(void) {
+    strcpy(g_personal_data_dir, ".");
+    strcpy(g_dune_data_dir, ".");
+    const char *const groups[] = {"DUNE", "MESSAGE", "INTRO", "TEXTH", "TEXTA", "TEXTO", "PROTECT",
+        "MENTATA", "MENTATH", "MENTATO"};
+    for (unsigned lang = 0; lang < 3; lang++) {
+        g_config.language = lang;
+        for (unsigned g = 0; g < lengthof(groups); g++) {
+            const char *name = String_GenerateFilename(groups[g]);
+            FILE *src = fopen(name, "rb");
+            assert(src && fseek(src, 0, SEEK_END) == 0);
+            long size = ftell(src);
+            assert(size > 0 && fclose(src) == 0 && _File_Init_AddFileInRootDir(name, size));
+        }
+    }
+#ifdef ATARI_WSA_INSTALLER
+    AtariPack_InstallGroup(ATARI_PACK_COMMON);
+    assert(String_Install());
+    AtariPack_InstallGroup(ATARI_PACK_MENTAT);
+#else
+    ATARI_PACK_SELECT(ATARI_PACK_BIT(ATARI_PACK_MENTAT));
+#endif
+    for (unsigned lang = 0; lang < 3; lang++) {
+        g_config.language = lang;
+        char path[13];
+        snprintf(path, sizeof(path), "text%u.ref", lang);
+#ifdef ATARI_WSA_INSTALLER
+        FILE *ref = fopen(path, "wb");
+        assert(ref && String_LoadLanguage(g_languageSuffixes[lang]));
+        assert(fwrite_le_uint16(s_stringsCount, ref));
+        for (uint16 i = 0; i < s_stringsCount; i++) {
+            const char *s = String_Get_ByIndex(i);
+            assert(fwrite(s, 1, strlen(s) + 1, ref) == strlen(s) + 1);
+        }
+#else
+        FILE *ref = fopen(path, "rb");
+        uint16 count;
+        assert(ref && String_Init() && fread_le_uint16(&count, ref) && count == s_stringsCount);
+        for (uint16 i = 0; i < count; i++) {
+            const uint8 *s = (const uint8 *)String_Get_ByIndex(i);
+            do { assert(*s == fgetc(ref)); } while (*s++);
+        }
+        assert(*String_Get_ByIndex(count) == '\0');
+        assert(fgetc(ref) == EOF);
+#endif
+        String_Uninit();
+        assert(fclose(ref) == 0);
+        for (unsigned g = 7; g < lengthof(groups); g++) {
+            char source[13];
+            strcpy(source, String_GenerateFilename(groups[g]));
+            uint8 id = ChunkFile_Open(source);
+            assert(id != FILE_INVALID);
+            uint32 length = ChunkFile_Seek(id, HTOBE32(CC_NAME));
+            uint8 *raw = malloc(length);
+            assert(raw && File_Seek(id, 8, SEEK_CUR) && File_Read(id, raw, length) == length);
+            snprintf(path, sizeof(path), "help%u%u.ref", lang, g);
+#ifdef ATARI_WSA_INSTALLER
+            assert(String_InstallHelp(source));
+            ref = fopen(path, "wb");
+            assert(ref);
+#else
+            ref = fopen(path, "rb");
+            uint32 preparedLength;
+            uint8 *prepared = String_HelpReadDirectory(source, &preparedLength);
+            assert(ref && prepared && preparedLength == length);
+#endif
+            for (uint32 i = 0; i < length; i += raw[i]) {
+                char text[1024];
+#ifdef ATARI_WSA_INSTALLER
+                char packed[512];
+                File_Seek(id, READ_BE_UINT32(raw + i + 1), SEEK_SET);
+                uint32 bytes = File_Read(id, packed, sizeof(packed));
+                assert(String_HasTerminator(packed, bytes));
+                uint16 decoded = String_DecompressAndTranslate(packed, text, sizeof(text)) + 1;
+                assert(fwrite(text, 1, decoded, ref) == decoded);
+#else
+                uint32 offset = READ_BE_UINT32(prepared + i + 1);
+                assert(prepared[i] == raw[i] && !memcmp(prepared + i + 5, raw + i + 5, raw[i] - 5));
+                assert(!(offset & 1) && String_HelpReadTopic(source, offset, text, sizeof(text)));
+                assert(!String_HelpReadTopic(source, offset | 1, text, sizeof(text)));
+                assert(!String_HelpReadTopic(source, offset, text, 0));
+                const uint8 *s = (const uint8 *)text;
+                do { assert(*s == fgetc(ref)); } while (*s++);
+#endif
+            }
+#ifndef ATARI_WSA_INSTALLER
+            assert(fgetc(ref) == EOF);
+            free(prepared);
+#endif
+            assert(fclose(ref) == 0);
+            free(raw);
+            ChunkFile_Close(id);
+        }
+    }
+#ifdef ATARI_WSA_INSTALLER
+    assert(AtariPack_InstallFinish(true));
+#endif
+    File_Uninit();
+}
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            for name, content in assets.items():
+                if name[-3:] in {"ENG", "FRE", "GER"} and name.split(".")[0] in {
+                    "DUNE", "MESSAGE", "INTRO", "TEXTH", "TEXTA", "TEXTO", "PROTECT",
+                    "MENTATA", "MENTATH", "MENTATO",
+                }:
+                    (work / name).write_bytes(content)
+            for name, defines in (("installer", ["-DATARI_WSA_INSTALLER"]), ("game", [])):
+                binary = work / name
+                subprocess.run(shlex.split(os.environ.get("CC", "cc")) + [
+                    "-std=gnu17", "-DATARI_ST_ONLY", "-ffunction-sections", "-fdata-sections", *defines,
+                    "-iquote", str(ROOT / "src"), f"-I{ROOT / 'include'}",
+                    "-x", "c", "-", "-Wl,--gc-sections", "-o", str(binary),
+                ], input=harness, text=True, check=True)
+                subprocess.run([binary], cwd=work, check=True)
+
+    def test_native_font_round_trip(self):
+        dune = ROOT / "DATA" / "DUNE.PAK"
+        intro = ROOT / "DATA" / "INTRO.PAK"
+        if not dune.is_file() or not intro.is_file():
+            self.skipTest("stock font fixtures not installed")
+        assets = {**read_pak(dune), **read_pak(intro)}
+        fonts = ("INTRO.FNT", "NEW6P.FNT", "NEW8P.FNT", "NEW6PG.FNT")
+        reference = bytearray()
+        for name in fonts:
+            f = assets[name]
+            info, offsets, widths, end, lines = struct.unpack_from("<5H", f, 4)
+            height, maximum = f[info + 4:info + 6]
+            reference.extend((height, maximum, end - widths))
+            for c in range(end - widths):
+                width = f[widths + c]
+                pos, = struct.unpack_from("<H", f, offsets + c * 2)
+                top, rows = f[lines + 2*c:lines + 2*c + 2]
+                reference.extend((width, bool(pos)))
+                for y in range(height):
+                    for x in range(width):
+                        reference.append((f[pos + (y-top)*((width+1)//2) + x//2] >> (4*(x&1))) & 15
+                                         if pos and top <= y < top + rows else 0)
+        harness = r"""
+#include <assert.h>
+#include "file.c"
+#include "os/endian.c"
+#define TOS
+#include "gui/font.c"
+#include <stdarg.h>
+void Error(const char *f, ...) { va_list ap; va_start(ap, f); vfprintf(stderr, f, ap); va_end(ap); assert(false); }
+void Warning(const char *f, ...) { va_list ap; va_start(ap, f); vfprintf(stderr, f, ap); va_end(ap); }
+#ifndef ATARI_WSA_INSTALLER
+#include "gui/glyph.c"
+#define lengthof(a) (sizeof(a) / sizeof((a)[0]))
+uint8 Video_Atari_GetPalettePen(uint8 colour) { return colour; }
+/* COLOUR GLYPHS */
+void Video_Atari_DrawPlanarGlyphs(const VideoAtariGlyphRun *run, uint16 *dst, uint16 stride,
+                               uint16 *masks, uint16 maskStride) {
+    Video_Atari_DrawColourGlyphs(run, dst, stride, masks, maskStride);
+}
+#endif
+int main(void) {
+    const char *const names[] = {"INTRO.FNT", "NEW6P.FNT", "NEW8P.FNT", "NEW6PG.FNT"};
+    strcpy(g_personal_data_dir, ".");
+    strcpy(g_dune_data_dir, ".");
+#ifdef ATARI_WSA_INSTALLER
+    for (unsigned i = 0; i < 4; i++) {
+        FILE *src = fopen(names[i], "rb");
+        assert(src && fseek(src, 0, SEEK_END) == 0);
+        long size = ftell(src);
+        assert(size > 0 && fclose(src) == 0);
+        assert(_File_Init_AddFileInRootDir(names[i], size));
+    }
+    AtariPack_InstallGroup(ATARI_PACK_COMMON);
+    assert(Font_Install() && AtariPack_InstallFinish(true));
+#else
+    FILE *ref = fopen("reference", "rb");
+    assert(ref);
+    for (unsigned i = 0; i < 4; i++) {
+        Font *f = Font_LoadFile(names[i]);
+        assert(f && f->height == fgetc(ref) && f->maxWidth == fgetc(ref) && f->count == fgetc(ref));
+        const GlyphFont *gf = f->planar;
+        assert(((uintptr_t)gf->masks & 1) == 0);
+        for (unsigned c = 0; c < f->count; c++) {
+            const FontChar *fc = &f->chars[c];
+            assert(fc->width == fgetc(ref) && !!FONT_CHAR_PRESENT(fc) == fgetc(ref));
+            unsigned inks = fc->inks & 1;
+            uint16 pixels[2][32][12] = {0}, masks[2][32][3] = {0};
+            uint8 colours[16] = {0};
+            for (unsigned v = 0; v < gf->values; v++) colours[gf->value[v]] = v + 1;
+            if (FONT_CHAR_PRESENT(fc) && fc->width) {
+                GUI_Glyph_DrawOne(f, colours, c, 15, f->height, pixels[0][0], 12, masks[0][0], 3);
+                colours[0] = 13;
+                colours[gf->value[0]] = 7;
+                GUI_Glyph_DrawOne(f, colours, c, 15, f->height, pixels[1][0], 12, masks[1][0], 3);
+            }
+            for (unsigned y = 0; y < f->height; y++)
+            for (unsigned x = 0; x < fc->width; x++) {
+                unsigned ink = 0;
+                if ((fc->inks & ~1) && y >= gf->firstRow && y < gf->firstRow + gf->rows) {
+                    unsigned part = x / 16;
+                    for (unsigned v = 0; v < gf->values; v++) {
+                        unsigned index = fc->maskOffset + (part * gf->values + v) * gf->rows + y - gf->firstRow;
+                        if (gf->masks[index] & (0x8000u >> (x & 15))) {
+                            assert(!ink);
+                            ink = gf->value[v];
+                            inks |= 1u << ink;
+                        }
+                    }
+                }
+                assert(ink == fgetc(ref));
+                if (FONT_CHAR_PRESENT(fc)) {
+                    unsigned group = (15 + x) / 16, bit = 0x8000u >> ((15 + x) & 15);
+                    for (unsigned pass = 0; pass < 2; pass++) {
+                        unsigned pen = 0;
+                        for (unsigned plane = 0; plane < 4; plane++)
+                            if (pixels[pass][y][group * 4 + plane] & bit) pen |= 1u << plane;
+                        unsigned expected = pass ? colours[ink] : ink == gf->value[0] ? 1 : colours[ink];
+                        if (!pass && ink == 0) expected = 0;
+                        assert(pen == expected);
+                        assert(!!(masks[pass][y][group] & bit) == (expected != 0));
+                    }
+                }
+            }
+            assert(inks == fc->inks);
+        }
+        Font_Unload(f);
+    }
+    assert(fgetc(ref) == EOF);
+    fclose(ref);
+#endif
+    File_Uninit();
+}
+"""
+        video = (ROOT / "src/video/video_atari.c").read_text()
+        harness = harness.replace("/* COLOUR GLYPHS */", "\n".join(
+            function(video, name) for name in ("Video_Atari_GlyphValue", "Video_Atari_DrawColourGlyphs")
+        ))
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            for name in fonts:
+                (work / name).write_bytes(assets[name])
+            (work / "reference").write_bytes(reference)
+            for name, defines in (("installer", ["-DATARI_WSA_INSTALLER"]), ("game", [])):
+                binary = work / name
+                subprocess.run(shlex.split(os.environ.get("CC", "cc")) + [
+                    "-std=gnu17", "-DATARI_ST_ONLY", "-ffunction-sections",
+                    "-fdata-sections", *defines, "-iquote", str(ROOT / "src"),
+                    f"-I{ROOT / 'include'}", "-x", "c", "-", "-Wl,--gc-sections", "-o", str(binary),
+                ], input=harness, text=True, check=True)
+                subprocess.run([binary], cwd=work, check=True)
+
     def test_resident_audio_aliases_without_battle_fallback(self):
         dsp = (ROOT / "src/audio/dsp_atari.c").read_text()
         production = "\n".join(function(dsp, name) for name in (
             "DSP_FreeSample", "DSP_ValidInstalled", "DSP_LoadInstalled",
+        ))
+        sound = (ROOT / "src/audio/sound.c").read_text()
+        modal = "\n".join(function(sound, name) for name in (
+            "Voice_UnloadVoice", "Voice_SuspendBattleEffects", "Voice_ResumeBattleEffects",
         ))
         harness = r"""
 #include <assert.h>
@@ -39,6 +308,19 @@ static void DSP_Stop(void) { s_playingSample = NULL; }
 static unsigned allocated;
 static void *DSP_AllocSample(uint32 bytes) { allocated++; return malloc(bytes); }
 /* PRODUCTION */
+
+enum { HOUSE_MAX = 6, NUM_VOICES = 2 };
+static void *g_voiceData[NUM_VOICES], *s_onDemandVoice;
+static uint32 g_voiceDataSize[NUM_VOICES];
+static uint16 s_battleVoiceHouse, s_currentVoicePriority;
+static void Driver_Voice_Stop(void) { DSP_Stop(); }
+static void Voice_PreloadBattle(uint16 house) {
+    assert(house == s_battleVoiceHouse);
+    g_voiceData[0] = DSP_LoadInstalled("sample.VOC", &g_voiceDataSize[0], true);
+}
+#define TOS
+/* MODAL */
+#undef TOS
 
 int main(void)
 {
@@ -65,6 +347,27 @@ int main(void)
     assert(speech && AtariPack_OwnsAudio(speech) && size == 8);
     DSP_FreeSample(speech);
     assert(DSP_LoadInstalled("SPEECH.VOC", &size, true) == speech && allocated == 0);
+
+    Voice_PreloadBattle(s_battleVoiceHouse);
+    g_voiceData[1] = speech;
+    g_voiceDataSize[1] = size;
+    s_onDemandVoice = first;
+    s_playingSample = first;
+    s_currentVoicePriority = 5;
+    bool suspended = Voice_SuspendBattleEffects();
+    assert(suspended && !AtariPack_HasBattleSfx());
+    assert(!s_playingSample && !s_currentVoicePriority && !s_onDemandVoice);
+    assert(!g_voiceData[0] && !g_voiceDataSize[0] && g_voiceData[1] == speech);
+    assert(DSP_LoadInstalled("SPEECH.VOC", &size, true) == speech);
+    assert(DSP_LoadInstalled("SAMPLE.VOC", &size, true) == NULL && allocated == 0);
+    assert(!Voice_SuspendBattleEffects());
+    failAllocation = 1;
+    Voice_ResumeBattleEffects(suspended);
+    assert(!g_voiceData[0] && g_voiceData[1] == speech);
+    failAllocation = 0;
+    Voice_ResumeBattleEffects(suspended);
+    assert(g_voiceData[0] && g_voiceData[0] == DSP_LoadInstalled("ALIAS.VOC", &size, true));
+    assert(g_voiceData[1] == speech && g_voiceDataSize[1] == 8);
     AtariPack_UnloadAudio();
 
     /* A failed mount must not turn a battle lookup into a disk read. */
@@ -80,7 +383,7 @@ int main(void)
     DSP_FreeSample(first);
     File_Uninit();
 }
-""".replace("/* PRODUCTION */", production)
+""".replace("/* PRODUCTION */", production).replace("/* MODAL */", modal)
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
             sample = b"S6P1" + struct.pack(">I", 4) + b"test"
@@ -231,6 +534,28 @@ int main(void) {
             self.skipTest("stock battlefield SHP fixtures not installed")
         assets = read_pak(pak)
         bank_names = ("UNITS2.SHP", "UNITS1.SHP", "UNITS.SHP")
+        portrait_names = ("MENSHPH.SHP", "MENSHPA.SHP", "MENSHPO.SHP", "MENSHPM.SHP")
+        control_assets = {}
+        for locale in ("ENGLISH", "FRENCH", "GERMAN"):
+            source = pak.with_name(locale + ".PAK")
+            if source.is_file():
+                control_assets.update({n: b for n, b in read_pak(source).items() if n.startswith("MENTAT.")})
+        mentat_names = (*portrait_names, *sorted(control_assets)) if "MENTAT.ENG" in control_assets else ()
+        assets.update(control_assets)
+        mentat_reference = bytearray()
+        for name in mentat_names:
+            shp = assets[name]
+            count, = struct.unpack_from("<H", shp)
+            wide = int.from_bytes(shp[2:6], "little") == 4 + 4 * count
+            for i in range(count):
+                pos, = struct.unpack_from("<I" if wide else "<H", shp, 2 + i * (4 if wide else 2))
+                if not pos:
+                    mentat_reference.extend((0, 0))
+                    continue
+                sprite = decode_sprite(shp[pos + 2 * wide:])
+                mentat_reference.extend((sprite.width, sprite.height))
+                for pixel in sprite.pixels:
+                    mentat_reference.append(0 if pixel is None else pixel if sprite.palette is None else sprite.palette[pixel])
         reference = bytearray()
         for name in bank_names:
             shp = assets[name]
@@ -288,6 +613,32 @@ void Video_Atari_PrepareUnitPlanar(const AtariDitherSource *src, uint16 *dst) {
 }
 #endif
 
+#if defined(TEST_MENTAT) && !defined(ATARI_WSA_INSTALLER)
+static void checkMentat(FILE *input, unsigned id, unsigned phase) {
+    unsigned w = fgetc(input), h = fgetc(input);
+    AtariShape shape;
+    if (w == 0) {
+        assert(!AtariMentatSprites_Get(id, &shape));
+        return;
+    }
+    assert(AtariMentatSprites_Get(id, &shape));
+    unsigned stride = ((w + phase + 15) / 16) * 4;
+    assert(shape.width == stride * 4 && shape.logicalWidth == w && shape.height == h);
+    assert(((uintptr_t)shape.pixels & 1) == 0 && ((uintptr_t)shape.masks & 1) == 0);
+    for (unsigned y = 0; y < h; y++)
+    for (unsigned x = 0; x < stride * 4; x++) {
+        unsigned c = x >= phase && x < phase + w ? fgetc(input) : 0;
+        assert(!!(shape.masks[y * stride / 4 + x / 16] & (0x8000 >> (x & 15))) == (c != 0));
+        unsigned expected = pen(c, x - phase, y, false);
+        for (unsigned p = 0; p < 4; p++) {
+            unsigned word = g_videoAtariMono ? p / 2 * stride / 2 + x / 8 : x / 16 * 4 + p;
+            unsigned bit = g_videoAtariMono ? 15 - (x & 7) * 2 - p % 2 : 15 - (x & 15);
+            assert(((shape.pixels[y * stride + word] >> bit) & 1) == ((expected >> p) & 1));
+        }
+    }
+}
+#endif
+
 int main(void) {
     strcpy(g_personal_data_dir, ".");
     strcpy(g_dune_data_dir, ".");
@@ -301,10 +652,18 @@ int main(void) {
     AtariPack_InstallGroup(ATARI_PACK_BATTLE);
     assert(AtariBattleSprites_Install(pal, false, true));
     assert(AtariBattleSprites_Install(pal, true, true));
+#ifdef TEST_MENTAT
+    for (unsigned i = 0; i < sizeof(mentat_sources) / sizeof(*mentat_sources); i++)
+        assert(_File_Init_AddFileInRootDir(mentat_sources[i], 0));
+    AtariPack_InstallGroup(ATARI_PACK_MENTAT);
+    assert(AtariMentatSprites_Install(pal, pal, false, true));
+    assert(AtariMentatSprites_Install(pal, pal, true, true));
+#endif
     assert(AtariPack_InstallFinish(true));
 #else
     AtariPack_Select(ATARI_PACK_SCENE(ATARI_PACK_BATTLE));
     for (unsigned mono = 0; mono < 2; mono++) {
+        unsigned aliasCount = 0;
         FILE *input = fopen("reference", "rb");
         assert(input);
         g_videoAtariMono = mono;
@@ -319,6 +678,23 @@ int main(void) {
             for (unsigned i = 0; i < w * h; i++) {
                 opaque[i] = fgetc(input);
                 colours[i] = fgetc(input);
+            }
+            assert(((uintptr_t)record & 1) == 0);
+            unsigned houses = local ? 6 : 1;
+            for (unsigned contrast = 0; contrast <= mono; contrast++) {
+                for (unsigned house = contrast ? 0 : 1; house < houses; house++) {
+                    bool identical = true;
+                    for (unsigned y = 0; y < h && identical; y++)
+                    for (unsigned x = 0; x < w && identical; x++) {
+                        unsigned c = colours[y * w + x];
+                        unsigned v = c >= 0x90 && c <= 0x98 ? c + (house << 4) : c;
+                        identical = pen(c, x, y, false) == pen(v, x, y, contrast);
+                    }
+                    unsigned variant = contrast * houses + house;
+                    unsigned offset = AtariBattleSprites_Word(record + 4 + variant * 2);
+                    assert((offset & 1) == 0 && (offset == 0) == identical);
+                    if (identical) aliasCount++;
+                }
             }
             AtariBattleSprites_Masks(record, masks);
             for (unsigned flags = 0; flags < 4; flags++)
@@ -343,10 +719,34 @@ int main(void) {
                 }
             }
         }
+        assert(mono || aliasCount != 0);
         assert(fgetc(input) == EOF);
         fclose(input);
         AtariBattleSprites_Free();
         assert(!AtariBattleSprites_Record(111));
+#ifdef TEST_MENTAT
+        input = fopen("mentat_reference", "rb");
+        assert(input);
+        for (unsigned i = 0; i < 4; i++) {
+            unsigned house = i == 3 ? HOUSE_MERCENARY : i;
+            assert(AtariMentatSprites_Load("MENTAT.ENG", house));
+            for (unsigned f = 0; f < 15; f++) {
+                unsigned part = f < 5 ? 0 : f < 10 ? 2 : f == 10 ? 6 : 4;
+                checkMentat(input, 387 + house * 15 + f, g_atariMentatPositions[house][part] & 15);
+            }
+            AtariMentatSprites_Free();
+        }
+        for (unsigned i = 4; i < sizeof(mentat_sources) / sizeof(*mentat_sources); i++) {
+            assert(AtariMentatSprites_Load(mentat_sources[i], HOUSE_MERCENARY));
+            for (unsigned slot = 0; slot < 14; slot++)
+                checkMentat(input, 373 + slot, (slot == 2 || slot == 3 || slot == 8 || slot == 9) ? 0 : 8);
+            AtariMentatSprites_Free();
+        }
+        assert(fgetc(input) == EOF);
+        fclose(input);
+        AtariShape shape;
+        assert(!AtariMentatSprites_Get(373, &shape));
+#endif
     }
 #endif
     File_Uninit();
@@ -354,9 +754,13 @@ int main(void) {
 """
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
-            for name in ("IBM.PAL", *bank_names):
+            for name in ("IBM.PAL", *bank_names, *mentat_names):
                 (work / name).write_bytes(assets[name])
             (work / "reference").write_bytes(reference)
+            (work / "mentat_reference").write_bytes(mentat_reference)
+            if mentat_names:
+                names = ", ".join(f'"{name}"' for name in mentat_names)
+                harness = f"#define TEST_MENTAT\nstatic const char *const mentat_sources[] = {{{names}}};\n" + harness
             for name, defines in (("installer", ["-DATARI_WSA_INSTALLER"]), ("game", [])):
                 binary = work / name
                 subprocess.run(shlex.split(os.environ.get("CC", "cc")) + [
@@ -544,6 +948,7 @@ int main(void)
     AtariAsset mono = AtariAsset_Open("intro.PWM", true);
     assert(first != ATARI_ASSET_INVALID && second != ATARI_ASSET_INVALID &&
            mono != ATARI_ASSET_INVALID);
+    assert(s_file[second].start == 4); /* The preceding member has three bytes. */
     assert(AtariAsset_Size(first) == 3 && AtariAsset_Size(second) == 6);
     assert(AtariAsset_Read(buf, 1, sizeof(buf), first) == 3 && !memcmp(buf, "new", 3));
     assert(AtariAsset_Read(buf, 1, 2, second) == 2 && !memcmp(buf, "se", 2));

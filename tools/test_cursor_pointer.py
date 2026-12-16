@@ -9,6 +9,7 @@ import tempfile
 import unittest
 
 from tools.test_viewport_sprite_cache import function
+from tools.analyze_harvester_planes import decode_sprite, read_pak
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -71,7 +72,7 @@ int main(void) {
 """
         production = icon + "\n" + "\n".join(function(video, name) for name in (
             "Video_Atari_CursorPen", "Video_Atari_CursorBuild",
-            "Video_Atari_CursorBuildPhase"))
+            "Video_Atari_CursorFillPhase", "Video_Atari_CursorBuildPhase"))
         with tempfile.TemporaryDirectory(prefix="cursor-pointer-colours-") as directory:
             source, binary = Path(directory) / "check.c", Path(directory) / "check"
             source.write_text(harness.replace("/* PRODUCTION */", production))
@@ -83,6 +84,184 @@ int main(void) {
         self.assertIn("s_curPointer = iconIndex == 0", function(video, "Video_Atari_CursorUseIcon"))
         self.assertIn("s_curDrawnPointer = s_curPointer", function(video, "Video_Atari_CursorDraw"))
         self.assertIn("if (s_curDrawnPointer)", function(video, "Video_Atari_RefreshViewportCursor"))
+
+    def test_prepared_sprite_banks(self):
+        if not all((ROOT / name).exists() for name in ("DUNE.PAK", "ENGLISH.PAK")):
+            self.skipTest("Local DUNE.PAK and ENGLISH.PAK required for stock artwork")
+        read = lambda path: (ROOT / "src" / path).read_text()
+        video = read("video/video_atari.c")
+        end = video.index("} CursorIcon;") + len("} CursorIcon;")
+        icon = video[video.rfind("typedef struct {", 0, end):end]
+        production = "\n".join([
+            function(read("video/atari_shapes.c"), "AtariShapes_Decode"),
+            function(read("video/atari_shapes.c"), "AtariCursor_Install"),
+            function(read("video/atari_shapes.c"), "AtariPieces_Install"),
+            *(function(read("video/atari_shapes.c"), name) for name in (
+                "AtariUI_ShpRecord", "AtariUI_WriteRecord", "AtariUI_ReadShp",
+                "AtariUI_InstallButtons", "AtariUI_Install")),
+            function(read("sprites.c"), "Sprites_LoadCursorBank"),
+            function(read("sprites.c"), "Sprites_LoadStrategicPieces"),
+            function(read("sprites.c"), "Sprites_GetStrategicPiece"),
+            function(read("sprites.c"), "Sprites_UnloadStrategicPieces"),
+            function(read("sprites.c"), "Sprites_LoadPreparedUI"),
+            function(read("sprites.c"), "Sprites_PreparedUIRecord"),
+            *(function(video, name) for name in (
+                "Video_Atari_CursorPen", "Video_Atari_CursorFillPhase",
+                "Video_Atari_CursorShiftPhase", "Video_Atari_CursorBuildActive")),
+        ])
+        harness = r"""
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "types.h"
+#include "os/endian.h"
+#include "codec/format80.h"
+#define ATARI_ST_ONLY
+#include "video/atari_shapes.h"
+enum { SPRITE_DECODE_BUFFER_SIZE = 20000, CURSOR_PHASES = 16, FILE_INVALID = 255,
+       FILE_MODE_READ = 0, ATARI_ASSET_INVALID = FILE_INVALID };
+typedef uint8 AtariAsset;
+static FILE *input;
+static uint8 *s_cursorBank, *s_regionSprites, **g_sprites;
+#define SCREEN_HEIGHT 200
+static uint16 s_spritesCount, *s_curPhases, s_curCachedIndex;
+static uint16 s_curIconPaletteGeneration, s_paletteGeneration;
+static uint8 s_palette4BitMap[256];
+static bool mono;
+static bool Video_Atari_Mono(void) { return mono; }
+static void Video_Atari_MonoPenWords(uint16 pen, uint16 x, uint16 y, uint16 *out) {
+    /* A position-sensitive pattern in each physical row. */
+    out[0] = ((pen + x + y) & 3) << 14;
+    out[2] = ((pen + 2*x + y) & 3) << 14;
+}
+static bool File_Exists(const char *name) { return !strcmp(name, "MOUSE.SHP"); }
+static uint8 File_Open(const char *name, int mode) {
+    assert(mode == FILE_MODE_READ);
+    input = fopen(name, "rb");
+    return input == NULL ? FILE_INVALID : 0;
+}
+static uint32 File_GetSize(uint8 file) {
+    assert(file == 0 && !fseek(input, 0, SEEK_END));
+    long size = ftell(input);
+    assert(size >= 0);
+    rewind(input);
+    return size;
+}
+static uint32 File_Read(uint8 file, void *dst, uint32 size) {
+    assert(file == 0);
+    return fread(dst, 1, size, input);
+}
+static void File_Close(uint8 file) { assert(file == 0 && fclose(input) == 0); }
+static FILE *AtariPack_InstallOpen(const char *name) { return fopen(name, "wb"); }
+static bool AtariPack_InstallClose(const char *name, FILE *out, bool ok) {
+    assert(name && ok);
+    return fclose(out) == 0 && ok;
+}
+static AtariAsset AtariAsset_Open(const char *name, bool monoBank) {
+    assert(!monoBank);
+    return File_Open(name, FILE_MODE_READ);
+}
+static size_t AtariAsset_Read(void *dst, size_t size, size_t n, AtariAsset file) {
+    return File_Read(file, dst, size * n) / size;
+}
+#define AtariAsset_Size File_GetSize
+#define AtariAsset_Close File_Close
+/* ICON */
+static CursorIcon s_curActiveIcon;
+/* PRODUCTION */
+int main(void) {
+    assert(AtariCursor_Install() && Sprites_LoadCursorBank());
+    assert(s_spritesCount == ATARI_CURSOR_COUNT);
+    uint16 maxCells = 0;
+    for (unsigned i = 0; i < s_spritesCount; i++) {
+        const uint8 *r = g_sprites[i];
+        uint16 cells = r[1] * (15 + r[0]);
+        if (cells > maxCells) maxCells = cells;
+    }
+    s_curPhases = malloc(10u * maxCells);
+    assert(s_curPhases != NULL);
+    for (int mode = 0; mode < 2; mode++) {
+        mono = mode != 0;
+        s_paletteGeneration++;
+        for (unsigned n = 0; n < 256; n++) s_palette4BitMap[n] = (n + mode) & 15;
+        for (unsigned i = 0; i < s_spritesCount; i++) {
+            const uint8 *r = g_sprites[i];
+            Video_Atari_CursorBuildActive(i);
+            assert(s_curCachedIndex == i && s_curIconPaletteGeneration == s_paletteGeneration);
+            for (unsigned p = 0; p < CURSOR_PHASES; p++) {
+                CursorIcon direct = s_curActiveIcon;
+                uint16 data[16*8], mask[16*2];
+                unsigned cells = direct.groups[p] * direct.h;
+                direct.data[p] = data;
+                direct.mask[p] = mask;
+                Video_Atari_CursorFillPhase(&direct, p, r + 4, r[0], i == 0);
+                assert(!memcmp(data, s_curActiveIcon.data[p], cells * 8));
+                assert(!memcmp(mask, s_curActiveIcon.mask[p], cells * 2));
+            }
+        }
+    }
+    free(s_curPhases); free(g_sprites); free(s_cursorBank);
+    assert(AtariPieces_Install() && Sprites_LoadStrategicPieces());
+    for (unsigned i = 0; i < ATARI_PIECES_COUNT; i++) {
+        const uint8 *piece = Sprites_GetStrategicPiece(i);
+        assert(piece && ((size_t)piece & 3) == 0);
+    }
+    Sprites_UnloadStrategicPieces();
+    assert(Sprites_GetStrategicPiece(1) == NULL);
+    assert(AtariUI_Install() && AtariUI_InstallButtons("BTTN.ENG"));
+    uint8 *ui = Sprites_LoadPreparedUI(ATARI_UI_BANK_NAME, ATARI_UI_COUNT,
+        ATARI_UI_TABLE + ATARI_CREDITS_BYTES, ATARI_UI_SCROLL_COUNT + ATARI_UI_ARROW_COUNT);
+    assert(ui != NULL);
+    for (unsigned i = 0; i < ATARI_UI_SCROLL_COUNT + ATARI_UI_ARROW_COUNT; i++) {
+        uint8 *record = Sprites_PreparedUIRecord(ui, i);
+        assert(record && ((size_t)record & 3) == 0 && (record[0] & 2));
+    }
+    for (unsigned i = ATARI_UI_SCROLL_COUNT + ATARI_UI_ARROW_COUNT; i < ATARI_UI_COUNT; i++)
+        assert(!Sprites_PreparedUIRecord(ui, i));
+    free(ui);
+    ui = Sprites_LoadPreparedUI("BTTNE.SRB", ATARI_UI_BUTTON_COUNT, 16, ATARI_UI_BUTTON_COUNT);
+    assert(ui != NULL);
+    free(ui);
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="cursor-bank-") as directory:
+            path = Path(directory)
+            assets = read_pak(ROOT / "DUNE.PAK")
+            assets.update(read_pak(ROOT / "ENGLISH.PAK"))
+            for name in ("MOUSE.SHP", "PIECES.SHP", "SHAPES.SHP", "ARROWS.SHP", "BTTN.ENG"):
+                (path / name).write_bytes(assets[name])
+            source = path / "check.c"
+            source.write_text(harness.replace("/* ICON */", icon).replace("/* PRODUCTION */", production))
+            subprocess.run(["cc", "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror",
+                            "-I", str(ROOT / "include"), "-iquote", str(ROOT / "src"),
+                            str(source), str(ROOT / "src/codec/format80.c"), "-o", str(path / "check")],
+                           check=True)
+            subprocess.run([str(path / "check")], check=True, cwd=path)
+            bank = (path / "MOUSE.MCB").read_bytes()
+            self.assertLess(len(bank), 1024)
+            pieces = (path / "PIECES.PRB").read_bytes()
+            shp = assets["PIECES.SHP"]
+            count, = struct.unpack_from("<H", shp)
+            wide = struct.unpack_from("<I", shp, 2)[0] == 4 + 4 * count
+            for i in range(count):
+                old, = struct.unpack_from("<I" if wide else "<H", shp, 2 + i * (4 if wide else 2))
+                sprite = decode_sprite(shp[old + 2 * wide:])
+                offset, = struct.unpack_from("<I", pieces, 4 + 4 * i)
+                self.assertEqual(pieces[offset:offset + 2], bytes((sprite.width, sprite.height)))
+                pixels = bytes(0 if p is None else sprite.palette[p] if sprite.palette else p
+                               for p in sprite.pixels)
+                self.assertEqual(pieces[offset + 4:offset + 4 + len(pixels)], pixels)
+            ui = (path / "UIART.SRB").read_bytes()
+            logical = bytearray()
+            shp = assets["SHAPES.SHP"]
+            for i in range(12):
+                offset, = struct.unpack_from("<I", shp, 2 + i * 4)
+                sprite = decode_sprite(shp[offset + 2:])
+                width = 64 if i == 0 else 8
+                for y in range(sprite.height):
+                    logical += bytes(sprite.pixels[y * sprite.width:y * sprite.width + width])
+            self.assertEqual(ui[40:40 + len(logical)], logical)
 
     def test_68000_composition_refresh_and_restore(self):
         try:

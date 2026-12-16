@@ -30,6 +30,7 @@ class SidebarPlanarTest(unittest.TestCase):
         click = (ROOT / "src/gui/widget_click.c").read_text()
         font = (ROOT / "src/gui/font.c").read_text()
         video = (ROOT / "src/video/video_atari.c").read_text()
+        video_header = (ROOT / "src/video/video.h").read_text()
         sidebar = (ROOT / "src/gui/sidebar.c").read_text()
         # Both paths model the approved ST visuals; the reference still draws into chunky memory.
         flat_buttons = function(sidebar, "GUI_Sidebar_FlatButtons")
@@ -69,6 +70,12 @@ class SidebarPlanarTest(unittest.TestCase):
         layout = "\tif (args != NULL && (strchr(string, '%')"
         assert layout in functions
         functions = functions.replace(layout, "\ttextLayouts++;\n" + layout, 1)
+        shake_layout = "\n".join(
+            next(line for line in source.splitlines() if line.startswith(f"#define {name}"))
+            for source, name in ((video_header, "VIDEO_ATARI_CURSOR_MAX_HEIGHT"),
+                                 (video_header, "VIDEO_ATARI_CURSOR_MAX_WIDTH"),
+                                 (video, "ST_SHAKE_CURSOR_BYTES"))
+        )
         support = r"""
 #include "types.h"
 #include "video/video.h"
@@ -76,7 +83,13 @@ class SidebarPlanarTest(unittest.TestCase):
 #include "src/video/atari_mono.c"
 static bool s_monoWhiteIsOne = true;
 """ + "\n".join(function(video, name) for name in (
-            "Video_Atari_MonoPenWords", "Video_Atari_ExpandSpriteMasks"))
+            "Video_Atari_MonoPenWords", "Video_Atari_ExpandSpriteMasks")) + r"""
+enum { ST_SHAKE_PADDING = 8 * 160 };
+static uint16 pairedPages[(ST_SHAKE_PADDING + 2 * ATARI_PLANAR_PAGE_BYTES) / 2];
+static uint8 *s_modalPage = (uint8 *)pairedPages + ST_SHAKE_PADDING + ATARI_PLANAR_PAGE_BYTES;
+#undef VIDEO_ATARI_CURSOR_MAX_HEIGHT
+#undef VIDEO_ATARI_CURSOR_MAX_WIDTH
+""" + shake_layout + "\n" + function(video, "Video_Atari_ShakeScratch") + "\n"
         harness = r"""
 #include <assert.h>
 #include <stdio.h>
@@ -124,6 +137,8 @@ static void GUI_TextPlanar_PresentGlyph(const uint8 *p,uint16 w,uint16 h,uint16 
 }
 static uint16 generation;
 static unsigned encodes, liveEnds, copies, hides, shows, widgetDraws[12], opacityDecodes;
+static unsigned liveBegins, labelPublishes;
+static uint16 labelPublishTop;
 static unsigned sidebarChars, sidebarFills, sidebarSprites;
 static unsigned textMeasurements, textLayouts;
 static uint16 display[320 * 200 / 4], reference[320 * 200 / 4];
@@ -383,10 +398,22 @@ void Video_Atari_EncodePlanarStrided(const uint8 *src,uint16 stride,uint16 *dst,
 }
 uint16 *Video_Atari_LiveBegin(uint16 x,uint16 y,uint16 w,uint16 h) {
     assert(x >= 256 && x+w <= 320 && y >= 42 && y+h <= 124 && (x & 15) == 0);
+    liveBegins++;
     return display+y*80+(x/16)*4;
 }
 void Video_Atari_LiveEnd(uint16 x,uint16 y,uint16 w,uint16 h) {
     (void)x;(void)y;(void)w;(void)h; liveEnds++;
+}
+void Video_Atari_PublishNativeRect(const uint16 *pixels,const uint16 *masks,uint16 sourceWidth,
+                                  uint16 sourceX,uint16 w,uint16 h,int16 x,int16 y) {
+    assert(!masks && sourceWidth==64 && sourceX==0 && w==64 && x==256);
+    assert(y==103 || y==113);
+    assert(y+h==124);
+    assert(pixels==pairedPages+128);
+    for(unsigned row=0;row<h;row++)
+        memcpy(display+(y+row)*80+64,pixels+row*16,32);
+    labelPublishTop=y;
+    labelPublishes++;
 }
 static void Video_Atari_PlanarMergePlain(uint16 *dst, uint16 mask, const uint16 src[4]) {
     for(unsigned p=0;p<4;p++) dst[p]=(dst[p]&~mask)|(src[p]&mask);
@@ -552,7 +579,7 @@ static void check_unit_selection(unsigned mask) {
             for(unsigned i=8;i<12;i++) assert(!widgetDraws[i]);
     }
 }
-static void check_production_update(void) {
+static void check_production_update(bool labelOnly) {
     static uint16 previous[sizeof(display)/sizeof(*display)];
     memcpy(previous,display,sizeof(previous));
     direct=false;
@@ -560,11 +587,25 @@ static void check_production_update(void) {
     memcpy(reference,display,sizeof(reference));
     memcpy(display,previous,sizeof(display));
     direct=true;
-    unsigned p=liveEnds;
+    unsigned p=liveEnds, begin=liveBegins, publishes=labelPublishes, sprites=sidebarSprites;
     memset(widgetDraws,0,sizeof(widgetDraws));
+    memset(pairedPages,0xA5,sizeof(pairedPages));
     GUI_Widget_ActionPanel_Draw(false);
-    assert(!memcmp(reference,display,sizeof(display)) && liveEnds==p+1);
-    assert(widgetDraws[5]==1);
+    assert(!memcmp(reference,display,sizeof(display)));
+    assert(liveBegins==begin+!labelOnly && liveEnds==p+!labelOnly);
+    assert(labelPublishes==publishes+labelOnly);
+    if(widgetDraws[5]!=!labelOnly)
+        fprintf(stderr,"production id=%u countdown=%u upgrade=%u hover=%u updates=%u draws=%u labelOnly=%u\n",
+                g_productionStringID, structure.countDown, structure.upgradeTimeLeft, widgets[2].state.hover2,
+                s_planarUpdates, widgetDraws[5], labelOnly);
+    assert(widgetDraws[5]==!labelOnly);
+    if(labelOnly) {
+        assert(sidebarSprites==sprites);
+        assert(labelPublishTop==(g_productionStringID==STR_UPGRADINGD_DONE ? 103 : 113));
+    }
+    for(size_t i=0;i<sizeof(pairedPages)/sizeof(*pairedPages);i++)
+        if(!labelOnly || i<128 || i>=128+(124-labelPublishTop)*16)
+            assert(pairedPages[i]==0xA5A5);
     for(unsigned i=3;i<12;i++) if(i!=5) assert(!widgetDraws[i]);
 }
 static void check_health_update(bool healthOnly,bool force) {
@@ -682,6 +723,8 @@ static void check_sidebar_sprite(uint16 id, uint16 x, bool opaque, bool shared) 
     assert(!memcmp(reference,display,sizeof(display)));
 }
 int main(int argc, char **argv) {
+    assert(Video_Atari_ShakeScratch(1024)==pairedPages+128);
+    assert(Video_Atari_ShakeScratch(1025)==NULL);
 #ifdef TEST_VIEWPORT_BLITTER
     g_videoViewportBlitter=true;
 #endif
@@ -981,7 +1024,7 @@ int main(int argc, char **argv) {
         structure.countDown--; GUI_Widget_ActionPanel_Draw(false);
         assert(liveEnds==p && encodes==e);
         structure.countDown-=3*256;
-        check_production_update();
+        check_production_update(true);
         structure.o.flags.s.repairing=structure.o.flags.s.onHold=true;
         check_component_update(false,false,true,true);
         structure.o.flags.s.repairing=structure.o.flags.s.onHold=false;
@@ -995,21 +1038,21 @@ int main(int argc, char **argv) {
         structure.upgradeTimeLeft=100; check_component_update(false,false,true,false);
         structure.upgradeTimeLeft=0; check_component_update(false,false,true,false);
         structure.o.hitpoints=75; check_component_update(true,false,true,false);
-        structure.o.flags.s.onHold=true; check_production_update();
-        structure.o.flags.s.onHold=false; check_production_update();
+        structure.o.flags.s.onHold=true; check_production_update(false);
+        structure.o.flags.s.onHold=false; check_production_update(false);
         structure.objectType=f?STRUCTURE_TURRET:UNIT_INFANTRY;
-        check_production_update();
-        structure.countDown=1*256; check_production_update();
-        structure.countDown=0; check_production_update();
+        check_production_update(false);
+        structure.countDown=1*256; check_production_update(true);
+        structure.countDown=0; check_production_update(false);
         check_panel();
         structure.o.flags.s.onHold=true; check_panel();
         structure.o.flags.s.onHold=false; structure.countDown=0; check_panel();
         structure.o.flags.s.upgrading=true; structure.upgradeTimeLeft=57;
         check_component_update(false,false,true,true);
-        structure.upgradeTimeLeft=90; check_production_update();
-        structure.upgradeTimeLeft=91; check_production_update();
+        structure.upgradeTimeLeft=90; check_production_update(true);
+        structure.upgradeTimeLeft=91; check_production_update(true);
         widgets[2].state.hover2=true; GUI_Widget_Draw(&widgets[2]);
-        structure.upgradeTimeLeft=1; check_production_update();
+        structure.upgradeTimeLeft=1; check_production_update(false);
         widgets[2].state.hover2=false; GUI_Widget_Draw(&widgets[2]);
         structure.o.flags.s.upgrading=false; structure.upgradeTimeLeft=0;
         check_component_update(false,false,true,true);
@@ -1232,6 +1275,58 @@ int main(int argc, char **argv) {
     GUI_Sidebar_Free();
     GUI_Sidebar_Free();
     assert(!GUI_Sidebar_Valid() && hides==shows);
+    /* Wide layout keeps keyboard widgets current without touching the panel. */
+    setup_widgets();
+    direct=true;
+    g_screenActiveID=SCREEN_0;
+    g_viewportColumns=VIEWPORT_MAX_COLUMNS;
+    s_sidebarWidgetsHidden=true;
+    g_playerHouseID=0;
+    g_unitHouseMissile=NULL;
+    g_unitSelected=&unit;
+    g_selectionType=SELECTIONTYPE_UNIT;
+    unit.o.houseID=0;
+    unit.o.type=UNIT_TANK;
+    unit.actionID=ACTION_MOVE;
+    unit.nextActionID=ACTION_INVALID;
+    memcpy(reference,display,sizeof(display));
+    unsigned wideBegins=liveBegins, wideEnds=liveEnds, widePublishes=labelPublishes;
+    unsigned wideSprites=sidebarSprites;
+    GUI_Widget_ActionPanel_Draw(true);
+    for(unsigned i=0;i<4;i++) {
+        unsigned action=g_table_unitInfo[UNIT_TANK].o.actionsPlayer[i];
+        Widget *button=&widgets[i+5];
+        assert(!button->flags.invisible && button->state.selected==(action==ACTION_MOVE));
+        assert(button->shortcut==GUI_Widget_GetShortcut(*String_Get_ByIndex(g_table_actionInfo[action].stringID)));
+    }
+    g_selectionType=SELECTIONTYPE_TARGET;
+    for(unsigned i=0;i<2;i++) {
+        g_activeAction=i ? ACTION_MOVE : ACTION_ATTACK;
+        GUI_Widget_ActionPanel_Draw(false);
+        assert(!widgets[4].flags.invisible && widgets[5].flags.invisible);
+    }
+    g_unitSelected=NULL;
+    g_selectionType=SELECTIONTYPE_STRUCTURE;
+    structureSelected=true;
+    structure.o.houseID=0;
+    structure.o.type=STRUCTURE_LIGHT_VEHICLE;
+    structure.o.hitpoints=75;
+    structure.o.flags.s.onHold=structure.o.flags.s.upgrading=false;
+    structure.o.linkedID=1;
+    structure.countDown=50*256;
+    structure.objectType=UNIT_TANK;
+    GUI_Widget_ActionPanel_Draw(false);
+    assert(!widgets[1].flags.invisible && !widgets[2].flags.invisible && widgets[4].flags.invisible);
+    assert(widgets[2].shortcut==GUI_Widget_GetShortcut(*String_Get_ByIndex(STR_ON_HOLD)));
+    structure.countDown-=3*256;
+    GUI_Widget_ActionPanel_Draw(false);
+    assert(liveBegins==wideBegins && liveEnds==wideEnds && labelPublishes==widePublishes);
+    assert(sidebarSprites==wideSprites && !memcmp(reference,display,sizeof(display)));
+    g_viewportColumns=VIEWPORT_CLASSIC_COLUMNS;
+    s_sidebarWidgetsHidden=false;
+    GUI_Sidebar_Invalidate();
+    GUI_Widget_ActionPanel_Draw(false);
+    assert(liveBegins==wideBegins+1 && liveEnds==wideEnds+1 && sidebarSprites>wideSprites);
     return 0;
 }
 """

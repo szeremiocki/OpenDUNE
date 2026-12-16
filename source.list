@@ -67,7 +67,10 @@ audio/midi_atari.c
 audio/mt32mpu.c
 audio/sound.c
 codec/format40.c
+#if ATARI_ST_ONLY
+#else
 codec/format80.c
+#end
 config.c
 crashlog/crashlog.c
 #if WIN32

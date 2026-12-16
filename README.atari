@@ -40,7 +40,13 @@ prefix is `/opt/libcmini`). The prefix must contain `include/` and
 `lib/{crt0.o,libiiomini.a,libcmini.a}`. `INSTALL.TOS` and generic TOS builds
 continue to use MiNTlib.
 
-The dedicated game plays installed planar WSA recordings only; its build omits
+The dedicated game streams installed planar WSA recordings into the display.
+Mentat, Factory and radar use up to 8 KiB of read-ahead; campaign cutscenes
+use up to 256 KiB. The intro preloads each full recording into one workspace
+sized for its largest recording and reused from the logos through the end.
+INSTALL fills the unused pixels out to a complete planar group. Factory and
+Mentat protect that padding with their replay masks; intro canvases are full
+width and unmasked. Existing PWS5 recordings remain compatible. The game build omits
 the original WSA decoder and the recording encoder. `INSTALL.TOS` still
 contains both.
 
@@ -68,6 +74,8 @@ battle preload subset and include the available language and house variants.
 If speech cannot load, battle effects remain available and alerts fall back
 to text and the configured sound driver. Battle PCM never falls back to
 loading individual files. `AUDIOX.PAK` is still used for nonbattle audio.
+Mentat Help and Factory release the effects bank while open and reload it
+before resuming gameplay. Optional resident speech is left in RAM.
 On the dedicated ST/STE build, MIDI fallback uses one effect slot separate
 from music. It uses the PCM priority table even when no samples are loaded:
 repeats and equal- or lower-priority effects are dropped while the slot is busy.
@@ -121,13 +129,33 @@ the menu and version label. The three-house picker likewise loads installed
 `HERALD` artwork directly, then fades it in on ST-Low. The confirmation banner
 uses installed `MISC` artwork encoded with the Mentat's `BENE.PAL`, without
 changing the display palette. Rerun the installer to regenerate `MISC` for
-this path. Mentat facial frames
-are cached separately on first use (`.MFP` or `.MFM`); these caches are
-optional. `RGNCLK.CPS` is region data, not artwork. The installer writes
+this path. On ST/STE-only builds, INSTALL also prepares the localized
+Mentat controls and the portrait frames and shoulder as indexed native
+sprites in the Mentat scene packs. The game loads only the selected
+language/palette and portrait banks, and releases them when leaving the
+scene. Rerun INSTALL for this build; the old `.MFP`/`.MFM` caches are no
+longer used by the ST/STE-only path. `RGNCLK.CPS` is region data, not
+artwork. The installer writes
 one `RGNCLK.RLE` for both modes. Its `RGC1` tag is followed by 121
 big-endian word offsets into the run stream (including the end offset).
 Each run word stores a 5-bit region ID and an 11-bit length. Clicks
 scan only the clicked row in the 304x120 map window.
+
+ST/STE-only builds also require the installer-prepared fonts in `COMMONX.PAK`.
+The `.FNB` members hold character-indexed metrics and aligned, colour-independent
+ink masks. The same font data serves both display modes; the game still lays
+out dynamic text and chooses its ink at draw time.
+
+Run the matching INSTALL to prepare game text (`.STB` in `COMMONX.PAK`)
+and Mentat Help topics (`.HTB` in `MENTATX.PAK`). These assets are shared
+by colour and mono. The game loads only the selected language's string
+bank and reads each Help topic on selection, directly into its text buffer.
+
+The ST/STE installer also puts `MOUSE.MCB` in `COMMONX.PAK`: seven cropped,
+aligned cursor records holding unshifted palette indices. The game loads the
+bank once and builds the 16 planar phases for only the active shape, using
+the current palette. Moving within the same shape still selects a phase
+without decoding or shifting it.
 
 The `CPS1` container uses big-endian fields and words. Its 132-byte header
 is magic, a 32-bit native format, 16-bit variant and palette-byte counts,
@@ -869,10 +897,17 @@ state changes blit the prepared pixels and masks without converting SHP data.
 Factory portraits also draw directly from the common SHAPES bank. Unavailable
 portraits get a centred 16x16 X (red in colour, black in mono), not a grey
 copy. Rerun the installer to add these banks to packs prepared by earlier
-builds. Only SHAPES.SHP records still needed by indexed callers stay packed
-in RAM. Mentat controls and one house portrait bank are loaded for each
-Mentat visit, and PIECES.SHP is loaded only for the strategic map. These
-scene-local banks also retain their original Format80 compression.
+builds. `COMMONX.PAK` holds aligned, indexed UI records: scroll buttons,
+strategic arrows and the selected language's button bank retain their
+original zero-run pixel streams with the outer Format80 layer removed.
+The credit counter reads its decoded background and digits directly
+from the common bank. Unreferenced SHAPES IDs 106–110 are not installed.
+The ST/STE executable no longer includes Format80; INSTALL still does.
+Mentat controls and one house portrait bank are loaded for each
+Mentat visit. For the strategic map, INSTALL decodes `PIECES.SHP` into
+`PIECES.PRB` in `FINALX.PAK`. The game loads that indexed, aligned bank
+into one allocation for the map and frees it on exit. Its palette indices
+still pass through the live house remap and planar conversion.
 The planar viewport defers dirty terrain publication until the first
 foreground draw touching each tile. Independently dirty sprites still publish
 their whole visible bounds and propagate them to later foreground. Unchanged
@@ -942,6 +977,11 @@ encoded as XOR differences. The game mounts the whole bank for each battle;
 it expands native words and handles flips in memory, without loading source
 SHPs or reading disk on sprite cache misses. The final composite cache and
 specialized resident draw paths remain in place.
+
+The USB3 format stores record and variant offsets calculated by INSTALL,
+and separates byte run markers from word-aligned literals. Variants that
+match the base image exactly share it. Rerun the matching INSTALL to
+regenerate older colour and mono banks before running the game.
 
 The ST/STE-only intro leaves the SHP banks and gameplay scripts unloaded.
 The main menu starts with all cursor icons; a save browser with scroll
@@ -1240,7 +1280,10 @@ writers.
 These are followed by frameCount+1 blocks. Each
 block has a little-endian 32-bit byte length and big-endian words. Block 0
 is the initial image; blocks 1..frameCount-1 are transitions and the last
-block returns to frame 0. Commands and planes use the same native player
+block returns to frame 0. The width in the header describes the artwork;
+compact rows occupy `ceil(width / 16)` whole planar groups. INSTALL also
+starts each WSA member on a four-byte boundary within its pack. Commands
+and planes use the same native player
 as live preparation. File bounds, dimensions and command runs are checked;
 invalid/truncated recordings warn and are rebuilt from the original.
 Write failures warn and retain working in-memory playback.
@@ -1421,8 +1464,13 @@ ST Low (320x200 4bpp) is used on ST/STE.
 - Explosion screen shake on ST/STE changes the hardware screen base,
 without a full-screen c2p redraw or an extra screen allocation. The image
 moves down 4 lines on STE/Mega STE, or 8 lines on ST for its coarser
-address alignment. The exposed top rows read memory before the existing
-TOS screen and may show garbage; no padding is reserved or cleared.
+address alignment. The main screen has 1,280 bytes of reserved padding
+above it. In the ST-only build the farthest 256 bytes are reserved for
+the cursor background backup. Sidebar captions are composed just after
+the backup (352 bytes for production, 672 for upgrades). An STE shake
+does not reach the backup or the ordinary production strip, but can
+expose part of a composed upgrade strip. A plain ST can expose both
+slices. A shake neither hides the cursor nor clears either slice.
 
 - on a Mega STE the CPU is switched to 16MHz with the cache enabled
 at startup, and put back to whatever it was on exit. Detected from the

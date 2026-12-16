@@ -96,6 +96,111 @@ def continuation_fixture(data=None):
 
 
 class WSAPlanarTest(unittest.TestCase):
+    def test_st_streaming_playback(self):
+        source = r"""
+#include <assert.h>
+#include "file.c"
+#include "os/endian.c"
+#define TOS
+#include "wsa.c"
+#include "video/atari_mono.c"
+static uint16 screen[SCREEN_HEIGHT][SCREEN_WIDTH / 4];
+void Error(const char *text, ...) { assert(false); }
+void Warning(const char *text, ...) { (void)text; }
+bool g_videoAtariMono;
+#define mono g_videoAtariMono
+void Video_Atari_GetPlanarCacheInfo(VideoAtariPlanarCacheInfo *info) {
+    info->extension = mono ? ".PWM" : ".PWS"; info->format = mono ? 1 : 4;
+}
+uint16 *Video_Atari_LiveBegin(uint16 x, uint16 y, uint16 w, uint16 h) {
+    assert(!(x & 15) && x+w <= SCREEN_WIDTH && y+h <= SCREEN_HEIGHT);
+    return screen[y] + (x / 16) * (mono ? 2 : 4);
+}
+void Video_Atari_LiveEnd(uint16 x, uint16 y, uint16 w, uint16 h) {}
+bool Video_Atari_PresentPlanarRect(const uint16 *src, uint16 stride, uint16 x, uint16 y,
+    uint16 w, uint16 h) {
+    assert(w == SCREEN_WIDTH && !x);
+    for (unsigned r = 0; r < h; r++) memcpy(screen[y+r], src + r*stride/2, stride);
+    return true;
+}
+int main(void) {
+    strcpy(g_personal_data_dir, ".");
+    for (unsigned mode = 0; mode < 2; mode++) {
+        mono = mode;
+        WSAHeader *h = WSA_LoadInstalled("BIG.WSA", 184, 112);
+        assert(h && h->stream->capacity == 8192);
+        uint16 mask[112 * 12] = {0};
+        mask[0] = 0x8000;
+        mask[1] = 0xffff;
+        for (unsigned y = 0; y < 112; y++) mask[y * 12 + 11] = 0x00ff;
+        memset(screen, 0x55, sizeof(screen));
+        unsigned off = 0;
+        uint16 top = mono ? 0xc000 : 0x8000;
+        uint16 middle = mono ? 40 : 2;
+        uint16 edge = mono ? 23 : 44;
+        uint16 padding = mono ? 0xffff : 0x00ff;
+        assert(WSA_DisplayMaskedFrame(h, 0, 0, 0, SCREEN_0, mask));
+        assert(screen[0][off] == (0x5555 & top));
+        assert(screen[111][(mono ? 22 : 44)] == (mono ? 0 : 0x0055));
+        assert(screen[0][mono ? 2 : 4] == 0x5555);
+        assert(WSA_DisplayMaskedFrame(h, 2, 0, 0, SCREEN_0, mask));
+        assert(screen[0][off] == ((0x5555 & top) | (0x2222 & ~top)));
+        assert(screen[0][middle] == ((0x5555 & top) | (0x2222 & ~top)));
+        assert(screen[0][mono ? 2 : 4] == 0x5555);
+        assert((screen[111][edge] & padding) == (0x5555 & padding));
+        assert(WSA_DisplayMaskedFrame(h, 1, 0, 0, SCREEN_0, mask));
+        assert(screen[0][off] == ((0x5555 & top) | (0x1111 & ~top)));
+        assert(WSA_DisplayMaskedFrame(h, 2, 0, 0, SCREEN_0, mask));
+        assert(WSA_DisplayMaskedFrame(h, 0, 0, 0, SCREEN_0, mask));
+        assert(screen[0][off] == (0x5555 & top));
+        WSA_Unload(h);
+        memset(screen, 0x55, sizeof(screen));
+        assert(WSA_PresentInstalledPreview("BIG.WSA", 128, 48, 184, 112));
+        unsigned pane = mono ? 16 : 32;
+        assert(screen[48][pane] == 0 && screen[159][pane] == 0);
+        assert(screen[48][pane + edge] == (0x5555 & padding));
+        assert(screen[159][pane + edge] == (0x5555 & padding));
+        uint32 largest = WSA_InstalledSize("INTRO.WSA");
+        assert(largest > 256 * 1024 && WSA_BeginIntro(largest));
+        h = WSA_LoadInstalledCutscene("SHORT.WSA", 8, true);
+        assert(h && WSA_DisplayFrame(h, 0, 8, 24, SCREEN_1));
+        WSAPlanarStream *workspace = h->stream;
+        uint16 *dissolve = workspace->stage;
+        assert(dissolve);
+        WSA_Unload(h);
+        h = WSA_LoadInstalledCutscene("INTRO.WSA", 8, true);
+        assert(h && h->stream == workspace && h->stream->end == largest && !workspace->stage);
+        assert(WSA_DisplayFrame(h, 0, 8, 24, SCREEN_1) && workspace->stage == dissolve);
+        assert(WSA_DisplayFrame(h, 1, 8, 24, SCREEN_0));
+        assert(!h->stream->stage && screen[24][0] == 0x1111);
+        WSA_Unload(h);
+        WSA_EndIntro();
+    }
+}
+"""
+        def recording(groups, height, width, flags, fmt, long_intro=False):
+            def record(data):
+                return struct.pack("<I", len(data)) + data
+            def delta(word):
+                row = struct.pack(">HH", 0, groups) + struct.pack(">H", word) * (groups * 4)
+                return record(row * height + bytes(4))
+            transitions = ([0x1111, 0x1111] * 7 + [0]) if long_intro else [0x1111, 0x3333, 0x2222]
+            return (struct.pack("<4s4HI", b"PWS5", len(transitions), width, height, flags, fmt) + bytes(36)
+                    + record(bytes(groups * height * 8)) + b"".join(delta(word) for word in transitions))
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            for suffix, fmt in (("PWS", 4), ("PWM", 1)):
+                (work / f"BIG.{suffix}").write_bytes(recording(12, 112, 184, 0, fmt))
+                (work / f"SHORT.{suffix}").write_bytes(recording(20, 120, 304, 4, fmt))
+                (work / f"INTRO.{suffix}").write_bytes(recording(20, 120, 304, 4, fmt, long_intro=True))
+            executable = work / "replay"
+            subprocess.run(shlex.split(os.environ.get("CC", "cc")) + [
+                "-std=gnu17", "-DATARI_ST_ONLY", "-ffunction-sections", "-fdata-sections",
+                "-iquote", str(ROOT / "src"), f"-I{ROOT / 'include'}", "-x", "c", "-",
+                "-Wl,--gc-sections", "-o", str(executable),
+            ], input=source, text=True, check=True)
+            subprocess.run([executable], cwd=work, check=True)
+
     def test_briefing_background_palette_order(self):
         source = (ROOT / "src/gui/mentat.c").read_text()
         harness = r"""
@@ -353,14 +458,14 @@ void *WSA_LoadFile(const char *name, void *wsa, uint32 size, bool reserve, bool 
     wallMs += loadMs; loads++;
     return wsa == NULL ? screens[SCREEN_3] : wsa;
 }
-void *WSA_LoadInstalledCutscene(const char *name, uint16 x) {
+void *WSA_LoadInstalledCutscene(const char *name, uint16 x, bool intro) {
     assert(x == (title ? 0 : 8));
     if (!campaignFixture) {
         assert(!strcmp(name, title ? "INTRO1.WSA" : "INTRO8A.WSA"));
         wallMs += loadMs; loads++;
         return screens[SCREEN_3];
     }
-    assert(!strcmp(name, campaignProbes == 0 ? "HFINALB.WSA" : "HFINALC.WSA"));
+    assert(!intro && !strcmp(name, campaignProbes == 0 ? "HFINALB.WSA" : "HFINALC.WSA"));
     return campaignProbes++ == 0 ? screens[SCREEN_3] : NULL;
 }
 bool WSA_IsContinuation(void *wsa) { return campaignFixture && wsa == screens[SCREEN_1]; }
@@ -1288,12 +1393,12 @@ static void exercise_ownership_flash(void) {
     g_remap[piece] = piece + 1;
     memset(page, 0, sizeof(page));
     memset(visible, 0, sizeof(visible));
-    GUI_StrategicMap_DrawPlanarSprite(page, &piece, 17, 30, g_remap);
+    GUI_StrategicMap_DrawPlanarSprite(page, &piece, 17, 30, g_remap, true);
     GUI_StrategicMap_ShowPlanarRect(page, 16, 30, 48, 4);
     assert(!memcmp(page, visible, sizeof(page)));
     memcpy(before, page, sizeof(before));
     GUI_Mouse_Hide_Safe();
-    GUI_StrategicMap_DrawPlanarSprite(NULL, &testArrow, 25, 30, arrowRemap);
+    GUI_StrategicMap_DrawPlanarSprite(NULL, &testArrow, 25, 30, arrowRemap, false);
     GUI_Mouse_Show_Safe();
     assert(memcmp(before, visible, sizeof(before)) && !memcmp(before, page, sizeof(page)));
     GUI_StrategicMap_FlashPlanar(page, 1, data, &piece, 17, 30, 30, 3, arrowRemap);
@@ -1305,7 +1410,7 @@ static void exercise_ownership_flash(void) {
     for (unsigned p = 0; p < 4; p++) native_put(visible, 80, 155, 144, p, false);
     memcpy(page, visible, sizeof(page));
     GUI_Mouse_Hide_Safe();
-    GUI_StrategicMap_DrawPlanarSprite(NULL, &testArrow, 155, 144, arrowRemap);
+    GUI_StrategicMap_DrawPlanarSprite(NULL, &testArrow, 155, 144, arrowRemap, false);
     assert(memcmp(visible, page, sizeof(page)));
     GUI_StrategicMap_ShowPlanarRect(page, 155, 136, 16, 16);
     GUI_Mouse_Show_Safe();
@@ -1963,11 +2068,11 @@ int main(int argc, char **argv) {
             assert(rename(names[i], "COEXIST.TMP") == 0);
             unsigned oldReads = fileReads, oldEncodes = encodes, oldWrites = cacheWrites;
             WSAHeader *cached = i == 0 ? WSA_LoadFile(names[i], NULL, 0, false, true) :
-                WSA_LoadInstalledCutscene(names[i], 8);
+                WSA_LoadInstalledCutscene(names[i], 8, true);
             assert(cached && cached->planar && cached->buffer == NULL);
             assert(cached->intro == (i == 1 ? WSA_PLANAR_INTRO_CENTER : WSA_PLANAR_COMPACT));
             if (i == 0) {
-                assert(WSA_LoadInstalledCutscene(names[i], 8) == NULL);
+                assert(WSA_LoadInstalledCutscene(names[i], 8, true) == NULL);
                 uint16 width = cached->width, height = cached->height;
                 WSAHeader *installed = WSA_LoadInstalled(names[i], width, height);
                 assert(installed && installed->planar && installed->frames == cached->frames);
@@ -2167,6 +2272,7 @@ static uint16 generation;
 static uint16 g_curWidgetIndex = 8;
 static uint8 g_curWidgetFGColourBlink = 233;
 typedef struct { uint8 width; const uint8 *data; } FontChar;
+#define FONT_CHAR_PRESENT(fc) ((fc)->data != NULL)
 typedef int8_t int8;
 typedef struct { uint16 count, height; FontChar chars[256]; } Font;
 typedef struct { const Font *font; int spacing; uint8 colours[16]; } GUITextState;
@@ -2356,7 +2462,7 @@ int main(void) {
     overlay = GUI_Mentat_CreatePlanarOverlay();
     assert(overlay && shoulderEncodes == 2);
     GUI_Mentat_FreePlanarOverlay(overlay);
-    free(s_planarShoulder.pixels);
+    free((void *)s_planarShoulder.pixels);
     /* Foreground animation must not rebuild the WSA overlay. */
     g_playerHouseID = HOUSE_ATREIDES;
     s_otherLeft = 72; s_otherTop = 152;
@@ -2413,10 +2519,11 @@ int main(void) {
         draw = function(gui, "GUI_DrawSpriteInternal")
         mentat = (ROOT / "src/gui/mentat.c").read_text()
         sprites = mentat[mentat.index("enum { MENTAT_EYES"):mentat.index("\nbool g_interrogation")]
-        cache = mentat[mentat.index("static GUI_PlanarSprite s_planarFrames"):mentat.index(
-            "\n#endif", mentat.index("void GUI_Mentat_PreparePlanarFrames"))]
+        cache = mentat[mentat.index("#ifndef ATARI_ST_ONLY\nstatic GUI_PlanarSprite s_planarFrames"):mentat.index(
+            "\n#else\nvoid GUI_Mentat_PreparePlanarFrames")]
+        cache += "\n#endif\n"
         disk_cache = mentat[mentat.index("typedef struct MentatFrameHeader"):mentat.index(
-            "static void GUI_Mentat_LoadPlanarRoom")]
+            "\n#endif\n\nstatic void GUI_Mentat_LoadPlanarRoom")]
         widget = (ROOT / "src/gui/widget.c").read_text()
         widget_cache = widget[widget.index("typedef struct WidgetSpriteDraw"):widget.index(
             "\n#endif", widget.index("static bool GUI_Widget_DrawPreparedSprite"))]

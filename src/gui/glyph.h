@@ -8,6 +8,14 @@
 
 enum { GLYPH_MAX_GROUPS = 20, GLYPH_MAX_CHARS = 128, GLYPH_LINE_UNSUPPORTED = 0xFFFF };
 
+enum { GLYPH_MAX_VALUES = 8 };
+typedef struct GlyphFont {
+	uint8 values;
+	uint8 value[GLYPH_MAX_VALUES];
+	uint8 firstRow, rows;
+	uint16 masks[]; /* [char][16-pixel part][ink][row] */
+} GlyphFont;
+
 /* Builds f->planar: per glyph one 16-bit mask word per row of the font's used row span
  * and per pixel value the font uses. Leaves f->planar NULL for fonts that do not fit
  * (glyph wider than 16 pixels, taller than 16 rows, more than 8 pixel values). */
@@ -33,6 +41,11 @@ extern uint16 GUI_Glyph_LineAtY(const Font *font, const uint8 colours[16], const
                                uint16 maxGroups, uint16 rows, uint16 *planes, uint16 planeStride,
                                uint16 *masks, uint16 maskStride, uint16 originY);
 extern bool GUI_Glyph_Usable(const Font *font);
+#ifdef ATARI_ST_ONLY
+extern void GUI_Glyph_DrawOne(const Font *font, const uint8 colours[16], unsigned char c,
+                             uint16 phase, uint16 rows, uint16 *planes, uint16 planeStride,
+                             uint16 *masks, uint16 maskStride);
+#endif
 
 /* Viewport messages use an immutable key with fixed style and position. */
 enum { GUI_GLYPH_VIEWPORT_WIDTH = 240 };
