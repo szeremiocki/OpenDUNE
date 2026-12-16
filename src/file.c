@@ -711,7 +711,7 @@ bool AtariPack_InstallClose(const char *name, FILE *file, bool ok)
 	if (dst == NULL) goto fail;
 	out->staged = true;
 	if (fseek(dst, 0, SEEK_END) != 0 || (offset = ftell(dst)) < 0) goto fail;
-	/* PWS5 records are four-byte aligned relative to the member start. */
+	/* Start prepared animation members on a four-byte boundary. */
 	padding = (!strcasecmp(ext, ".PWS") || !strcasecmp(ext, ".PWM")) ? (4 - offset % 4) % 4 : 0;
 	if (size > LONG_MAX - offset - padding) goto fail;
 	offset += padding;

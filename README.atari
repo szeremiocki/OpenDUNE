@@ -46,7 +46,12 @@ use up to 256 KiB. The intro preloads each full recording into one workspace
 sized for its largest recording and reused from the logos through the end.
 INSTALL fills the unused pixels out to a complete planar group. Factory and
 Mentat protect that padding with their replay masks; intro canvases are full
-width and unmasked. Existing PWS5 recordings remain compatible. The game build omits
+width and unmasked. INSTALL now writes PWS6 recordings: delta skips and counts
+are native 16-bit words in physical scanline order, so the same XOR player
+handles ST-Low and ST-High. ST-High's two dithered scanlines are already
+encoded. Playback expands a caller's logical protection mask one row at a
+time. The dedicated game requires PWS6 recordings; rerun INSTALL if your
+packs still contain PWS5. The game build omits
 the original WSA decoder and the recording encoder. `INSTALL.TOS` still
 contains both.
 
@@ -1270,7 +1275,7 @@ publication: no WSA decompression, file reads, quantization or c2p.
 Leaving a subject frees its runtime recording and overlay, but keeps the
 PWS file for subsequent visits and game sessions.
 
-Both extensions use a PWS5 marker, little-endian 16-bit frame count, width,
+Both extensions use a PWS5 or PWS6 marker, little-endian 16-bit frame count, width,
 height and flags (bit 0: non-looping route; bit 1: continuation source;
 bits 2 and 3: centred or left-aligned screen-width intro canvas),
 and a little-endian 32-bit native layout/polarity identifier. The next
@@ -1282,11 +1287,14 @@ block has a little-endian 32-bit byte length and big-endian words. Block 0
 is the initial image; blocks 1..frameCount-1 are transitions and the last
 block returns to frame 0. The width in the header describes the artwork;
 compact rows occupy `ceil(width / 16)` whole planar groups. INSTALL also
-starts each WSA member on a four-byte boundary within its pack. Commands
-and planes use the same native player
-as live preparation. File bounds, dimensions and command runs are checked;
-invalid/truncated recordings warn and are rebuilt from the original.
-Write failures warn and retain working in-memory playback.
+starts each WSA member on a four-byte boundary within its pack. The frame-zero
+layout is the same in both versions. PWS5 delta commands encode logical
+groups; PWS6 commands encode `[skip words, count words, XOR words...]`
+within physical rows, terminated by `[0, 0]`. PWS6 records are at least
+word-aligned. The dedicated ST/STE player accepts only PWS6; the generic
+TOS in-memory player and its runtime cache retain PWS5. File bounds, dimensions
+and command runs are checked. The dedicated game warns on invalid recordings;
+rerun INSTALL to replace them. Legacy cache failures can rebuild from the original.
 Incompatible layouts, mono polarity, and older PWS4 recordings are not
 accepted. The WSA encoder no longer scans for used palette indices, and
 the reader does not check the palette mapping. Re-run the installer if a

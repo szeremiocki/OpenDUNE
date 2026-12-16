@@ -41,7 +41,7 @@ typedef struct WSAFlags {
 	BIT_U8 hasPalette:1;                                    /*!< Indicates if the WSA has a palette stored. */
 }  WSAFlags;
 
-/* Values are also layout bits in the PWS5 header. */
+/* Values are also layout bits in the prepared recording header. */
 typedef enum WSAPlanarLayout {
 	WSA_PLANAR_COMPACT = 0,
 	WSA_PLANAR_INTRO_CENTER = 4,
@@ -87,6 +87,9 @@ typedef struct WSAPlanarRecording {
 	uint16 *composed;
 	uint16 *screen;
 	uint16 groups;
+#ifdef ATARI_WSA_INSTALLER
+	bool wordRuns;
+#endif
 	VideoAtariPlanarCacheInfo native;
 	uint32 dirty[SCREEN_HEIGHT];
 } WSAPlanarRecording;
@@ -130,10 +133,10 @@ static bool WSA_PlanarFilename(const char *filename, char name[13])
 }
 
 #ifdef WSA_ENABLE_LEGACY
-static uint32 WSA_PlanarDeltaLength(const uint16 *src)
+static uint32 WSA_PlanarDeltaLength(const uint16 *src, uint16 wordsPerUnit)
 {
 	const uint16 *start = src;
-	while (src[1] != 0) src += 2 + src[1] * 4;
+	while (src[1] != 0) src += 2 + src[1] * wordsPerUnit;
 	return (uint32)(src + 2 - start) * sizeof(*src);
 }
 #endif
@@ -178,7 +181,7 @@ static bool WSA_WritePlanarWords(FILE *file, const uint16 *src, uint32 bytes)
 
 static bool WSA_SavePlanar(WSAHeader *header, const char *name)
 {
-	/* Keep the PWS5 record offsets; these bytes used to hold palette metadata. */
+	/* Keep the PWS5 header layout; these bytes used to hold palette metadata. */
 	static const uint8 reserved[36] = {0};
 	WSAPlanarRecording *recording = header->planar;
 #ifdef ATARI_WSA_INSTALLER
@@ -188,12 +191,16 @@ static bool WSA_SavePlanar(WSAHeader *header, const char *name)
 #endif
 	uint16 frame;
 	bool saved;
+	bool wordRuns = false;
+#ifdef ATARI_WSA_INSTALLER
+	wordRuns = recording->wordRuns;
+#endif
 
 	if (file == NULL) {
 		Warning("Planar WSA %s: cannot create %s; using in-memory recording\n", header->filename, name);
 		return false;
 	}
-	saved = fwrite("PWS5", 1, 4, file) == 4 &&
+	saved = fwrite(wordRuns ? "PWS6" : "PWS5", 1, 4, file) == 4 &&
 	    fwrite_le_uint16(header->frames, file) &&
 	    fwrite_le_uint16(header->width, file) &&
 	    fwrite_le_uint16(header->height, file) &&
@@ -203,7 +210,7 @@ static bool WSA_SavePlanar(WSAHeader *header, const char *name)
 	    fwrite(reserved, 1, sizeof(reserved), file) == sizeof(reserved);
 	for (frame = 0; saved && frame <= header->frames; frame++) {
 		uint32 bytes = frame == 0 ? (uint32)recording->groups * header->height * 8 :
-		    WSA_PlanarDeltaLength(recording->frames[frame]);
+		    WSA_PlanarDeltaLength(recording->frames[frame], wordRuns ? 1 : 4);
 		saved = fwrite_le_uint32(bytes, file) && WSA_WritePlanarWords(file, recording->frames[frame], bytes);
 	}
 #ifdef ATARI_WSA_INSTALLER
@@ -420,8 +427,11 @@ static WSAHeader *WSA_OpenStream(const char *filename, WSAPlanarLayout layout, b
 	AtariAsset file = AtariAsset_Open(name, Video_Atari_Mono());
 	if (file == ATARI_ASSET_INVALID) goto fail;
 	long size = AtariAsset_Size(file);
-	if (size < WSA_DATA || AtariAsset_Read(h, 1, sizeof(h), file) != sizeof(h) ||
-	    memcmp(h, "PWS5", 4) != 0) goto fail;
+	if (size < WSA_DATA || AtariAsset_Read(h, 1, sizeof(h), file) != sizeof(h)) goto fail;
+	if (memcmp(h, "PWS6", 4) != 0) {
+		error = "unsupported recording version; rerun INSTALL.TOS";
+		goto fail;
+	}
 	uint16 frames = READ_LE_UINT16(h + 4), width = READ_LE_UINT16(h + 6);
 	uint16 height = READ_LE_UINT16(h + 8), flags = READ_LE_UINT16(h + 10);
 	Video_Atari_GetPlanarCacheInfo(&native);
@@ -484,66 +494,92 @@ static bool WSA_StreamLength(WSAPlanarStream *s, uint32 *bytes)
 	const uint8 *length = WSA_StreamTake(s, 4);
 	if (length == NULL) return false;
 	*bytes = READ_LE_UINT32(length);
-	return !(*bytes & 3) && *bytes <= s->size - s->pos;
+	return !(*bytes & 1) && *bytes <= s->size - s->pos;
 }
 
-static void WSA_WriteRun(WSAHeader *h, uint16 row, uint16 first, uint16 count,
-	uint16 *base, const uint16 *src, const uint16 *mask, uint16 maskStride, bool delta)
+static void WSA_ExpandMaskRow(uint16 *native, const uint16 *logical, uint16 groups, bool mono)
 {
-	WSAPlanarStream *s = h->stream;
-	bool mono = Video_Atari_Mono();
-	uint16 stride = s->stage != NULL ? s->groups * 4 : SCREEN_WIDTH / 4;
-	uint16 step = mono ? 2 : 4, second = mono ? stride / 2 : 2;
-	uint16 *dst = base + (uint32)row * stride + first * step;
-#if __BYTE_ORDER != __LITTLE_ENDIAN
-	if (mask == NULL) {
-		if (!delta) {
-			memcpy(dst, src, count * step * sizeof(*dst));
-			if (mono) memcpy(dst + second, src + s->groups * 2, count * step * sizeof(*dst));
+	while (groups--) {
+		uint16 mask = ~*logical++;
+		if (mono) {
+			uint16 words[4];
+			Video_Atari_MonoMaskWords(mask, words);
+			*native++ = words[0];
+			*native++ = words[1];
 		} else {
-			for (uint16 i = 0; i < count; i++, dst += step, src += 4) {
-				dst[0] ^= src[0];
-				dst[1] ^= src[1];
-				dst[second] ^= src[2];
-				dst[second + 1] ^= src[3];
+			*native++ = mask;
+			*native++ = mask;
+			*native++ = mask;
+			*native++ = mask;
+		}
+	}
+}
+
+static bool WSA_ApplyWordDelta(WSAPlanarStream *s, uint32 bytes, bool last, uint16 *dst,
+	uint16 width, uint16 rows, uint16 stride, const uint16 *mask, uint16 maskStride, bool mono)
+{
+	uint16 *rowStart = dst;
+	uint16 left = width;
+	uint16 nativeMask[SCREEN_WIDTH / 4];
+	uint16 height = rows;
+	uint16 maskRow = rows; /* No mask row expanded yet. */
+	const uint16 *record = bytes <= s->capacity ? (const uint16 *)WSA_StreamTake(s, bytes) : NULL;
+	if (record == NULL && bytes <= s->capacity) return false;
+	while (bytes >= 4) {
+		const uint16 *command = record != NULL ? record : (const uint16 *)WSA_StreamTake(s, 4);
+		if (command == NULL) return false;
+		bytes -= 4;
+		uint16 skip = BETOH16(command[0]), count = BETOH16(command[1]);
+		if (!count) return !skip && !bytes && (!last || s->pos == s->size);
+		while (skip >= left) {
+			if (--rows == 0) return false;
+			skip -= left;
+			left = width;
+			dst = rowStart += stride;
+		}
+		left -= skip;
+		if (count > left || count * 2u > bytes) return false;
+		uint16 payload = count * 2u;
+		const uint16 *words = record != NULL ? record + 2 : (const uint16 *)WSA_StreamTake(s, payload);
+		if (words == NULL) return false;
+		if (record != NULL) record += 2 + count;
+		dst += skip;
+		left -= count;
+		bytes -= payload;
+		if (mask != NULL) {
+			uint16 logicalRow = (height - rows) >> mono;
+			if (maskRow != logicalRow) {
+				WSA_ExpandMaskRow(nativeMask, mask + (uint32)logicalRow * maskStride,
+					s->groups, mono);
+				maskRow = logicalRow;
+			}
+			const uint16 *allow = nativeMask + (width - left - count);
+			do {
+				*dst++ ^= BETOH16(*words++) & *allow++;
+			} while (--count);
+		} else {
+			if (count & 1) *dst++ ^= BETOH16(*words++);
+			for (count >>= 1; count != 0; count--, dst += 2, words += 2) {
+				dst[0] ^= BETOH16(words[0]);
+				dst[1] ^= BETOH16(words[1]);
 			}
 		}
+	}
+	return false;
+}
+
+static void WSA_CopyWordRow(uint16 *dst, const uint16 *src, const uint16 *allow, uint16 width)
+{
+#if __BYTE_ORDER != __LITTLE_ENDIAN
+	if (allow == NULL) {
+		memcpy(dst, src, width * sizeof(*dst));
 		return;
 	}
 #endif
-	if (mask != NULL) mask += (uint32)row * maskStride + first;
-	for (uint16 i = 0; i < count; i++, dst += step, src += delta ? 4 : step) {
-		uint16 allow = mask == NULL ? 0xffff : ~mask[i];
-		if (!allow) continue;
-		uint16 tail = mono && !delta ? s->groups * 2 : 2;
-#if __BYTE_ORDER != __LITTLE_ENDIAN
-		if (allow == 0xffff) {
-			if (delta) {
-				dst[0] ^= src[0];
-				dst[1] ^= src[1];
-				dst[second] ^= src[2];
-				dst[second + 1] ^= src[3];
-			} else {
-				dst[0] = src[0];
-				dst[1] = src[1];
-				dst[second] = src[tail];
-				dst[second + 1] = src[tail + 1];
-			}
-			continue;
-		}
-#endif
-		uint16 words[4] = {allow, allow, allow, allow};
-		if (mono && allow != 0xffff) Video_Atari_MonoMaskWords(allow, words);
-		for (uint16 p = 0; p < 4; p++) {
-			uint16 d = p < 2 ? p : second + p - 2;
-			uint16 v = src[p < 2 ? p : tail + p - 2];
-#if __BYTE_ORDER == __LITTLE_ENDIAN
-			v = BETOH16(v);
-#endif
-			if (delta) dst[d] ^= v & words[p];
-			else if (words[p] == 0xffff) dst[d] = v;
-			else if (words[p] != 0) dst[d] = (dst[d] & ~words[p]) | (v & words[p]);
-		}
+	for (uint16 i = 0; i < width; i++) {
+		uint16 bits = allow != NULL ? allow[i] : 0xffff;
+		if (bits == 0xffff) dst[i] = BETOH16(src[i]);
+		else if (bits != 0) dst[i] = (dst[i] & ~bits) | (BETOH16(src[i]) & bits);
 	}
 }
 
@@ -552,50 +588,42 @@ static bool WSA_StreamApply(WSAHeader *h, uint16 frame, uint16 *base, const uint
 	WSAPlanarStream *s = h->stream;
 	uint32 bytes;
 	if (!WSA_StreamLength(s, &bytes)) return false;
-	if (!frame) {
-		uint16 stride = s->groups * 8;
-		if (bytes != (uint32)stride * h->height) return false;
-		for (uint16 y = 0; y < h->height;) {
-			uint16 rows = min(h->height - y, s->capacity / stride);
-			if (!rows) return false;
-			const uint16 *src = (const uint16 *)WSA_StreamTake(s, (uint32)rows * stride);
-			if (src == NULL) return false;
+	bool mono = Video_Atari_Mono();
+	uint16 logicalStride = s->stage != NULL ? s->groups * 4 : SCREEN_WIDTH / 4;
+	uint16 width = s->groups << (mono ? 1 : 2), stride = logicalStride >> mono;
+	if (frame)
+		return WSA_ApplyWordDelta(s, bytes, frame == h->frames, base,
+			width, h->height << mono, stride, mask, maskStride, mono);
+
+	uint16 packedStride = s->groups * 8;
+	uint16 nativeMask[SCREEN_WIDTH / 4];
+	if (bytes != (uint32)packedStride * h->height) return false;
+	for (uint16 y = 0; y < h->height;) {
+		uint16 rows = min((uint32)(h->height - y), s->capacity / packedStride);
+		if (!rows) return false;
+		const uint16 *src = (const uint16 *)WSA_StreamTake(s, (uint32)rows * packedStride);
+		if (src == NULL) return false;
 #if __BYTE_ORDER != __LITTLE_ENDIAN
-			if (stride == SCREEN_WIDTH / 2 && mask == NULL) {
-				memcpy(base + (uint32)y * (SCREEN_WIDTH / 4), src, (uint32)rows * stride);
-				y += rows;
-				continue;
-			}
-#endif
-			while (rows--) {
-				WSA_WriteRun(h, y++, 0, s->groups, base, src, mask, maskStride, false);
-				src += stride / 2;
-			}
+		if (width == stride && mask == NULL) {
+			memcpy(base + (uint32)y * logicalStride, src, (uint32)rows * packedStride);
+			y += rows;
+			continue;
 		}
-		return true;
+#endif
+		while (rows--) {
+			uint16 *dst = base + (uint32)y * logicalStride;
+			const uint16 *allow = NULL;
+			if (mask != NULL) {
+				WSA_ExpandMaskRow(nativeMask, mask + (uint32)y * maskStride, s->groups, mono);
+				allow = nativeMask;
+			}
+			WSA_CopyWordRow(dst, src, allow, width);
+			if (mono) WSA_CopyWordRow(dst + stride, src + width, allow, width);
+			y++;
+			src += packedStride / 2;
+		}
 	}
-	uint32 group = 0, total = (uint32)s->groups * h->height;
-	/* A fitting record is fetched before any XOR writes. Oversized records
-	 * use the same parser in bounded spans at command boundaries. */
-	const uint8 *record = bytes <= s->capacity ? WSA_StreamTake(s, bytes) : NULL;
-	if (record == NULL && bytes <= s->capacity) return false;
-	while (bytes >= 4) {
-		const uint8 *command = record != NULL ? record : WSA_StreamTake(s, 4);
-		if (command == NULL) return false;
-		bytes -= 4;
-		uint16 skip = (uint16)command[0] << 8 | command[1];
-		uint16 count = (uint16)command[2] << 8 | command[3];
-		if (!count) return !skip && !bytes && (frame != h->frames || s->pos == s->size);
-		group += skip;
-		if (group >= total || count > s->groups - group % s->groups || count * 8u > bytes) return false;
-		const uint16 *words = (const uint16 *)(record != NULL ? record + 4 : WSA_StreamTake(s, count * 8u));
-		if (words == NULL) return false;
-		if (record != NULL) record += 4 + count * 8u;
-		WSA_WriteRun(h, group / s->groups, group % s->groups, count, base, words, mask, maskStride, true);
-		bytes -= count * 8u;
-		group += count;
-	}
-	return false;
+	return true;
 }
 
 static bool WSA_StreamRecord(WSAHeader *h, uint16 frame, const uint16 *mask, uint16 maskStride)
@@ -1263,6 +1291,51 @@ static bool WSA_ReadSequentialFrame(const WSAFrameStream *stream, WSAHeader *hea
 	return true;
 }
 
+#ifdef ATARI_WSA_INSTALLER
+static uint32 WSA_EncodeWordDelta(uint16 *dst, const uint16 *previous, const uint16 *next,
+	uint16 groups, uint16 height, bool mono)
+{
+	uint16 step = mono ? 2 : 4;
+	uint16 width = groups * step, rows = mono ? height * 2 : height;
+	uint16 end = 0;
+	uint32 words = 0;
+
+	for (uint16 row = 0; row < rows; row++, previous += width, next += width) {
+		for (uint16 col = 0; col < width;) {
+			if (!memcmp(previous + col, next + col, step * sizeof(*dst))) {
+				col += step;
+				continue;
+			}
+			uint16 first = col;
+			do {
+				col += step;
+			} while (col < width && memcmp(previous + col, next + col, step * sizeof(*dst)));
+			if (dst != NULL) {
+				dst[words] = row * width + first - end;
+				dst[words + 1] = col - first;
+				for (uint16 i = first; i < col; i++)
+					dst[words + 2 + i - first] = previous[i] ^ next[i];
+			}
+			words += 2 + col - first;
+			end = row * width + col;
+		}
+	}
+	if (dst != NULL) dst[words] = dst[words + 1] = 0;
+	return (words + 2) * sizeof(*dst);
+}
+#endif
+
+static uint32 WSA_EncodeRecordingDelta(const WSAPlanarRecording *recording, uint16 *dst,
+	const uint16 *target, uint16 height)
+{
+#ifdef ATARI_WSA_INSTALLER
+	if (recording->wordRuns)
+		return WSA_EncodeWordDelta(dst, recording->pixels, target, recording->groups,
+			height, Video_Atari_Mono());
+#endif
+	return Video_Atari_EncodePlanarDelta(dst, recording->pixels, target, recording->groups, height);
+}
+
 static bool WSA_PreparePlanarSeeded(void *wsa, uint16 width, uint16 height, const uint8 *seed,
 	bool installing)
 {
@@ -1290,6 +1363,9 @@ static bool WSA_PreparePlanarSeeded(void *wsa, uint16 width, uint16 height, cons
 	if (recording == NULL) goto cleanup;
 	Video_Atari_GetPlanarCacheInfo(&recording->native);
 	recording->groups = header->intro ? SCREEN_WIDTH / 16 : (width + 15) >> 4;
+#ifdef ATARI_WSA_INSTALLER
+	recording->wordRuns = installing;
+#endif
 	bytes = (uint32)recording->groups * height * 8;
 	recording->frames = calloc((uint32)header->frames + 1, sizeof(*recording->frames));
 	recording->pixels = malloc(bytes);
@@ -1303,9 +1379,12 @@ static bool WSA_PreparePlanarSeeded(void *wsa, uint16 width, uint16 height, cons
 	recording->frames[0] = malloc(bytes);
 	if (recording->frames[0] == NULL) goto cleanup;
 	if (installing) {
-		/* A full changed row is largest: each extra run costs 4 bytes,
-		 * but requires a skipped 8-byte group. Include the terminator. */
-		deltaScratch = malloc(bytes + (uint32)height * 4 + 4);
+		uint16 rows = height;
+#ifdef ATARI_WSA_INSTALLER
+		if (recording->wordRuns && Video_Atari_Mono()) rows *= 2;
+#endif
+		/* An extra run costs 4 bytes but skips at least 4 pixel bytes. */
+		deltaScratch = malloc(bytes + (uint32)rows * 4 + 4);
 		if (deltaScratch == NULL)
 			Warning("Planar WSA %s: no delta scratch; using two passes\n", header->filename);
 	}
@@ -1335,14 +1414,13 @@ static bool WSA_PreparePlanarSeeded(void *wsa, uint16 width, uint16 height, cons
 			WSA_EncodePlanarFrame(chunky, next, width, height, header->intro);
 			target = next;
 		}
-		length = Video_Atari_EncodePlanarDelta(deltaScratch, recording->pixels, target, recording->groups, height);
+		length = WSA_EncodeRecordingDelta(recording, deltaScratch, target, height);
 		recording->frames[frame] = malloc(length);
 		if (recording->frames[frame] == NULL) break;
 		if (deltaScratch != NULL) {
 			memcpy(recording->frames[frame], deltaScratch, length);
 		} else {
-			Video_Atari_EncodePlanarDelta(recording->frames[frame], recording->pixels, target,
-			                             recording->groups, height);
+			WSA_EncodeRecordingDelta(recording, recording->frames[frame], target, height);
 		}
 		memcpy(recording->pixels, target, bytes);
 		recordedBytes += length;

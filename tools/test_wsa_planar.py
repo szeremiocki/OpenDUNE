@@ -96,6 +96,125 @@ def continuation_fixture(data=None):
 
 
 class WSAPlanarTest(unittest.TestCase):
+    def test_native_word_delta(self):
+        encoder = function((ROOT / "src/wsa.c").read_text(), "WSA_EncodeWordDelta")
+        source = r"""
+#include <assert.h>
+#include "file.c"
+#include "os/endian.c"
+#define TOS
+#include "wsa.c"
+#include "video/atari_mono.c"
+""" + encoder + r"""
+static uint16 screen[SCREEN_HEIGHT * (SCREEN_WIDTH / 4)];
+bool g_videoAtariMono;
+void Error(const char *text, ...) { assert(false); }
+void Warning(const char *text, ...) { (void)text; }
+void Video_Atari_GetPlanarCacheInfo(VideoAtariPlanarCacheInfo *info) {
+    info->extension = g_videoAtariMono ? ".PWM" : ".PWS";
+    info->format = g_videoAtariMono ? 1 : 4;
+}
+uint16 *Video_Atari_LiveBegin(uint16 x, uint16 y, uint16 w, uint16 h) {
+    assert(x == 16 && y == 80 && w == 192 && h == 112);
+    return screen + y * (SCREEN_WIDTH / 4) + (g_videoAtariMono ? 2 : 4);
+}
+void Video_Atari_LiveEnd(uint16 x, uint16 y, uint16 w, uint16 h) {}
+bool Video_Atari_PresentPlanarRect(const uint16 *src, uint16 stride, uint16 x, uint16 y,
+    uint16 w, uint16 h) { assert(false); return false; }
+
+static void record(FILE *file, const uint16 *words, uint32 bytes) {
+    assert(fwrite_le_uint32(bytes, file));
+    for (unsigned i = 0; i < bytes / 2; i++) {
+        uint16 be = HTOBE16(words[i]);
+        assert(fwrite(&be, 2, 1, file) == 1);
+    }
+}
+int main(void) {
+    enum { GROUPS = 12, HEIGHT = 112, WORDS = GROUPS * 4 * HEIGHT };
+    static uint16 raw[WORDS], changed[WORDS], decoded[WORDS], delta[WORDS + HEIGHT * 4 + 2];
+    static uint16 mask[GROUPS * HEIGHT];
+    strcpy(g_personal_data_dir, ".");
+    for (unsigned mono = 0; mono < 2; mono++) {
+        g_videoAtariMono = mono;
+        unsigned rows = HEIGHT << mono, step = mono ? 2 : 4;
+        unsigned width = GROUPS * step, stride = mono ? 40 : 80;
+        /* Dense enough to stream, with holes and distinct mono scanlines. */
+        for (unsigned r = 0; r < rows; r++)
+            for (unsigned w = 0; w < width; w++)
+                changed[r * width + w] = (r < 3 || (r + w / step) % 9 == 0) ? 0 :
+                    (uint16)(0xa101u ^ r ^ (w << 8));
+        uint32 bytes = WSA_EncodeWordDelta(delta, raw, changed, GROUPS, HEIGHT, mono);
+        assert(bytes > 8192 && bytes == WSA_EncodeWordDelta(NULL, raw, changed, GROUPS, HEIGHT, mono));
+        /* A valid single-word run makes the next record only word-aligned. */
+        const uint16 single[] = {width - 1, 1, 0x1234, 0, 0};
+        const uint16 invalid[] = {width - 1, 2, 1, 1, 0, 0};
+        for (unsigned bad = 0; bad < 2; bad++) {
+            FILE *file = fopen(mono ? "WORD.PWM" : "WORD.PWS", "wb");
+            assert(file && fwrite("PWS6", 1, 4, file) == 4);
+            assert(fwrite_le_uint16(3, file) && fwrite_le_uint16(192, file) &&
+                fwrite_le_uint16(HEIGHT, file) && fwrite_le_uint16(0, file) &&
+                fwrite_le_uint32(mono ? 1 : 4, file));
+            const uint8 reserved[36] = {0};
+            assert(fwrite(reserved, 1, sizeof(reserved), file) == sizeof(reserved));
+            record(file, raw, sizeof(raw));
+            if (bad) record(file, invalid, sizeof(invalid));
+            else record(file, single, sizeof(single));
+            record(file, delta, bytes);
+            memcpy(decoded, changed, sizeof(decoded));
+            decoded[width - 1] ^= 0x1234;
+            bytes = WSA_EncodeWordDelta(delta, decoded, raw, GROUPS, HEIGHT, mono);
+            record(file, delta, bytes);
+            bytes = WSA_EncodeWordDelta(delta, raw, changed, GROUPS, HEIGHT, mono);
+            assert(fclose(file) == 0);
+
+            WSAHeader *h = WSA_LoadInstalled("WORD.WSA", 192, HEIGHT);
+            assert(h);
+            for (unsigned r = 0; r < HEIGHT; r++) mask[r * GROUPS] = r & 1 ? 0xffff : 0x8000;
+            memset(screen, 0x55, sizeof(screen));
+            bool shown = WSA_DisplayMaskedFrame(h, 2, 16, 80, SCREEN_0, mask);
+            assert(shown != bad);
+            if (!bad) {
+                uint16 *out = screen + 80 * (SCREEN_WIDTH / 4);
+                for (unsigned r = 0; r < rows; r++)
+                    for (unsigned w = 0; w < stride; w++) {
+                        uint16 expected = 0x5555;
+                        if (w >= step && w < step + width) {
+                            unsigned i = w - step;
+                            uint16 protect = i >= step ? 0 : (r >> mono) & 1 ? 0xffff :
+                                mono ? (i == 0 ? 0xc000 : 0) : 0x8000;
+                            expected = (0x5555 & protect) | (decoded[r * width + i] & ~protect);
+                        }
+                        assert(out[r * stride + w] == expected);
+                    }
+                assert(WSA_DisplayMaskedFrame(h, 1, 16, 80, SCREEN_0, mask));
+                assert(out[step + width - 1] == 0x1234 && out[step + width] == 0x5555);
+                assert(WSA_DisplayMaskedFrame(h, 2, 16, 80, SCREEN_0, mask));
+                assert(WSA_DisplayMaskedFrame(h, 0, 16, 80, SCREEN_0, mask));
+                assert(out[step + width - 1] == 0 && out[stride * (rows - 1) + step + width - 1] == 0);
+            }
+            WSA_Unload(h);
+            if (!bad) {
+                h = WSA_LoadInstalled("WORD.WSA", 192, HEIGHT);
+                assert(h && WSA_DisplayFrame(h, 2, 16, 80, SCREEN_0));
+                for (unsigned r = 0; r < rows; r++)
+                    assert(!memcmp(screen + 80 * (SCREEN_WIDTH / 4) + r * stride + step,
+                        decoded + r * width, width * sizeof(uint16)));
+                WSA_Unload(h);
+            }
+        }
+    }
+}
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            executable = work / "replay"
+            subprocess.run(shlex.split(os.environ.get("CC", "cc")) + [
+                "-std=gnu17", "-DATARI_ST_ONLY", "-ffunction-sections", "-fdata-sections",
+                "-iquote", str(ROOT / "src"), f"-I{ROOT / 'include'}", "-x", "c", "-",
+                "-Wl,--gc-sections", "-o", str(executable),
+            ], input=source, text=True, check=True)
+            subprocess.run([executable], cwd=work, check=True)
+
     def test_st_streaming_playback(self):
         source = r"""
 #include <assert.h>
@@ -127,6 +246,7 @@ int main(void) {
     strcpy(g_personal_data_dir, ".");
     for (unsigned mode = 0; mode < 2; mode++) {
         mono = mode;
+        assert(!WSA_LoadInstalled("OLD.WSA", 184, 112));
         WSAHeader *h = WSA_LoadInstalled("BIG.WSA", 184, 112);
         assert(h && h->stream->capacity == 8192);
         uint16 mask[112 * 12] = {0};
@@ -160,6 +280,26 @@ int main(void) {
         assert(screen[48][pane] == 0 && screen[159][pane] == 0);
         assert(screen[48][pane + edge] == (0x5555 & padding));
         assert(screen[159][pane + edge] == (0x5555 & padding));
+        h = WSA_LoadInstalled("SPARSE.WSA", 48, 4);
+        memset(screen, 0x55, sizeof(screen));
+        assert(h && WSA_DisplayFrame(h, 1, 16, 196, SCREEN_0));
+        /* Two runs on row 0, zero skip at its right edge, then an empty row. */
+        for (unsigned y = 0; y < 4; y++) {
+            for (unsigned w = 0; w < SCREEN_WIDTH / 4; w++) {
+                unsigned step = mono ? 2 : 4;
+                unsigned col = mono ? w % 40 : w;
+                uint16 expected = 0x5555;
+                if (col >= step && col < 4 * step) {
+                    unsigned group = col / step - 1;
+                    expected = ((y == 0 && group != 1) || (y == 1 && group == 0) ||
+                                (y == 3 && group == 2)) ? 0x1111 : 0;
+                }
+                assert(screen[196 + y][w] == expected);
+            }
+        }
+        assert(WSA_DisplayFrame(h, 0, 16, 196, SCREEN_0));
+        assert(screen[199][3 * (mono ? 2 : 4)] == 0);
+        WSA_Unload(h);
         uint32 largest = WSA_InstalledSize("INTRO.WSA");
         assert(largest > 256 * 1024 && WSA_BeginIntro(largest));
         h = WSA_LoadInstalledCutscene("SHORT.WSA", 8, true);
@@ -178,19 +318,36 @@ int main(void) {
     }
 }
 """
+        def record(data):
+            return struct.pack("<I", len(data)) + data
+
         def recording(groups, height, width, flags, fmt, long_intro=False):
-            def record(data):
-                return struct.pack("<I", len(data)) + data
+            step, rows = (2, height * 2) if fmt == 1 else (4, height)
             def delta(word):
-                row = struct.pack(">HH", 0, groups) + struct.pack(">H", word) * (groups * 4)
-                return record(row * height + bytes(4))
+                row = struct.pack(">HH", 0, groups * step) + struct.pack(">H", word) * (groups * step)
+                return record(row * rows + bytes(4))
             transitions = ([0x1111, 0x1111] * 7 + [0]) if long_intro else [0x1111, 0x3333, 0x2222]
-            return (struct.pack("<4s4HI", b"PWS5", len(transitions), width, height, flags, fmt) + bytes(36)
+            return (struct.pack("<4s4HI", b"PWS6", len(transitions), width, height, flags, fmt) + bytes(36)
                     + record(bytes(groups * height * 8)) + b"".join(delta(word) for word in transitions))
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
             for suffix, fmt in (("PWS", 4), ("PWM", 1)):
-                (work / f"BIG.{suffix}").write_bytes(recording(12, 112, 184, 0, fmt))
+                big = recording(12, 112, 184, 0, fmt)
+                (work / f"BIG.{suffix}").write_bytes(big)
+                (work / f"OLD.{suffix}").write_bytes(b"PWS5" + big[4:])
+                step, row_scale = (2, 2) if fmt == 1 else (4, 1)
+                sparse = bytearray()
+                end = 0
+                for row, cols in enumerate(((0, 2), (0,), (), (2,))):
+                    for subrow in range(row_scale):
+                        for col in cols:
+                            start = ((row * row_scale + subrow) * 3 + col) * step
+                            sparse += struct.pack(">HH", start - end, step) + struct.pack(">H", 0x1111) * step
+                            end = start + step
+                sparse += bytes(4)
+                (work / f"SPARSE.{suffix}").write_bytes(
+                    struct.pack("<4s4HI", b"PWS6", 2, 48, 4, 1, fmt) + bytes(36)
+                    + record(bytes(3 * 4 * 8)) + record(sparse))
                 (work / f"SHORT.{suffix}").write_bytes(recording(20, 120, 304, 4, fmt))
                 (work / f"INTRO.{suffix}").write_bytes(recording(20, 120, 304, 4, fmt, long_intro=True))
             executable = work / "replay"
@@ -1498,7 +1655,7 @@ static void exercise_intro(const char *name, const char *const *parents, unsigne
             assert(installed);
             for (unsigned i = 0; i <= installed->frames; i++) {
                 unsigned bytes = i == 0 ? installed->planar->groups * installed->height * 8 :
-                    WSA_PlanarDeltaLength(prepared->planar->frames[i]);
+                    WSA_PlanarDeltaLength(prepared->planar->frames[i], 4);
                 assert(!memcmp(installed->planar->frames[i], prepared->planar->frames[i], bytes));
             }
             WSA_Unload(installed);
@@ -1909,7 +2066,7 @@ static void exercise_cache(const char *name) {
            cached->height == prepared->height && cached->flags.noAnimation == prepared->flags.noAnimation);
     unsigned groups = cached->planar->groups, height = cached->height;
     for (unsigned i = 0; i <= cached->frames; i++) {
-        unsigned bytes = i == 0 ? groups * height * 8 : WSA_PlanarDeltaLength(prepared->planar->frames[i]);
+        unsigned bytes = i == 0 ? groups * height * 8 : WSA_PlanarDeltaLength(prepared->planar->frames[i], 4);
         assert(!memcmp(cached->planar->frames[i], prepared->planar->frames[i], bytes));
     }
     assert(rename("SOURCE.TMP", name) == 0);
@@ -1935,7 +2092,7 @@ static void exercise_cache(const char *name) {
         WSAHeader *installed = WSA_LoadInstalled(name, original->width, original->height);
         assert(installed);
         for (unsigned i = 0; i <= installed->frames; i++) {
-            unsigned bytes = i == 0 ? groups * height * 8 : WSA_PlanarDeltaLength(prepared->planar->frames[i]);
+            unsigned bytes = i == 0 ? groups * height * 8 : WSA_PlanarDeltaLength(prepared->planar->frames[i], 4);
             assert(!memcmp(installed->planar->frames[i], prepared->planar->frames[i], bytes));
         }
         WSA_Unload(installed);
