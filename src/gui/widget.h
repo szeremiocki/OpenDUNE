@@ -266,7 +266,9 @@ extern void GUI_Widget_Viewport_CaptureMinimapRim(const uint16 *chrome);
 extern void GUI_Widget_Viewport_SetMinimapOutline(uint16 packed);
 extern void GUI_Widget_Viewport_RefreshMinimapPalette(void);
 extern void GUI_Widget_Viewport_RepublishMinimap(void);
+#ifndef ATARI_ST_ONLY
 extern void GUI_Widget_Viewport_RepairTiles(int16 left, int16 top, int16 right, int16 bottom);
+#endif
 extern bool GUI_Widget_Viewport_ShouldDrawSprite(int16 left, int16 top, int16 right, int16 bottom);
 extern uint8 GUI_Widget_Viewport_ProjectileFlipMask(uint16 spriteID);
 /* Non-NULL after admission means publish only these tile intersections. */

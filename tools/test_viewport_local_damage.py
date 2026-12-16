@@ -12,7 +12,7 @@ class ViewportLocalDamageTest(unittest.TestCase):
         production = function((ROOT / "src/tile.c").read_text(), "Tile_AddTileDiff")
         production += "\n" + "\n".join(function(source, name) for name in (
             "Map_IsTileVisible", "Map_UpdateViewportCandidateColumns",
-            "Map_ClearViewportDamage", "Map_RebaseViewportDamage",
+            "Map_ClearViewportCandidates", "Map_ClearViewportDamage", "Map_RebaseViewportDamage",
             "Map_Update", "Map_UpdateAround"))
         harness = r"""
 #include <assert.h>

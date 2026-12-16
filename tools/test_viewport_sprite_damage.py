@@ -520,8 +520,15 @@ int main(void) {
         gui = (ROOT / "src/gui/gui.c").read_text()
         draw = function(viewport, "GUI_Widget_Viewport_Draw")
         begin = draw.index("GUI_Widget_Viewport_BeginSpriteDamage")
+        list_begin = draw.index("Video_Atari_DisplayListBegin()")
+        terrain = draw.index("GUI_Widget_Viewport_RepairTiles();")
+        self.assertLess(list_begin, begin)
         self.assertLess(draw.index("g_dirtyViewportCount = 0"), begin)
-        self.assertLess(begin, draw.index("/* Draw Sandworm */"))
+        self.assertLess(begin, terrain)
+        self.assertLess(terrain, draw.index("/* Draw Sandworm */"))
+        self.assertIn("#ifdef ATARI_ST_ONLY", draw[begin:terrain])
+        self.assertIn("#if defined(TOS) && !defined(ATARI_ST_ONLY)",
+                      draw[draw.index("/* draw explosions */"):draw.index("/* draw air units */")])
         self.assertIn("planarViewport && !forceRedraw && !hasScrolled", draw)
         self.assertEqual(draw.count(
             "s_viewportSpriteNeedsRedraw = u->o.flags.s.isDirty || forceRedraw"), 3)
@@ -534,6 +541,9 @@ int main(void) {
         publication = function(gui, "GUI_ViewportPresentPlanarSprite")
         self.assertLess(publication.index("GUI_Widget_Viewport_ShouldDrawSprite"),
                         publication.index("GUI_Widget_Viewport_RepairTiles"))
+        repair = function(gui, "GUI_ViewportPlanarSpriteRepair")
+        for path in (publication, repair):
+            self.assertRegex(path, r"#ifndef ATARI_ST_ONLY\n\s*GUI_Widget_Viewport_RepairTiles")
         dispatch = function((ROOT / "src/gui/sprite_atari.c").read_text(), "GUI_DrawViewportSprite")
         self.assertNotIn("GUI_Widget_Viewport_InvalidateSpriteDamage", dispatch)
         self.assertNotIn("va_copy", dispatch)

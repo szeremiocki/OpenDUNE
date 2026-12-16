@@ -2959,7 +2959,9 @@ static void GUI_ViewportPlanarSpriteRepair(const ViewportPlanarImage *entry,
 			endY = min(bottom, 40 + (next << 4));
 			x = run << 4;
 			endX = col << 4;
+#ifndef ATARI_ST_ONLY
 			GUI_Widget_Viewport_RepairTiles(x, y, endX, endY);
+#endif
 			GFX_Screen_SetDirtySource(DIRTY_SRC_SPRITE);
 			x = max(x, start);
 			endX = min(endX, right);
@@ -2987,7 +2989,9 @@ static void GUI_ViewportPresentPlanarSprite(const ViewportPlanarImage *entry,
 	if (repair != NULL) {
 		GUI_ViewportPlanarSpriteRepair(entry, left, top, repair);
 	} else if (start < right && firstRow < bottom) {
+#ifndef ATARI_ST_ONLY
 		GUI_Widget_Viewport_RepairTiles(start & ~15, firstRow, (right + 15) & ~15, bottom);
+#endif
 		GFX_Screen_SetDirtySource(DIRTY_SRC_SPRITE);
 		GUI_ViewportSubmitVisible(entry, left, top, start, firstRow, right, bottom);
 	}

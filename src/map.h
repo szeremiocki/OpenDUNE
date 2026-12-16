@@ -142,6 +142,7 @@ static inline bool Map_ViewportCandidateDirty(uint16 packed)
 }
 
 extern void Map_ClearViewportDamage(void);
+extern void Map_ClearViewportCandidates(void);
 extern void Map_RebaseViewportDamage(uint16 packed);
 extern void Map_ClampWideViewport(void);
 

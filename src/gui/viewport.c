@@ -79,7 +79,9 @@ static uint32 s_tickClick;                                  /*!< Stores last tim
 #define MINIMAP_UPDATE_INTERVAL 30 /* 2 Hz on the 60 Hz GUI timer. */
 
 static bool s_viewportWasPlanar;
+#ifndef ATARI_ST_ONLY
 static bool s_viewportRepairActive;
+#endif
 static bool s_viewportSpriteFilterActive;
 static bool s_viewportSpriteNeedsRedraw;
 static uint32 s_viewportSpriteDamage[10];
@@ -515,12 +517,31 @@ static bool GUI_Widget_Viewport_RippleRows(uint16 col, uint16 row, VideoAtariTer
 	return any;
 }
 
-void GUI_Widget_Viewport_RepairTiles(int16 left, int16 top, int16 right, int16 bottom)
+#ifdef ATARI_ST_ONLY
+static __attribute__((noinline))
+#endif
+void GUI_Widget_Viewport_RepairTiles(
+#ifdef ATARI_ST_ONLY
+	void
+#else
+	int16 left, int16 top, int16 right, int16 bottom
+#endif
+)
 {
-	uint16 x, y, first, end;
-	uint32 endMask, firstColumn;
+	uint16 x, y;
+	uint16 first, firstRow, endRow;
+	uint32 endMask;
+#if !defined(ATARI_ST_ONLY) || defined(VIEWPORT_DEBUG_DAMAGE)
+	uint32 firstColumn;
+#endif
 	uint16 fullyFoggedTileID;
 
+#ifdef ATARI_ST_ONLY
+	first = 0;
+	firstRow = 0;
+	endRow = lengthof(g_viewportTerrainDamage);
+	endMask = VIEWPORT_COLUMN_BITS;
+#else
 	if (!s_viewportRepairActive) return;
 	left = max(left, 0);
 	top = max(top, 40);
@@ -528,23 +549,39 @@ void GUI_Widget_Viewport_RepairTiles(int16 left, int16 top, int16 right, int16 b
 	bottom = min(bottom, 200);
 	if (left >= right || top >= bottom) return;
 	first = left >> 4;
-	end = (right + 15) >> 4;
-	endMask = VIEWPORT_COLUMNS_BETWEEN(first, end);
+	firstRow = (top - 40) >> 4;
+	endRow = (bottom - 40 + 15) >> 4;
+	endMask = VIEWPORT_COLUMNS_BETWEEN(first, (right + 15) >> 4);
+#endif
+#if !defined(ATARI_ST_ONLY) || defined(VIEWPORT_DEBUG_DAMAGE)
 	firstColumn = 1UL << first;
+#endif
 	fullyFoggedTileID = g_iconMap[g_iconMap[ICM_ICONGROUP_FOG_OF_WAR] + 15];
 
-	for (y = (top - 40) >> 4; y < (bottom - 40 + 15) >> 4; y++) {
+	for (y = firstRow; y < endRow; y++) {
 		uint16 packedRow = g_viewportPosition + (y << 6);
-		uint32 remaining, column = firstColumn;
+		uint32 remaining = g_viewportTerrainDamage[y];
+#if !defined(ATARI_ST_ONLY) || defined(VIEWPORT_DEBUG_DAMAGE)
+		uint32 column = firstColumn;
+#endif
 
+		if (remaining == 0) continue;
+#ifdef ATARI_ST_ONLY
+		/* The only repair pass owns the whole row, including the radar cutout. */
+		g_viewportTerrainDamage[y] = 0;
+#endif
 		uint32 visible = endMask;
 		if (VIEWPORT_WIDE && y >= (VIEWPORT_RADAR_Y - 40) / 16)
 			visible &= ~VIEWPORT_RADAR_COLUMNS;
-		remaining = (g_viewportTerrainDamage[y] & visible) >> first;
+		remaining = (remaining & visible) >> first;
 		if (remaining == 0) continue;
 		Video_Atari_DisplayListCheck(VIDEO_ATARI_DISPLAY_TILE_ROW_BYTES);
 
-		for (x = first; remaining != 0; x++, remaining >>= 1, column <<= 1) {
+		for (x = first; remaining != 0; x++, remaining >>= 1
+#if !defined(ATARI_ST_ONLY) || defined(VIEWPORT_DEBUG_DAMAGE)
+		     , column <<= 1
+#endif
+		    ) {
 			uint16 packed;
 			if ((remaining & 1) == 0) continue;
 			packed = packedRow + x;
@@ -553,12 +590,13 @@ void GUI_Widget_Viewport_RepairTiles(int16 left, int16 top, int16 right, int16 b
 			const VideoAtariTerrainRipple *ripple = NULL;
 			Tile *t;
 
-			/* Consume before drawing: later foreground must not restore
-			 * this tile again and erase an earlier foreground draw. */
 #ifdef VIEWPORT_DEBUG_DAMAGE
 			if (s_damageDebugCollect) s_damageDebugAccepted[y] |= column;
 #endif
+#ifndef ATARI_ST_ONLY
+			/* First-touch repair must not restore tiles twice. */
 			g_viewportTerrainDamage[y] &= ~column;
+#endif
 			t = &g_map[packed];
 			if (s_viewportRippleCount != 0 && GUI_Widget_Viewport_RippleRows(x, y, &rippleMasks))
 				ripple = &rippleMasks;
@@ -1542,7 +1580,9 @@ void GUI_Widget_Viewport_Draw(bool forceRedraw, bool hasScrolled, GFX_ViewportSc
 	oldWidgetID = Widget_SetCurrentWidget(2);
 
 #ifdef TOS
+#ifndef ATARI_ST_ONLY
 	s_viewportRepairActive = planarViewport;
+#endif
 	if (planarViewport) {
 		Map_SetViewportDamagePosition(g_viewportPosition);
 		GUI_Widget_Viewport_PrepareRipples(forceRedraw);
@@ -1622,6 +1662,11 @@ void GUI_Widget_Viewport_Draw(bool forceRedraw, bool hasScrolled, GFX_ViewportSc
 	#endif
 	if (planarViewport) Video_Atari_DisplayListBegin();
 	GUI_Widget_Viewport_BeginSpriteDamage(planarViewport && !forceRedraw && !hasScrolled);
+#ifdef ATARI_ST_ONLY
+	/* Snapshot sprite damage before the terrain pass consumes it. */
+	if (planarViewport && updateDisplay)
+		GUI_Widget_Viewport_RepairTiles();
+#endif
 #endif
 
 	/* Draw Sandworm */
@@ -1687,7 +1732,7 @@ void GUI_Widget_Viewport_Draw(bool forceRedraw, bool hasScrolled, GFX_ViewportSc
 		uint16 y2 = y1 + (g_selectionHeight << 4) - 1;
 
 		GUI_SetClippingArea(0, 40, VIEWPORT_PIXEL_WIDTH - 1, SCREEN_HEIGHT - 1);
-#ifdef TOS
+#if defined(TOS) && !defined(ATARI_ST_ONLY)
 		GUI_Widget_Viewport_RepairTiles((int16)x1, (int16)y1, (int16)(x2 + 1), (int16)(y2 + 1));
 #endif
 		GUI_DrawWiredRectangle(x1, y1, x2, y2, 0xFF);
@@ -1824,7 +1869,7 @@ void GUI_Widget_Viewport_Draw(bool forceRedraw, bool hasScrolled, GFX_ViewportSc
 	}
 	}
 
-#ifdef TOS
+#if defined(TOS) && !defined(ATARI_ST_ONLY)
 	if (updateDisplay) GUI_Widget_Viewport_RepairTiles(0, 40, VIEWPORT_PIXEL_WIDTH, 200);
 	s_viewportRepairActive = false;
 #endif
@@ -1938,7 +1983,13 @@ void GUI_Widget_Viewport_Draw(bool forceRedraw, bool hasScrolled, GFX_ViewportSc
 #endif
 	if (updateDisplay) {
 #ifdef TOS
-		if (planarViewport) Map_ClearViewportDamage();
+		if (planarViewport) {
+#ifdef ATARI_ST_ONLY
+			Map_ClearViewportCandidates();
+#else
+			Map_ClearViewportDamage();
+#endif
+		}
 		else
 #endif
 		{

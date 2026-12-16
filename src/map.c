@@ -64,12 +64,17 @@ static void Map_UpdateViewportCandidateColumns(uint16 packed)
 	g_viewportCandidateTop = (packed >> 6) - 1;
 }
 
-void Map_ClearViewportDamage(void)
+void Map_ClearViewportCandidates(void)
 {
-	memset(g_viewportTerrainDamage, 0, sizeof(g_viewportTerrainDamage));
 	memset(g_viewportCandidateDamage, 0, sizeof(g_viewportCandidateDamage));
 	g_viewportNoHaloDamage = false;
 	Map_SetViewportDamagePosition(g_minimapPosition);
+}
+
+void Map_ClearViewportDamage(void)
+{
+	memset(g_viewportTerrainDamage, 0, sizeof(g_viewportTerrainDamage));
+	Map_ClearViewportCandidates();
 }
 
 void Map_RebaseViewportDamage(uint16 packed)

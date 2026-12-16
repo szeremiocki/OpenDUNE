@@ -13,7 +13,8 @@ class ViewportProtectionTest(unittest.TestCase):
         sprites = (ROOT / "src/sprites.c").read_text()
         production = "\n".join(function(text, name) for text, name in (
             (sprites, "Sprite_GetWidth"), (sprites, "Sprite_GetHeight"),
-            (source, "Map_UpdateViewportCandidateColumns"), (source, "Map_ClearViewportDamage"),
+            (source, "Map_UpdateViewportCandidateColumns"), (source, "Map_ClearViewportCandidates"),
+            (source, "Map_ClearViewportDamage"),
             (source, "Map_RebaseViewportDamage"), (source, "Map_Update"),
             (source, "Map_UpdateSprite"),
         ))
@@ -77,7 +78,8 @@ int main(void) {
             (sprites, "Sprite_GetWidth"), (sprites, "Sprite_GetHeight"),
             (tile, "Tile_AddTileDiff"), (tile, "Orientation_Orientation256ToOrientation8"),
             (tile, "Orientation_Orientation256ToOrientation16"),
-            (source, "Map_UpdateViewportCandidateColumns"), (source, "Map_ClearViewportDamage"),
+            (source, "Map_UpdateViewportCandidateColumns"), (source, "Map_ClearViewportCandidates"),
+            (source, "Map_ClearViewportDamage"),
             (source, "Map_RebaseViewportDamage"), (source, "Map_Update"),
             (source, "Map_UpdateSprite"), (source, "Map_UpdateAround"),
             (viewport, "GUI_Widget_Viewport_GroundSprites"),
@@ -195,7 +197,7 @@ int main(void) {
         sprites = (ROOT / "src/sprites.c").read_text()
         viewport = (ROOT / "src/gui/viewport.c").read_text()
         production = "\n".join(function(source, name) for name in (
-            "Map_UpdateViewportCandidateColumns", "Map_ClearViewportDamage",
+            "Map_UpdateViewportCandidateColumns", "Map_ClearViewportCandidates", "Map_ClearViewportDamage",
             "Map_RebaseViewportDamage", "Map_Update", "Map_UpdateSprite"))
         production = "\n".join(function(sprites, name) for name in (
             "Sprite_GetWidth", "Sprite_GetHeight")) + "\n" + production
