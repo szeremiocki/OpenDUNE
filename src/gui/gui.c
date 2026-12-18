@@ -2233,16 +2233,18 @@ void GCC_OPTIMIZE_SIZE GUI_InitViewportSpriteMasks(void)
 		stride = (entry->width + 15) >> 4;
 #ifdef ATARI_ST_ONLY
 		if (record != NULL) {
-			const uint8 *crop = AtariBattleSprites_CropRect(record);
+			const uint8 *opaqueBounds = AtariBattleSprites_Bounds(record);
 			GUI_SpriteBounds *bounds = g_viewportSpriteBounds[id];
-			if (crop[2] != 0) {
-				bounds[0] = (GUI_SpriteBounds){crop[0], crop[1], crop[2], crop[3]};
+			if (opaqueBounds[2] != 0) {
+				bounds[0] = (GUI_SpriteBounds){opaqueBounds[0], opaqueBounds[1],
+				    opaqueBounds[2], opaqueBounds[3]};
 				bounds[DRAWSPRITE_FLAG_RTL] = (GUI_SpriteBounds){
-				    entry->width - crop[2], crop[1], entry->width - crop[0], crop[3]};
+				    entry->width - bounds[0].right, bounds[0].top,
+				    entry->width - bounds[0].left, bounds[0].bottom};
 				for (mirror = 0; mirror < 2; mirror++) {
 					bounds[mirror | DRAWSPRITE_FLAG_BOTTOMUP] = (GUI_SpriteBounds){
-					    bounds[mirror].left, entry->height - crop[3],
-					    bounds[mirror].right, entry->height - crop[1]};
+					    bounds[mirror].left, entry->height - bounds[mirror].bottom,
+					    bounds[mirror].right, entry->height - bounds[mirror].top};
 				}
 			}
 			next += 2 * stride * entry->height;
@@ -3214,7 +3216,12 @@ void GUI_ViewportPlanarSprite(const uint8 *sprite, uint16 spriteID, uint8 colour
 		int16 maxX = mask->width, maxY = mask->height;
 		int16 boundsLeft = 0, boundsTop = 0, boundsRight = 0, boundsBottom = 0;
 		uint16 stride, height, groups;
-		bool visible = false, cropped = false, outlinePending = outline;
+		bool visible = false, outlinePending = outline;
+#ifdef ATARI_ST_ONLY
+		const bool cropped = false;
+#else
+		bool cropped = false;
+#endif
 		const bool copyComponent = count == 0 && blitter;
 		const bool mono = Video_Atari_Mono();
 		masks[0] = mask;
@@ -3252,6 +3259,7 @@ void GUI_ViewportPlanarSprite(const uint8 *sprite, uint16 spriteID, uint8 colour
 		if (!blitter) minX -= (uint16)(x + minX) & 15;
 		stride = (maxX - minX + 15) & ~15;
 		height = maxY - minY;
+#ifndef ATARI_ST_ONLY
 		if (stride > VIEWPORT_PLANAR_WIDTH || height > VIEWPORT_PLANAR_HEIGHT) {
 			minX = boundsLeft;
 			minY = boundsTop;
@@ -3262,6 +3270,7 @@ void GUI_ViewportPlanarSprite(const uint8 *sprite, uint16 spriteID, uint8 colour
 			height = maxY - minY;
 			cropped = true;
 		}
+#endif
 		if (stride > VIEWPORT_PLANAR_WIDTH || height > VIEWPORT_PLANAR_HEIGHT) {
 			Error("Planar composite %u exceeds %ux%u cache canvas (%ux%u)\n",
 			    spriteID, VIEWPORT_PLANAR_WIDTH, VIEWPORT_PLANAR_HEIGHT, stride, height);
@@ -3307,12 +3316,16 @@ void GUI_ViewportPlanarSprite(const uint8 *sprite, uint16 spriteID, uint8 colour
 				Video_Atari_CopyMonoSpriteBase(entry->pixels, entry->masks, stride, height,
 				    component->pixels, component->masks, component->width, component->height,
 				    left[i] - minX, top[i] - minY);
-			} else if (i == 0) {
-				Video_Atari_CopyPlanarSpriteBase(entry->pixels, entry->masks, stride, height,
+			} else if (cropped) {
+				if (i == 0) {
+					memset(entry->pixels, 0, stride * height / 2);
+					memset(entry->masks, 0, groups * height * sizeof(*entry->masks));
+				}
+				Video_Atari_ComposePlanarSpriteClipped(entry->pixels, entry->masks, stride, height,
 				    component->pixels, component->masks, component->width, component->height,
 				    left[i] - minX, top[i] - minY);
-			} else if (cropped) {
-				Video_Atari_ComposePlanarSpriteClipped(entry->pixels, entry->masks, stride, height,
+			} else if (i == 0) {
+				Video_Atari_CopyPlanarSpriteBase(entry->pixels, entry->masks, stride, height,
 				    component->pixels, component->masks, component->width, component->height,
 				    left[i] - minX, top[i] - minY);
 			} else {

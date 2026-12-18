@@ -1,4 +1,4 @@
-"""Check conditional composite cropping and the 48x48 cache reservation."""
+"""Check composite geometry and the 48x48 cache reservation."""
 
 from pathlib import Path
 import struct
@@ -60,8 +60,10 @@ int main(void) {
     }
     for (int w=16;w<=32;w+=16)
     for (int pitch=16;pitch<=48;pitch+=16)
-    for (int y=-6;y<=8;y++)
-    for (int x=-34;x<=50;x++) {
+    for (int y=0;y<=2;y++)
+    for (int x=0;x<pitch;x++) {
+        /* Word-rounded padding can spill over the right edge. */
+        if (x/16+w/16 > pitch/16) continue;
         memset(expected,0xa5,sizeof(expected));
         memset(expectedMasks,0xa5,sizeof(expectedMasks));
         memcpy(dst,expected,sizeof(dst));
@@ -87,7 +89,7 @@ int main(void) {
 """
         run_harness(harness.replace("/* PRODUCTION */", production))
 
-    def test_standard_asset_unit_layouts_fit(self):
+    def test_prepared_unit_canvases_fit_without_clipping(self):
         from tools.analyze_harvester_planes import decode_sprite, load_sprites, read_pak
 
         pak = ROOT / "DUNE.PAK"
@@ -109,10 +111,15 @@ int main(void) {
             self.assertLessEqual(sprite.height, 32)
             opaque = [(i % sprite.width, i // sprite.width)
                       for i, pixel in enumerate(sprite.pixels) if pixel is not None]
-            bounds = (min(x for x, y in opaque), min(y for x, y in opaque),
-                      max(x for x, y in opaque) + 1, max(y for x, y in opaque) + 1) if opaque else (0, 0, 0, 0)
-            setup.append(f"init({sprite_id},{sprite.width},{sprite.height},"
-                         f"(GUI_SpriteBounds){{{','.join(map(str, bounds))}}});")
+            w, h = sprite.width, sprite.height
+            if sprite_id >= 111:
+                # USB5 keeps equal margins on both sides and only saves whole X groups.
+                tx = min((min(x, w - 1 - x) for x, y in opaque), default=(w - 1) // 2) & ~1
+                ty = min((min(y, h - 1 - y) for x, y in opaque), default=(h - 1) // 2)
+                if (w - 2 * tx + 15) // 16 == (w + 15) // 16:
+                    tx = 0
+                w, h = w - 2 * tx, h - 2 * ty
+            setup.append(f"init({sprite_id},{w},{h});")
         viewport = (ROOT / "src/gui/viewport.c").read_text()
         tile = (ROOT / "src/tile.c").read_text()
         production = "\n".join(function(source, name) for source, name in (
@@ -132,7 +139,6 @@ int main(void) {
 #define max(a,b) ((a) > (b) ? (a) : (b))
 static uint8 headers[355][10],*sprites[355];
 uint8 **g_sprites=sprites;
-GUI_SpriteBounds g_viewportSpriteBounds[355][4];
 Unit *g_unitSelected;
 uint8 Unit_GetHouseID(Unit *u) {(void)u;return 0;}
 uint16 Map_GetLandscapeType(uint16 packed) {(void)packed;return LST_SPICE;}
@@ -140,14 +146,8 @@ static int GUI_Widget_Viewport_HousePaletteFlags(uint16 id,uint8 house,uint8 *pa
     (void)id;(void)house;(void)palette;return 0;
 }
 /* PRODUCTION */
-static void init(unsigned id,unsigned w,unsigned h,GUI_SpriteBounds b) {
+static void init(unsigned id,unsigned w,unsigned h) {
     sprites[id]=headers[id];headers[id][2]=h;headers[id][3]=w;
-    for(unsigned flags=0;flags<4;flags++) {
-        GUI_SpriteBounds c=b;
-        if(flags&1) {c.left=w-b.right;c.right=w-b.left;}
-        if(flags&2) {c.top=h-b.bottom;c.bottom=h-b.top;}
-        g_viewportSpriteBounds[id][flags]=c;
-    }
 }
 int main(void) {
     /* SETUP */
@@ -164,7 +164,6 @@ int main(void) {
         uint16 id=GUI_Widget_Viewport_GroundSprites(&u,&flags,&layers,UNIT_SPRITE_ALL);
         assert(id<355 && sprites[id]);
         int w=headers[id][3],h=headers[id][2],minX=0,minY=0,maxX=w,maxY=h;
-        int l=1000,t=1000,r=-1000,b=-1000;
         for(unsigned n=0;n<=layers.count;n++) {
             unsigned sid=n?layers.layer[n-1].spriteID:id;
             assert(sid<355 && sprites[sid]);
@@ -172,20 +171,15 @@ int main(void) {
             int x=n?w/2+layers.layer[n-1].offsetX-sw/2:0;
             int y=n?h/2+layers.layer[n-1].offsetY-sh/2:0;
             minX=min(minX,x);minY=min(minY,y);maxX=max(maxX,x+sw);maxY=max(maxY,y+sh);
-            GUI_SpriteBounds c=*GUI_ViewportSpriteBounds(sid,n?layers.layer[n-1].flags:flags);
-            if(c.left==c.right || c.top==c.bottom) continue;
-            l=min(l,x+c.left);t=min(t,y+c.top);r=max(r,x+c.right);b=max(b,y+c.bottom);
         }
-        if(l>=r || t>=b) continue;
         for(unsigned blitter=0;blitter<2;blitter++)
         for(unsigned phase=0;phase<16;phase++) {
-            int x=minX,y=minY,right=maxX,bottom=maxY;
-            if(!blitter)x-=((unsigned)(phase+x)&15);
-            if(((right-x+15)&~15)>48 || bottom-y>48) {
-                x=l;y=t;right=r;bottom=b;
-                if(!blitter)x-=((unsigned)(phase+x)&15);
+            int x=minX;
+            if(!blitter) {
+                if(phase&1) continue; /* CPU fill snaps the base origin to even X. */
+                x-=((unsigned)(phase+x)&15);
             }
-            assert(((right-x+15)&~15)<=48 && bottom-y<=48);
+            assert(((maxX-x+15)&~15)<=48 && maxY-minY<=48);
         }
     }
     return 0;

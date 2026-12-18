@@ -22,17 +22,6 @@ static uint16 AtariBattleSprites_Variants(bool local, bool mono)
 	return (local ? 6 : 1) * (mono ? 2 : 1);
 }
 
-/* Keep native words intact while dropping transparent outer columns and rows. */
-static uint16 AtariBattleSprites_CropColumns(const uint8 *record)
-{
-	return record[6] ? ((record[6] + 15) >> 4) - (record[4] >> 4) : 1;
-}
-
-static uint16 AtariBattleSprites_CropRows(const uint8 *record)
-{
-	return record[6] ? record[7] - record[5] : 1;
-}
-
 static const char *AtariShapes_Name(bool mono) { return mono ? "SHAPES.PMS" : "SHAPES.PCS"; }
 static const char *AtariBattleSprites_Name(bool mono) { return mono ? "UNITS.PMS" : "UNITS.PCS"; }
 
@@ -695,16 +684,50 @@ static void AtariBattleSprites_Crop(const uint16 *masks, uint16 w, uint16 h, uin
 	crop[3] = bottom;
 }
 
-static void AtariBattleSprites_Compact(uint16 *words, const uint8 *record,
-    uint16 step, uint16 subrows)
+static void AtariBattleSprites_CenterCrop(const uint16 *masks, uint16 w, uint16 h, uint8 *record)
 {
-	uint16 stride = ((record[0] + 15) >> 4) * step;
-	uint16 width = AtariBattleSprites_CropColumns(record) * step;
-	uint16 rows = AtariBattleSprites_CropRows(record) * subrows;
-	uint16 left = (record[4] >> 4) * step, top = record[5] * subrows;
+	uint8 *bounds = record + 4;
+	AtariBattleSprites_Crop(masks, w, h, bounds);
+	/* Keep the original center and parity even after a flip. */
+	uint16 x = bounds[2] ? min(bounds[0], w - bounds[2]) : (w - 1) / 2;
+	uint16 y = bounds[3] ? min(bounds[1], h - bounds[3]) : (h - 1) / 2;
+	/* Keep the CPU renderer's even-X snap and only repack if a group is saved. */
+	x &= ~1;
+	if ((w - 2 * x + 15) / 16 == (w + 15) / 16) x = 0;
+	record[0] = w - 2 * x;
+	record[1] = h - 2 * y;
+	if (bounds[2]) {
+		bounds[0] -= x;
+		bounds[2] -= x;
+		bounds[1] -= y;
+		bounds[3] -= y;
+	}
+}
 
-	for (uint16 y = 0; y < rows; y++)
-		memmove(words + y * width, words + (top + y) * stride + left, width * sizeof(*words));
+static void AtariBattleSprites_Compact(uint16 *words, uint16 w, uint16 h, const uint8 *record,
+    uint16 planes, bool mono)
+{
+	uint16 scale = mono ? 2 : 1;
+	uint16 stride = ((w + 15) >> 4) * scale, groups = ((record[0] + 15) >> 4) * scale;
+	uint16 top = ((h - record[1]) / 2) * scale;
+	uint16 left = ((w - record[0]) / 2) * scale;
+	uint16 shift = left & 15, used = record[0] * scale;
+	uint16 *dst = words;
+
+	if (w == record[0] && h == record[1]) return;
+	/* Move already-encoded pixels so cropping does not change the dither. */
+	for (uint16 y = 0; y < record[1] * scale; y++) {
+		const uint16 *row = words + (top + y) * stride * planes;
+		for (uint16 g = 0; g < groups; g++) {
+			uint16 source = (left >> 4) + g;
+			uint16 keep = used > 16 * g ? min(16, used - 16 * g) : 0;
+			for (uint16 p = 0; p < planes; p++) {
+				uint32 bits = source < stride ? (uint32)row[source * planes + p] << shift : 0;
+				if (shift && source + 1 < stride) bits |= row[(source + 1) * planes + p] >> (16 - shift);
+				*dst++ = bits & (0xffffUL << (16 - keep));
+			}
+		}
+	}
 }
 
 bool AtariBattleSprites_Install(const uint8 *palette, bool mono, bool whiteIsOne)
@@ -713,7 +736,7 @@ bool AtariBattleSprites_Install(const uint8 *palette, bool mono, bool whiteIsOne
 	static const char *const files[] = {"UNITS2.SHP", "UNITS1.SHP", "UNITS.SHP"};
 	static const uint16 counts[] = {40, 87, 117};
 	VideoAtariPlanarCacheInfo mode;
-	uint8 header[SHAPES_HEADER] = {'U', 'S', 'B', '4'};
+	uint8 header[SHAPES_HEADER] = {'U', 'S', 'B', '5'};
 	uint32 offsets[BATTLE_COUNT] = {0};
 	uint16 id = 0;
 	uint8 *shp = NULL, *decoded = malloc(SPRITE_DECODE_BUFFER_SIZE);
@@ -758,10 +781,10 @@ bool AtariBattleSprites_Install(const uint8 *palette, bool mono, bool whiteIsOne
 			if (!w || w > 32 || !h || h > 32 || size < 10 || size > length - pos) goto done;
 			stride = (w + 15) & ~15;
 			if (!AtariShapes_Decode(shp + pos, size, w, h, chunky.bytes, masks, decoded)) goto done;
-			record[0] = w; record[1] = h; record[2] = shp[pos] & 1; record[3] = 0;
-			AtariBattleSprites_Crop(masks, w, h, record + 4);
-			AtariBattleSprites_Compact(masks, record, 1, 1);
-			cells = AtariBattleSprites_CropColumns(record) * AtariBattleSprites_CropRows(record);
+			record[2] = shp[pos] & 1; record[3] = 0;
+			AtariBattleSprites_CenterCrop(masks, w, h, record);
+			AtariBattleSprites_Compact(masks, w, h, record, 1, false);
+			cells = ((record[0] + 15) >> 4) * record[1];
 			uint16 variants = AtariBattleSprites_Variants(record[2] != 0, mono);
 			long recordStart = ftell(out);
 			if (recordStart < 0 || fwrite(record, 1, sizeof(record), out) != sizeof(record) ||
@@ -779,7 +802,7 @@ bool AtariBattleSprites_Install(const uint8 *palette, bool mono, bool whiteIsOne
 					}
 					if (contrast) Video_Atari_PrepareUnitPlanar(&source, bits);
 					else Video_Atari_PreparePlanar(&source, NULL, bits);
-					AtariBattleSprites_Compact(bits, record, mono ? 2 : 4, mono ? 2 : 1);
+					AtariBattleSprites_Compact(bits, w, h, record, mono ? 1 : 4, mono);
 					if (bits != base && memcmp(bits, base, cells * 8) == 0) continue;
 					long start = ftell(out);
 					if (start < recordStart || start - recordStart > UINT16_MAX) goto done;
@@ -855,7 +878,7 @@ bool AtariBattleSprites_Load(void)
 	bank = malloc(size);
 	if (bank == NULL || AtariAsset_Read(bank, 1, size, f) != (size_t)size) goto fail;
 	Video_Atari_GetPlanarCacheInfo(&mode);
-	if (memcmp(bank, "USB4", 4) != 0 || READ_BE_UINT32(bank + 4) != mode.format ||
+	if (memcmp(bank, "USB5", 4) != 0 || READ_BE_UINT32(bank + 4) != mode.format ||
 	    !File_Exists("IBM.PAL") || File_ReadBlockFile("IBM.PAL", palette, sizeof(palette)) != sizeof(palette) ||
 	    READ_BE_UINT32(bank + 8) != AtariTiles_PaletteHash(palette)) goto fail;
 	const uint8 *p = bank + SHAPES_HEADER + BATTLE_COUNT * 4, *end = bank + size;
@@ -866,7 +889,7 @@ bool AtariBattleSprites_Load(void)
 		    p[1] == 0 || p[1] > 32 || p[2] > 1 || p[3] != 0 ||
 		    p[6] > p[0] || p[7] > p[1] ||
 		    ((p[4] >= p[6] || p[5] >= p[7]) && (p[4] | p[5] | p[6] | p[7]) != 0)) goto fail;
-		uint16 cells = AtariBattleSprites_CropColumns(p) * AtariBattleSprites_CropRows(p);
+		uint16 cells = ((p[0] + 15) >> 4) * p[1];
 		uint16 variants = AtariBattleSprites_Variants(p[2] != 0, mono);
 		const uint8 *streams = p + BATTLE_RECORD_HEADER;
 		if (end - streams < variants * 2) goto fail;
@@ -904,7 +927,7 @@ const uint8 *AtariBattleSprites_Record(uint16 id)
 	return s_battleSprites + AtariBattleSprites_Offset(s_battleSprites, id - ATARI_BATTLE_SPRITE_FIRST);
 }
 
-const uint8 *AtariBattleSprites_CropRect(const uint8 *record)
+const uint8 *AtariBattleSprites_Bounds(const uint8 *record)
 {
 	return record + 4;
 }
@@ -936,35 +959,12 @@ static void AtariBattleSprites_ReadStream(const uint8 *p, uint16 *dst)
 	} while (--runs != 0);
 }
 
-static void AtariBattleSprites_RestoreCanvas(uint16 *words, const uint8 *record,
-    uint16 step, uint16 subrows)
-{
-	uint16 stride = ((record[0] + 15) >> 4) * step;
-	uint16 width = AtariBattleSprites_CropColumns(record) * step;
-	uint16 rows = AtariBattleSprites_CropRows(record) * subrows;
-	uint16 left = (record[4] >> 4) * step, top = record[5] * subrows;
-	uint16 total = record[1] * subrows * stride;
-	uint16 end = total;
-
-	if (width == stride && rows * width == total) return;
-	/* Work backwards so inserted padding never overwrites unread words. */
-	while (rows != 0) {
-		rows--;
-		uint16 start = (top + rows) * stride + left;
-		memmove(words + start, words + rows * width, width * sizeof(*words));
-		memset(words + start + width, 0, (end - start - width) * sizeof(*words));
-		end = start;
-	}
-	memset(words, 0, end * sizeof(*words));
-}
-
 void AtariBattleSprites_Masks(const uint8 *record, uint16 *rows)
 {
 	uint16 groups = (record[0] + 15) / 16, cells = groups * record[1];
 	memset(rows, 0, cells * 2);
 	AtariBattleSprites_ReadStream(record + BATTLE_RECORD_HEADER +
 	    AtariBattleSprites_Variants(record[2] != 0, s_battleMono) * 2, rows);
-	AtariBattleSprites_RestoreCanvas(rows, record, 1, 1);
 	for (uint16 y = 0; y < record[1]; y++) {
 		const uint16 *src = rows + y * groups;
 		uint32 bits = AtariBattleSprites_Reverse(src[groups - 1]);
@@ -990,7 +990,6 @@ void AtariBattleSprites_Read(const uint8 *record, uint8 house, bool contrast,
 		uint16 offset = AtariBattleSprites_Word(streams + variant * 2);
 		if (offset != 0) AtariBattleSprites_ReadStream(record + offset, dst);
 	}
-	AtariBattleSprites_RestoreCanvas(dst, record, s_battleMono ? 2 : 4, s_battleMono ? 2 : 1);
 	if (!(flags & 3)) return;
 	/* Dither is anchored to source pixels. Reflect native bits (including
 	 * both subpixels/subrows on mono) without remapping any colours. */

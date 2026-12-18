@@ -669,29 +669,50 @@ int main(void) {
         g_videoAtariMono = mono;
         assert(AtariBattleSprites_Load());
         for (unsigned id = 111; id <= 354; id++) {
-            unsigned w = fgetc(input), h = fgetc(input), local = fgetc(input);
-            unsigned groups = (w + 15) / 16, stride = groups * 4;
+            unsigned ow = fgetc(input), oh = fgetc(input), local = fgetc(input);
             uint8 opaque[1024], colours[1024];
             uint16 masks[128], actual[256];
             const uint8 *record = AtariBattleSprites_Record(id);
-            assert(record && record[0] == w && record[1] == h && record[2] == local);
-            for (unsigned i = 0; i < w * h; i++) {
+            assert(record && record[2] == local);
+            unsigned trimX = (ow - 1) / 2, trimY = (oh - 1) / 2;
+            for (unsigned i = 0; i < ow * oh; i++) {
                 opaque[i] = fgetc(input);
                 colours[i] = fgetc(input);
+                if (opaque[i]) {
+                    unsigned x = i % ow, y = i / ow;
+                    trimX = min(trimX, min(x, ow - 1 - x));
+                    trimY = min(trimY, min(y, oh - 1 - y));
+                }
             }
+            trimX &= ~1u;
+            if ((ow - 2 * trimX + 15) / 16 == (ow + 15) / 16) trimX = 0;
+            unsigned w = ow - 2 * trimX, h = oh - 2 * trimY;
+            unsigned groups = (w + 15) / 16, stride = groups * 4;
+            assert(record[0] == w && record[1] == h);
             assert(((uintptr_t)record & 1) == 0);
+            unsigned left = w, top = h, right = 0, bottom = 0;
+            for (unsigned y = 0; y < h; y++)
+            for (unsigned x = 0; x < w; x++) {
+                if (!opaque[(y + trimY) * ow + x + trimX]) continue;
+                left = min(left, x); top = min(top, y);
+                right = max(right, x + 1); bottom = max(bottom, y + 1);
+            }
+            const uint8 *bounds = AtariBattleSprites_Bounds(record);
+            assert(bounds[0] == (right ? left : 0) && bounds[1] == (right ? top : 0));
+            assert(bounds[2] == right && bounds[3] == bottom);
             unsigned houses = local ? 6 : 1;
             for (unsigned contrast = 0; contrast <= mono; contrast++) {
                 for (unsigned house = contrast ? 0 : 1; house < houses; house++) {
                     bool identical = true;
                     for (unsigned y = 0; y < h && identical; y++)
                     for (unsigned x = 0; x < w && identical; x++) {
-                        unsigned c = colours[y * w + x];
+                        unsigned c = colours[(y + trimY) * ow + x + trimX];
                         unsigned v = c >= 0x90 && c <= 0x98 ? c + (house << 4) : c;
-                        identical = pen(c, x, y, false) == pen(v, x, y, contrast);
+                        identical = pen(c, x + trimX, y + trimY, false)
+                            == pen(v, x + trimX, y + trimY, contrast);
                     }
                     unsigned variant = contrast * houses + house;
-                    unsigned offset = AtariBattleSprites_Word(record + 4 + variant * 2);
+                    unsigned offset = AtariBattleSprites_Word(record + BATTLE_RECORD_HEADER + variant * 2);
                     assert((offset & 1) == 0 && (offset == 0) == identical);
                     if (identical) aliasCount++;
                 }
@@ -705,11 +726,12 @@ int main(void) {
                 for (unsigned x = 0; x < w; x++) {
                     unsigned sx = (flags & 1) ? w - 1 - x : x;
                     unsigned sy = (flags & 2) ? h - 1 - y : y;
-                    unsigned c = colours[sy * w + sx];
+                    unsigned original = (sy + trimY) * ow + sx + trimX;
+                    unsigned c = colours[original];
                     if (c >= 0x90 && c <= 0x98) c += house << 4;
-                    unsigned expected = pen(c, sx, sy, contrast);
+                    unsigned expected = pen(c, sx + trimX, sy + trimY, contrast);
                     assert(!!(masks[((flags & 1) * h + sy) * groups + x / 16] & (0x8000 >> (x & 15)))
-                        == opaque[sy * w + sx]);
+                        == opaque[original]);
                     for (unsigned p = 0; p < 4; p++) {
                         unsigned index = mono ? p / 2 * stride / 2 + x / 8 : x / 16 * 4 + p;
                         unsigned shift = mono ? 15 - (x & 7) * 2 - p % 2 : 15 - (x & 15);

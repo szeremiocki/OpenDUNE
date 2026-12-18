@@ -173,41 +173,40 @@ int main(void) {
 """
         run_harness(harness.replace("/* PRODUCTION */", production))
 
-    def test_installer_crop_ignores_padding_and_handles_empty_images(self):
+    def test_installer_crop_preserves_center_and_repacks_planar_words(self):
         shapes = (ROOT / "src/video/atari_shapes.c").read_text()
         harness = r"""
 #include <assert.h>
 #include <string.h>
 #include "types.h"
+#define min(a, b) ((a) < (b) ? (a) : (b))
 /* PRODUCTION */
 int main(void) {
     uint16 masks[8] = {0, 0x0001, 0, 0x8001, 0x0400, 0, 0, 0};
     uint8 crop[4];
+    uint8 record[8] = {0};
     AtariBattleSprites_Crop(masks, 17, 4, crop);
     assert(crop[0] == 5 && crop[1] == 1 && crop[2] == 17 && crop[3] == 3);
-    AtariBattleSprites_Crop(masks, 17, 1, crop);
-    assert(!(crop[0] | crop[1] | crop[2] | crop[3]));
-    const uint8 record[8] = {32, 5, 0, 0, 17, 1, 25, 4};
-    for (unsigned mode = 0; mode < 3; mode++) {
-        unsigned step = 1u << mode, subrows = mode == 1 ? 2 : 1;
-        uint16 words[40], expected[40] = {0};
-        for (unsigned i = 0; i < 10 * subrows * step; i++) words[i] = i + 1;
-        for (unsigned y = subrows; y < 4 * subrows; y++)
-            for (unsigned x = step; x < 2 * step; x++)
-                expected[y * 2 * step + x] = words[y * 2 * step + x];
-        AtariBattleSprites_Compact(words, record, step, subrows);
-        assert(words[0] == expected[2 * step * subrows + step]);
-        AtariBattleSprites_RestoreCanvas(words, record, step, subrows);
-        assert(!memcmp(words, expected, 10 * subrows * step * sizeof(*words)));
-    }
+    AtariBattleSprites_CenterCrop(masks, 17, 1, record);
+    assert(record[0] == 1 && record[1] == 1);
+    assert(!(record[4] | record[5] | record[6] | record[7]));
+    uint16 centered[10] = {0, 0, 0, 0, 0x0040, 0x4000, 0, 0, 0, 0};
+    AtariBattleSprites_CenterCrop(centered, 25, 5, record);
+    assert(record[0] == 13 && record[1] == 1);
+    assert(record[4] == 3 && record[5] == 0 && record[6] == 12 && record[7] == 1);
+    AtariBattleSprites_Compact(centered, 25, 5, record, 1, false);
+    assert(centered[0] == 0x1010);
+    const uint16 oneGroup[3] = {0, 0x0180, 0};
+    AtariBattleSprites_CenterCrop(oneGroup, 16, 3, record);
+    assert(record[0] == 16 && record[1] == 1);
+    assert(record[4] == 7 && record[5] == 0 && record[6] == 9 && record[7] == 1);
     return 0;
 }
 """
         run_harness(harness.replace("/* PRODUCTION */", "\n".join(
             function(shapes, name) for name in (
-                "AtariBattleSprites_CropColumns", "AtariBattleSprites_CropRows",
-                "AtariBattleSprites_Crop", "AtariBattleSprites_Compact",
-                "AtariBattleSprites_RestoreCanvas"))))
+                "AtariBattleSprites_Crop", "AtariBattleSprites_CenterCrop",
+                "AtariBattleSprites_Compact"))))
 
     def test_prefix_masks_match_shift_masks(self):
         viewport = (ROOT / "src/gui/viewport.c").read_text()

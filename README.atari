@@ -758,8 +758,9 @@ masks, geometry plans or usage timestamps. Sprite reloads empty the directory.
 Generic Atari builds retain the 64-slot component cache. The ST/STE-only
 build uses one working component slot with the prepared battlefield bank.
 Hits publish the complete unit in one overlay-safe blit; the selection marker
-is not drawn separately. Entries accommodate aligned composites up to 48x48;
-oversized canvases are cropped to existing opaque bounds only on cache misses.
+is not drawn separately. Entries accommodate aligned composites up to 48x48.
+The ST/STE-only renderer fits the prepared stock layer canvases without a
+clipped composition fallback.
 ST-Low and ST-High fills initialize the composite directly from the base layer, including
 transparent margins, then merge any overlays. CPU and BLiTTER share this
 initializer; uncropped single-layer BLiTTER fills retain their direct copy.
@@ -983,10 +984,12 @@ it expands native words and handles flips in memory, without loading source
 SHPs or reading disk on sprite cache misses. The final composite cache and
 specialized resident draw paths remain in place.
 
-The USB4 format adds installer-computed crop rectangles and omits the
-transparent outer columns and rows from the prepared streams. Decoding
-restores the original canvas and anchor. The format retains record and
-variant offsets and word-aligned literals. Rerun the matching INSTALL to
+The USB5 format trims equal transparent margins from opposite sides, so
+the smaller canvas has the same center even when flipped. INSTALL trims
+X only when it removes a 16-pixel group per row, retaining even-X snap.
+INSTALL encodes
+colours in the original coordinates before cropping to preserve dither.
+The game decodes straight into the smaller canvas. Rerun the matching INSTALL to
 regenerate older colour and mono banks before running the game.
 
 The ST/STE-only intro leaves the SHP banks and gameplay scripts unloaded.
