@@ -351,6 +351,9 @@ extern void Video_Atari_ComposePlanarTile(const uint16 *pixels, const uint16 *ma
 /* copyPixels is NULL or a ground/overlay source proven fully opaque by
  * cached tile mask classifications. */
 extern bool Video_Atari_QueueViewportTile(const uint16 *pixels, uint16 col, uint16 row);
+#if defined(ATARI_ST_ONLY) && defined(ATARI_EXPERIMENT_DIRECT_TERRAIN) && defined(ATARI_EXPERIMENT_UNGUARDED_TERRAIN)
+extern void Video_Atari_QueueViewportTileUnchecked(const uint16 *pixels, uint16 col, uint16 row);
+#endif
 extern void Video_Atari_DrawPlanarTile(const uint16 *pixels, const uint16 *masks, uint16 x, uint16 y,
                                       const uint16 *copyPixels);
 typedef struct VideoAtariTerrainRipple {
@@ -472,6 +475,10 @@ extern void Video_Atari_QueueTileCursor(void);
 extern void Video_Atari_PresentCachedCpuSprite(const uint16 *pixels, const uint16 *masks,
                                              uint16 width, uint16 height, uint16 x, uint16 y,
                                              uint16 sourceWidth);
+#if defined(ATARI_ST_ONLY) && defined(ATARI_EXPERIMENT_SPRITE_COLUMNS)
+extern void Video_Atari_PresentCpuSpriteColumns(const uint16 *pixels, const uint16 *masks,
+    uint16 columns, uint16 height, uint16 column, uint16 y, uint16 stride);
+#endif
 typedef struct Video_Atari_SpriteBlitPlan {
 	/* Hardware order for paired longword writes in atari_sprite_blit.s. */
 	int16 sourceXinc, sourceYinc;

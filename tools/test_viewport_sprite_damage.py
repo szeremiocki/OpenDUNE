@@ -15,6 +15,200 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class ViewportSpriteDamageTest(unittest.TestCase):
+    def test_projectile_save_under_unwinds_overlap_and_keeps_cursor(self):
+        video = (ROOT / "src/video/video_atari.c").read_text()
+        start = video.index("enum { PROJECTILE_BACKUP_COLUMNS")
+        production = video[start:video.index("\n#endif", start)]
+        harness = r"""
+#include <assert.h>
+#include <string.h>
+#include "types.h"
+#define ST_PLANAR_LINE_BYTES 160
+#define VIEWPORT_COLUMNS_BETWEEN(first,end) ((1UL << (end)) - (1UL << (first)))
+static uint32 screen[200][40];
+static uint16 s_tileCursorCol = 3, s_tileCursorTop = 56;
+static void (*g_videoTileCursorTail)(void);
+static bool pointer;
+static uint32 cursorBackground[2];
+static bool g_videoDisplayListActive = true;
+static void cursor(void) {}
+static uint8 *Video_Atari_PlanarBase(void) { return (uint8 *)screen; }
+static void Video_Atari_DisplayListBegin(void) { g_videoDisplayListActive = true; }
+static void Video_Atari_DisplayListEnd(void) { g_videoDisplayListActive = false; }
+static void Video_Atari_DisplayListFlush(void) {}
+static void Video_Atari_DisplayListCheck(uint16 bytes) { assert(bytes == 22); }
+static void Video_Atari_QueueProjectileCopy(const void *src, void *dst,
+    uint16 rowsMinusOne, uint16 groups, uint16 restore)
+{
+    const uint8 *from = src;
+    uint8 *to = dst;
+    assert(g_videoDisplayListActive && (groups == 1 || groups == 2));
+    for (unsigned y = 0; y <= rowsMinusOne; y++) {
+        memcpy(to, from, groups * 8);
+        from += restore ? groups * 8 : 160;
+        to += restore ? 160 : groups * 8;
+    }
+}
+static bool Video_Atari_PlanarOverlaysOverlap(uint8 *base, uint16 x, uint16 y, uint16 w, uint16 h) {
+    assert(base == (uint8 *)screen);
+    return pointer && x <= 48 && x + w > 48 && y <= 56 && y + h > 56;
+}
+static void Video_Atari_PlanarMergeGroup(uint8 *base, uint16 y, uint16 col,
+                                       uint16 mask, const uint16 *words) {
+    assert(base == (uint8 *)screen && mask == 0xffff);
+    if (pointer && y == 56 && col == 3) memcpy(cursorBackground, words, 8);
+    else memcpy(&screen[y][col * 2], words, 8);
+}
+""" + production + r"""
+static const uint16 s_spriteScanlineOffsets[160] = {
+    [15] = 55 * 160, [16] = 56 * 160, [17] = 57 * 160
+};
+int main(void) {
+    uint32 damage[10] = {0};
+    screen[56][6] = 0x12345678;
+    g_videoTileCursorTail = cursor;
+    assert(!Video_Atari_SaveProjectileUnder(3, 2, 4, 55, 58));
+    g_videoTileCursorTail = NULL;
+    assert(Video_Atari_SaveProjectileUnder(3, 2, 4, 55, 58));
+    screen[56][6] = 0xaaaa;
+    assert(Video_Atari_SaveProjectileUnder(0, 3, 5, 56, 59));
+    screen[56][6] = 0xbbbb;
+    screen[56][8] = 0xcccc;
+    pointer = true;
+    screen[56][6] = 0xdd;
+    assert(Video_Atari_RestoreProjectileUnder(damage, 8, false) == 9);
+    assert(damage[0] == 12 && damage[1] == 28 && damage[2] == 0);
+    assert(screen[56][6] == 0xdd && cursorBackground[0] == 0x12345678 && screen[56][8] == 0);
+    assert(Video_Atari_RestoreProjectileUnder(damage, 15, false) == 0);
+    pointer = false;
+    assert(Video_Atari_SaveProjectileUnder(1, 4, 5, 57, 59));
+    screen[57][8] = screen[58][9] = 0x1111;
+    assert(Video_Atari_SaveProjectileUnder(3, 0, 1, 57, 59));
+    screen[57][0] = 0x2222;
+    assert(Video_Atari_RestoreProjectileUnder(damage, 2, false) == 2);
+    assert(screen[57][8] == 0 && screen[58][9] == 0);
+    assert(screen[57][0] == 0x2222);
+    assert(Video_Atari_RestoreProjectileUnder(damage, 8, false) == 8);
+    assert(screen[57][0] == 0);
+    return 0;
+}
+"""
+        run_harness(harness)
+
+    def test_column_repair_submits_same_source_and_screen_cells(self):
+        gui = (ROOT / "src/gui/gui.c").read_text()
+        production = "\n".join(function(gui, name) for name in (
+            "GUI_ViewportSetImageColumns",
+            "GUI_ViewportSubmitCpuColumns",
+            "GUI_ViewportPlanarSpriteRepair",
+        ))
+        harness = r"""
+#include <assert.h>
+#include <string.h>
+#include "types.h"
+#define ATARI_ST_ONLY
+#define ATARI_EXPERIMENT_SPRITE_COLUMNS
+#define min(a,b) ((a) < (b) ? (a) : (b))
+#define max(a,b) ((a) > (b) ? (a) : (b))
+#define GFX_Screen_SetDirtySource(x) ((void)0)
+#define VIEWPORT_PIXEL_WIDTH (16 * g_viewportColumns)
+#define VIEWPORT_COLUMNS_BETWEEN(first,end) ((1UL << (end)) - (1UL << (first)))
+#define VIEWPORT_WIDE (g_viewportColumns == 20)
+#define VIEWPORT_RADAR_X 256
+#define VIEWPORT_RADAR_Y 136
+static uint16 g_viewportColumns, source[4 * 3 * 40], masks[3 * 40];
+static uint16 cells[2][200][20];
+typedef struct {
+    uint16 width;
+    struct { int16 left, top, right, bottom; } bounds;
+    uint8 firstColumn, endColumn, strideColumns;
+    const uint16 *pixels, *masks;
+} ViewportPlanarImage;
+static void record(unsigned variant, unsigned offset, unsigned stride,
+                   unsigned x, unsigned end, unsigned y, unsigned bottom) {
+    for (unsigned row = y; row < bottom; row++)
+        for (unsigned col = x; col < end; col++)
+            if (masks[offset + (row - y) * stride + col - x] != 0)
+                cells[variant][row][col] = 1 + offset + (row - y) * stride + col - x;
+}
+static void Video_Atari_PresentCpuSpriteColumns(const uint16 *pixels, const uint16 *opacity,
+        uint16 columns, uint16 height, uint16 col, uint16 y, uint16 stride) {
+    assert(pixels - source == 4 * (opacity - masks));
+    record(1, opacity - masks, stride, col, col + columns, y, y + height);
+}
+static void GUI_ViewportSubmitVisible(const ViewportPlanarImage *entry,
+        int16 left, int16 top, int16 x, int16 y, int16 right, int16 bottom) {
+    if (VIEWPORT_WIDE && right > VIEWPORT_RADAR_X && bottom > VIEWPORT_RADAR_Y) {
+        if (y < VIEWPORT_RADAR_Y)
+            GUI_ViewportSubmitVisible(entry, left, top, x, y, right, VIEWPORT_RADAR_Y);
+        y = max(y, VIEWPORT_RADAR_Y);
+        right = VIEWPORT_RADAR_X;
+        if (x >= right) return;
+    }
+    unsigned first = x >> 4, stride = entry->width >> 4;
+    record(0, (y - top) * stride + (first - left / 16), stride,
+           first, (right + 15) >> 4, y, bottom);
+}
+/* PRODUCTION */
+int main(void) {
+    for (int wide = 0; wide < 2; wide++)
+    for (int origin = -3; origin <= 20; origin++)
+    for (int top = 25; top <= 205; top += 5)
+    for (int phase = 0; phase < 16; phase++) {
+        uint32 damage[10];
+        ViewportPlanarImage image = {48, {phase, 1, phase + 21, 33},
+                                    0, 0, 0, source, masks};
+        g_viewportColumns = wide ? 20 : 15;
+        for (unsigned i = 0; i < sizeof(masks) / sizeof(*masks); i++)
+            masks[i] = ((i / 3 + phase) % 23 < 3 && i % 3 != 1) ? 0x8000 : 0;
+        for (unsigned row = 0; row < 10; row++) damage[row] = 0xf91cdu >> (row % 3);
+        GUI_ViewportSetImageColumns(&image);
+        memset(cells, 0, sizeof(cells));
+        GUI_ViewportPlanarSpriteRepair(&image, origin * 16, top, damage, false);
+        GUI_ViewportPlanarSpriteRepair(&image, origin, top, damage, true);
+        assert(!memcmp(cells[0], cells[1], sizeof(cells[0])));
+    }
+    return 0;
+}
+"""
+        run_harness(harness.replace("/* PRODUCTION */", production))
+
+    def test_installer_crop_ignores_padding_and_handles_empty_images(self):
+        shapes = (ROOT / "src/video/atari_shapes.c").read_text()
+        harness = r"""
+#include <assert.h>
+#include <string.h>
+#include "types.h"
+/* PRODUCTION */
+int main(void) {
+    uint16 masks[8] = {0, 0x0001, 0, 0x8001, 0x0400, 0, 0, 0};
+    uint8 crop[4];
+    AtariBattleSprites_Crop(masks, 17, 4, crop);
+    assert(crop[0] == 5 && crop[1] == 1 && crop[2] == 17 && crop[3] == 3);
+    AtariBattleSprites_Crop(masks, 17, 1, crop);
+    assert(!(crop[0] | crop[1] | crop[2] | crop[3]));
+    const uint8 record[8] = {32, 5, 0, 0, 17, 1, 25, 4};
+    for (unsigned mode = 0; mode < 3; mode++) {
+        unsigned step = 1u << mode, subrows = mode == 1 ? 2 : 1;
+        uint16 words[40], expected[40] = {0};
+        for (unsigned i = 0; i < 10 * subrows * step; i++) words[i] = i + 1;
+        for (unsigned y = subrows; y < 4 * subrows; y++)
+            for (unsigned x = step; x < 2 * step; x++)
+                expected[y * 2 * step + x] = words[y * 2 * step + x];
+        AtariBattleSprites_Compact(words, record, step, subrows);
+        assert(words[0] == expected[2 * step * subrows + step]);
+        AtariBattleSprites_RestoreCanvas(words, record, step, subrows);
+        assert(!memcmp(words, expected, 10 * subrows * step * sizeof(*words)));
+    }
+    return 0;
+}
+"""
+        run_harness(harness.replace("/* PRODUCTION */", "\n".join(
+            function(shapes, name) for name in (
+                "AtariBattleSprites_CropColumns", "AtariBattleSprites_CropRows",
+                "AtariBattleSprites_Crop", "AtariBattleSprites_Compact",
+                "AtariBattleSprites_RestoreCanvas"))))
+
     def test_prefix_masks_match_shift_masks(self):
         viewport = (ROOT / "src/gui/viewport.c").read_text()
         functions = [function(viewport, name) for name in (

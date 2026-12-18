@@ -96,6 +96,17 @@ struct VideoAtariTerrainRipple;
 extern void GFX_DrawPlanarViewportTile(uint16 tileID, uint16 overlayID, uint16 col, uint16 row, uint8 houseID, uint16 packed, const struct VideoAtariTerrainRipple *ripple);
 /* Assembly fast path for an opaque overlay-free tile; 0 means use GFX_DrawPlanarViewportTile(). */
 extern long GFX_QueueViewportTileFast(unsigned long tileID, unsigned long col, unsigned long row, unsigned long house);
+#if defined(ATARI_ST_ONLY) && defined(ATARI_EXPERIMENT_DIRECT_TERRAIN)
+#ifdef ATARI_EXPERIMENT_UNGUARDED_TERRAIN
+enum { GFX_DIRECT_TERRAIN_COLUMNS = 15, GFX_DIRECT_TERRAIN_ROWS = 10 };
+extern const uint16 *g_gfxDirectTerrainPixels[GFX_DIRECT_TERRAIN_ROWS][GFX_DIRECT_TERRAIN_COLUMNS];
+extern void GFX_PrimeDirectTerrainPixels(uint16 origin);
+extern void GFX_RefreshDirectTerrainPixels(uint16 packed, uint16 col, uint16 row);
+extern void GFX_InvalidateDirectTerrainPixels(void);
+#else
+extern bool GFX_TryQueueTerrainTile(uint16 packed, uint16 col, uint16 row);
+#endif
+#endif
 /* Assembly blit of an opaque, already composed tile image; 0 means use the C path. */
 extern long GFX_QueueViewportPixelsFast(unsigned long pixels, unsigned long col, unsigned long row);
 enum {

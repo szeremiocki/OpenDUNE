@@ -742,6 +742,47 @@ bool Tile_IsUnveiled(uint16 tileID)
 
 #ifdef ATARI_ST_ONLY
 static uint8 *s_cursorBank;
+static uint8 s_selectionMarker[10 + 2 * ATARI_CURSOR_EDGE * ATARI_CURSOR_EDGE];
+
+const uint8 *Sprites_GetCursorRecord(uint16 id)
+{
+	assert(s_cursorBank != NULL && id < ATARI_CURSOR_COUNT);
+	return s_cursorBank + READ_LE_UINT16(s_cursorBank + 4 + 2 * id);
+}
+
+static void Sprites_PrepareSelectionMarker(const uint8 *record)
+{
+	uint8 *out = s_selectionMarker + 10;
+	uint16 w = record[0], h = record[1], left = record[2], top = record[3];
+
+	/* The cursor bank crops its images; restore sprite 6's centered 16x16 canvas. */
+	for (uint16 y = 0; y < ATARI_CURSOR_EDGE; y++) {
+		uint16 skip = 0;
+		for (uint16 x = 0; x < ATARI_CURSOR_EDGE; x++) {
+			uint8 colour = x >= left && x < left + w && y >= top && y < top + h ?
+			    record[4 + (y - top) * w + x - left] : 0;
+			if (colour == 0) {
+				skip++;
+			} else {
+				if (skip != 0) {
+					*out++ = 0;
+					*out++ = skip;
+					skip = 0;
+				}
+				*out++ = colour;
+			}
+		}
+		if (skip != 0) {
+			*out++ = 0;
+			*out++ = skip;
+		}
+	}
+	WRITE_LE_UINT16(s_selectionMarker, 2);
+	s_selectionMarker[2] = s_selectionMarker[5] = ATARI_CURSOR_EDGE;
+	WRITE_LE_UINT16(s_selectionMarker + 3, ATARI_CURSOR_EDGE);
+	WRITE_LE_UINT16(s_selectionMarker + 6, out - s_selectionMarker);
+	WRITE_LE_UINT16(s_selectionMarker + 8, out - (s_selectionMarker + 10));
+}
 
 static bool Sprites_LoadCursorBank(void)
 {
@@ -767,8 +808,9 @@ static bool Sprites_LoadCursorBank(void)
 		offset += (4 + r[0] * r[1] + 3) & ~3;
 	}
 	if (offset == size) {
-		/* Cursor IDs use these records for identity, not as SHP streams. */
 		s_cursorBank = bank;
+		Sprites_PrepareSelectionMarker(sprites[6]);
+		sprites[6] = s_selectionMarker;
 		g_sprites = sprites;
 		s_spritesCount = ATARI_CURSOR_COUNT;
 		AtariAsset_Close(file);

@@ -266,10 +266,21 @@ extern void GUI_Widget_Viewport_CaptureMinimapRim(const uint16 *chrome);
 extern void GUI_Widget_Viewport_SetMinimapOutline(uint16 packed);
 extern void GUI_Widget_Viewport_RefreshMinimapPalette(void);
 extern void GUI_Widget_Viewport_RepublishMinimap(void);
+#if defined(ATARI_ST_ONLY) && defined(ATARI_EXPERIMENT_DIRECT_TERRAIN)
+extern bool g_viewportDirectTerrainOpen;
+extern void GUI_Widget_Viewport_BeginDirectTerrain(void);
+extern void GUI_Widget_Viewport_EndDirectTerrain(bool keepList);
+#ifndef ATARI_EXPERIMENT_UNGUARDED_TERRAIN
+extern bool GUI_Widget_Viewport_TryQueueTerrain(uint16 packed, uint16 col, uint16 row);
+#endif
+#endif
 #ifndef ATARI_ST_ONLY
 extern void GUI_Widget_Viewport_RepairTiles(int16 left, int16 top, int16 right, int16 bottom);
 #endif
 extern bool GUI_Widget_Viewport_ShouldDrawSprite(int16 left, int16 top, int16 right, int16 bottom);
+#if defined(ATARI_ST_ONLY) && defined(ATARI_EXPERIMENT_SPRITE_COLUMNS)
+extern bool GUI_Widget_Viewport_ShouldDrawSpriteColumns(uint16 first, uint16 end, uint16 top, uint16 bottom);
+#endif
 extern uint8 GUI_Widget_Viewport_ProjectileFlipMask(uint16 spriteID);
 /* Non-NULL after admission means publish only these tile intersections. */
 extern const uint32 *GUI_Widget_Viewport_SpriteRepairMask(void);

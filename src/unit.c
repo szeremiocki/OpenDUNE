@@ -168,7 +168,9 @@ static void Unit_UpdateSmokeDamage(Unit *unit)
 #ifdef TOS
 	if (Video_Atari_CursorDirect()) {
 		uint16 packed;
+#ifndef ATARI_EXPERIMENT_NO_SMOKE_REPAIR
 		int16 x, y, left, top, right, bottom, column, row;
+#endif
 
 		Unit_InvalidateSpriteAppearance(unit);
 		if (unit->o.flags.s.isNotOnMap || !unit->o.flags.s.used) return;
@@ -181,6 +183,7 @@ static void Unit_UpdateSmokeDamage(Unit *unit)
 		}
 		unit->o.flags.s.isDirty = true;
 		g_dirtyUnitCount++;
+#ifndef ATARI_EXPERIMENT_NO_SMOKE_REPAIR
 		if (unit->o.position.x == 0 && unit->o.position.y == 0) return;
 
 		/* Opaque union of smoke 180-182 in the original 16x24 canvases:
@@ -197,6 +200,7 @@ static void Unit_UpdateSmokeDamage(Unit *unit)
 				Map_Update(Tile_PackXY(column, row), 4, false);
 			}
 		}
+#endif
 		return;
 	}
 #endif

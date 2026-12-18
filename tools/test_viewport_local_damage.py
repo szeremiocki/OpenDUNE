@@ -7,6 +7,79 @@ from tools.test_viewport_sprite_cache import function
 
 
 class ViewportLocalDamageTest(unittest.TestCase):
+    def test_unchecked_sprite_repair_uses_published_pixels(self):
+        source = (ROOT / "src/map.c").read_text()
+        production = function(source, "Map_MarkTerrainRepair")
+        run_harness(r"""
+#include <assert.h>
+#include "types.h"
+#define ATARI_EXPERIMENT_UNGUARDED_TERRAIN
+static uint32 g_viewportTerrainDamage[10], g_viewportDirectDamage[10];
+static bool g_viewportDirectTerrainOpen = true, g_viewportDeferredTerrainPending;
+static const uint16 oldTile[64], newTile[64];
+static const uint16 *g_gfxDirectTerrainPixels[10][15] = { [2][1] = oldTile };
+static unsigned emits, refreshes, invalidations;
+static void GFX_RefreshDirectTerrainPixels(uint16 packed, uint16 x, uint16 y) {
+    assert(packed == 161);
+    g_gfxDirectTerrainPixels[y][x] = newTile;
+    refreshes++;
+}
+static void GFX_InvalidateDirectTerrainPixels(void) { invalidations++; }
+static void Video_Atari_QueueViewportTileUnchecked(const uint16 *pixels, uint16 x, uint16 y) {
+    assert(x == 1 && y == 2);
+    assert(pixels == (emits == 0 ? oldTile : newTile));
+    emits++;
+}
+/* PRODUCTION */
+int main(void) {
+    assert(Map_MarkTerrainRepair(161, 1, 2, 2, true));
+    assert(!Map_MarkTerrainRepair(161, 1, 2, 2, true));
+    assert(emits == 1 && refreshes == 0 && !g_viewportDeferredTerrainPending);
+    assert(Map_MarkTerrainRepair(161, 1, 2, 2, false));
+    assert(emits == 2 && refreshes == 1);
+    g_viewportDirectTerrainOpen = false;
+    assert(Map_MarkTerrainRepair(161, 1, 2, 2, false));
+    assert(emits == 2 && invalidations == 1 && g_viewportDeferredTerrainPending);
+    return 0;
+}
+""".replace("/* PRODUCTION */", production))
+
+    def test_direct_terrain_deduplicates_footprints_without_suppressing_map_changes(self):
+        source = (ROOT / "src/map.c").read_text()
+        production = function(source, "Map_MarkTerrainRepair")
+        run_harness(r"""
+#include <assert.h>
+#include "types.h"
+static uint32 g_viewportTerrainDamage[10], g_viewportDirectDamage[10];
+static bool g_viewportDirectTerrainOpen = true, eligible = true;
+static bool g_viewportDeferredTerrainPending;
+static unsigned attempts;
+static bool GUI_Widget_Viewport_TryQueueTerrain(uint16 packed, uint16 col, uint16 row) {
+    assert(packed == 161 && col == 1 && row == 2);
+    attempts++;
+    return eligible;
+}
+/* PRODUCTION */
+int main(void) {
+    assert(Map_MarkTerrainRepair(161, 1, 2, 2, true));
+    assert(!Map_MarkTerrainRepair(161, 1, 2, 2, true));
+    assert(attempts == 1 && !g_viewportDeferredTerrainPending);
+    assert(!g_viewportTerrainDamage[2] && g_viewportDirectDamage[2] == 2);
+    assert(Map_MarkTerrainRepair(161, 1, 2, 2, false));
+    assert(attempts == 2 && !g_viewportTerrainDamage[2] && g_viewportDirectDamage[2] == 2);
+    eligible = false;
+    assert(Map_MarkTerrainRepair(161, 1, 2, 2, false));
+    assert(!Map_MarkTerrainRepair(161, 1, 2, 2, true));
+    assert(attempts == 3 && g_viewportDeferredTerrainPending);
+    assert(g_viewportTerrainDamage[2] == 2);
+    g_viewportDirectTerrainOpen = false;
+    assert(!Map_MarkTerrainRepair(161, 1, 2, 2, false));
+    assert(Map_MarkTerrainRepair(162, 2, 2, 4, true));
+    assert(attempts == 3 && g_viewportTerrainDamage[2] == 6);
+    return 0;
+}
+""".replace("/* PRODUCTION */", production))
+
     def test_marking_rebasing_and_legacy_masks(self):
         source = (ROOT / "src/map.c").read_text()
         production = function((ROOT / "src/tile.c").read_text(), "Tile_AddTileDiff")

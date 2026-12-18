@@ -46,6 +46,10 @@ uint8 g_displayedViewport[512];                             /*!< Displayed part 
 #ifdef TOS
 uint16 g_viewportDamagePosition = 0xffff;
 uint32 g_viewportTerrainDamage[10];
+#if defined(ATARI_ST_ONLY) && defined(ATARI_EXPERIMENT_DIRECT_TERRAIN)
+uint32 g_viewportDirectDamage[10];
+bool g_viewportDeferredTerrainPending;
+#endif
 bool g_viewportNoHaloDamage;
 uint32 g_viewportCandidateDamage[13];
 uint32 g_viewportCandidateColumns[64];
@@ -74,12 +78,19 @@ void Map_ClearViewportCandidates(void)
 void Map_ClearViewportDamage(void)
 {
 	memset(g_viewportTerrainDamage, 0, sizeof(g_viewportTerrainDamage));
+#if defined(ATARI_ST_ONLY) && defined(ATARI_EXPERIMENT_DIRECT_TERRAIN)
+	memset(g_viewportDirectDamage, 0, sizeof(g_viewportDirectDamage));
+	g_viewportDeferredTerrainPending = false;
+#endif
 	Map_ClearViewportCandidates();
 }
 
 void Map_RebaseViewportDamage(uint16 packed)
 {
 	uint32 terrain[10];
+#if defined(ATARI_ST_ONLY) && defined(ATARI_EXPERIMENT_DIRECT_TERRAIN)
+	uint32 direct[10];
+#endif
 	uint32 candidates[13];
 	int16 dx, dy, y;
 
@@ -88,6 +99,13 @@ void Map_RebaseViewportDamage(uint16 packed)
 	for (y = 0; y < 10; y++) {
 		int16 source = y + dy;
 		uint32 row = source >= 0 && source < 10 ? g_viewportTerrainDamage[source] : 0;
+#if defined(ATARI_ST_ONLY) && defined(ATARI_EXPERIMENT_DIRECT_TERRAIN)
+		uint32 drawn = source >= 0 && source < 10 ? g_viewportDirectDamage[source] : 0;
+		if (dx <= -(int16)g_viewportColumns || dx >= (int16)g_viewportColumns) drawn = 0;
+		else if (dx >= 0) drawn >>= dx;
+		else drawn <<= -dx;
+		direct[y] = drawn & VIEWPORT_COLUMN_BITS;
+#endif
 
 		if (dx <= -(int16)g_viewportColumns || dx >= (int16)g_viewportColumns) row = 0;
 		else if (dx >= 0) row >>= dx;
@@ -104,6 +122,9 @@ void Map_RebaseViewportDamage(uint16 packed)
 		candidates[y] = row & ((VIEWPORT_COLUMN_BITS << 3) | 7);
 	}
 	memcpy(g_viewportTerrainDamage, terrain, sizeof(terrain));
+#if defined(ATARI_ST_ONLY) && defined(ATARI_EXPERIMENT_DIRECT_TERRAIN)
+	memcpy(g_viewportDirectDamage, direct, sizeof(direct));
+#endif
 	memcpy(g_viewportCandidateDamage, candidates, sizeof(candidates));
 	Map_UpdateViewportCandidateColumns(packed);
 	g_viewportDamagePosition = packed;
@@ -686,6 +707,10 @@ static bool Map_IsTileVisible(uint16 packed)
 	return x >= x2 && x < x2 + g_viewportColumns && y >= y2 && y < y2 + 10;
 }
 
+#if defined(ATARI_ST_ONLY) && defined(ATARI_EXPERIMENT_DIRECT_TERRAIN)
+enum { MAP_UPDATE_SPRITE_FOOTPRINT = 0x8000 };
+#endif
+
 /** Queue tile-rounded repair of a centered sprite in world coordinates. */
 void Map_UpdateSprite(uint16 spriteID, tile32 position, int16 offsetX, int16 offsetY, int flags, MapSpriteDamage damage)
 {
@@ -730,6 +755,9 @@ void Map_UpdateSprite(uint16 spriteID, tile32 position, int16 offsetX, int16 off
 	} else if (native && damage == MAP_SPRITE_DAMAGE_SMALL_EFFECT && width <= 16 && height <= 16) {
 		updateType = 4;
 	}
+#if defined(ATARI_ST_ONLY) && defined(ATARI_EXPERIMENT_DIRECT_TERRAIN)
+	updateType |= MAP_UPDATE_SPRITE_FOOTPRINT;
+#endif
 #else
 	VARIABLE_NOT_USED(damage);
 	VARIABLE_NOT_USED(flags);
@@ -784,6 +812,34 @@ bool Map_IsGroundVisibleUnderFog(uint16 packed)
  * @param type The type of update.
  * @param ignoreInvisible Wether to ignore tile visibility check.
  */
+#if defined(ATARI_ST_ONLY) && defined(ATARI_EXPERIMENT_DIRECT_TERRAIN)
+static inline bool Map_MarkTerrainRepair(uint16 packed, uint16 x, uint16 y, uint32 column, bool spriteFootprint)
+{
+	if (g_viewportDirectTerrainOpen) {
+		/* A footprint doesn't change tile pixels; a later map update might. */
+		if (spriteFootprint && (g_viewportDirectDamage[y] & column) != 0) return false;
+#ifdef ATARI_EXPERIMENT_UNGUARDED_TERRAIN
+		if (!spriteFootprint) GFX_RefreshDirectTerrainPixels(packed, x, y);
+		Video_Atari_QueueViewportTileUnchecked(g_gfxDirectTerrainPixels[y][x], x, y);
+		g_viewportDirectDamage[y] |= column;
+		return true;
+#else
+		if (GUI_Widget_Viewport_TryQueueTerrain(packed, x, y)) {
+			g_viewportDirectDamage[y] |= column;
+			return true;
+		}
+#endif
+	}
+#ifdef ATARI_EXPERIMENT_UNGUARDED_TERRAIN
+	if (!spriteFootprint) GFX_InvalidateDirectTerrainPixels();
+#endif
+	if ((g_viewportTerrainDamage[y] & column) != 0) return false;
+	g_viewportTerrainDamage[y] |= column;
+	g_viewportDeferredTerrainPending = true;
+	return true;
+}
+#endif
+
 void Map_Update(uint16 packed, uint16 type, bool ignoreInvisible)
 {
 	static const int16 offsets[9] = {
@@ -799,6 +855,11 @@ void Map_Update(uint16 packed, uint16 type, bool ignoreInvisible)
 	};
 
 	if (!ignoreInvisible && !Map_IsTileVisible(packed)) return;
+
+#if defined(ATARI_ST_ONLY) && defined(ATARI_EXPERIMENT_DIRECT_TERRAIN)
+	bool spriteFootprint = (type & MAP_UPDATE_SPRITE_FOOTPRINT) != 0;
+	type &= ~MAP_UPDATE_SPRITE_FOOTPRINT;
+#endif
 
 #ifdef TOS
 	if (Video_Atari_CursorDirect()) {
@@ -819,8 +880,12 @@ void Map_Update(uint16 packed, uint16 type, bool ignoreInvisible)
 				if (column != 0) {
 					uint32 columns;
 
+#if defined(ATARI_ST_ONLY) && defined(ATARI_EXPERIMENT_DIRECT_TERRAIN)
+					if (!Map_MarkTerrainRepair(packed, x, y, column, spriteFootprint)) return;
+#else
 					if ((g_viewportTerrainDamage[y] & column) != 0) return;
 					g_viewportTerrainDamage[y] |= column;
+#endif
 					columns = (uint32)column * 7;
 					g_viewportCandidateDamage[y] |= columns;
 					g_viewportCandidateDamage[y + 1] |= columns;
@@ -841,8 +906,12 @@ void Map_Update(uint16 packed, uint16 type, bool ignoreInvisible)
 
 			case 4:
 			case 5:
+#if defined(ATARI_ST_ONLY) && defined(ATARI_EXPERIMENT_DIRECT_TERRAIN)
+				if (column == 0 || !Map_MarkTerrainRepair(packed, x, y, column, spriteFootprint)) return;
+#else
 				if (column == 0 || (g_viewportTerrainDamage[y] & column) != 0) return;
 				g_viewportTerrainDamage[y] |= column;
+#endif
 				if (type == 4) {
 					g_viewportCandidateDamage[y + 1] |= (uint32)column << 1;
 					g_viewportNoHaloDamage = true;

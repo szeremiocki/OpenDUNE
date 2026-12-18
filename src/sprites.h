@@ -83,6 +83,7 @@ extern void Sprites_Uninit(void);
 extern uint8 Sprite_GetWidth(uint8 *sprite);
 extern uint8 Sprite_GetHeight(uint8 *sprite);
 #ifdef ATARI_ST_ONLY
+extern const uint8 *Sprites_GetCursorRecord(uint16 id);
 extern const uint8 *Sprites_GetCreditsArt(void);
 extern bool Sprites_LoadMentat(uint8 houseID);
 extern void Sprites_UnloadMentat(void);

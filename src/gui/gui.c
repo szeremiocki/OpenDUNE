@@ -1996,6 +1996,9 @@ enum {
 typedef struct ViewportPlanarImage {
 	uint16 width, height;
 	GUI_SpriteBounds bounds;
+#if defined(ATARI_ST_ONLY) && defined(ATARI_EXPERIMENT_SPRITE_COLUMNS)
+	uint8 firstColumn, endColumn, strideColumns;
+#endif
 	const uint16 *pixels, *masks;
 	const Video_Atari_SpriteBlitGeometry *blitGeometry;
 	union {
@@ -2004,6 +2007,15 @@ typedef struct ViewportPlanarImage {
 	};
 	void (*submit)(const struct ViewportPlanarImage *, int16, int16, int16, int16, int16, int16);
 } ViewportPlanarImage;
+
+#if defined(ATARI_ST_ONLY) && defined(ATARI_EXPERIMENT_SPRITE_COLUMNS)
+static void GUI_ViewportSetImageColumns(ViewportPlanarImage *image)
+{
+	image->firstColumn = image->bounds.left >> 4;
+	image->endColumn = (image->bounds.right + 15) >> 4;
+	image->strideColumns = image->width >> 4;
+}
+#endif
 
 static void GUI_ViewportSubmitBlitterSprite(const ViewportPlanarImage *, int16, int16,
     int16, int16, int16, int16);
@@ -2219,6 +2231,24 @@ void GCC_OPTIMIZE_SIZE GUI_InitViewportSpriteMasks(void)
 #endif
 		entry->rows = next;
 		stride = (entry->width + 15) >> 4;
+#ifdef ATARI_ST_ONLY
+		if (record != NULL) {
+			const uint8 *crop = AtariBattleSprites_CropRect(record);
+			GUI_SpriteBounds *bounds = g_viewportSpriteBounds[id];
+			if (crop[2] != 0) {
+				bounds[0] = (GUI_SpriteBounds){crop[0], crop[1], crop[2], crop[3]};
+				bounds[DRAWSPRITE_FLAG_RTL] = (GUI_SpriteBounds){
+				    entry->width - crop[2], crop[1], entry->width - crop[0], crop[3]};
+				for (mirror = 0; mirror < 2; mirror++) {
+					bounds[mirror | DRAWSPRITE_FLAG_BOTTOMUP] = (GUI_SpriteBounds){
+					    bounds[mirror].left, entry->height - crop[3],
+					    bounds[mirror].right, entry->height - crop[1]};
+				}
+			}
+			next += 2 * stride * entry->height;
+			continue;
+		}
+#endif
 		for (mirror = 0; mirror < 2; mirror++) {
 			GUI_SpriteBounds *bounds = &g_viewportSpriteBounds[id][mirror];
 			GUI_SpriteBounds *flipped = &g_viewportSpriteBounds[id][mirror | DRAWSPRITE_FLAG_BOTTOMUP];
@@ -2226,27 +2256,17 @@ void GCC_OPTIMIZE_SIZE GUI_InitViewportSpriteMasks(void)
 			bounds->left = entry->width;
 			bounds->top = entry->height;
 			bounds->right = bounds->bottom = 0;
-#ifdef ATARI_ST_ONLY
-			if (record == NULL) {
-#endif
 			memset(pixels, 0, sizeof(pixels));
 			/* Remap every drawn pixel to 1: a real colour-0 pixel must not
 			 * become a transparency hole after house/highlight remapping. */
 			GUI_DrawSpriteMask(pixels, entry->width, entry->height, sprite, 0, 0,
 			                   DRAWSPRITE_FLAG_REMAP | (mirror ? DRAWSPRITE_FLAG_RTL : 0), opaque, 1);
 			memset(next, 0, (size_t)stride * entry->height * sizeof(*next));
-#ifdef ATARI_ST_ONLY
-			}
-#endif
 			for (line = 0; line < entry->height; line++) {
 				for (x = 0; x < entry->width; x++) {
 					uint16 *word = &next[line * stride + (x >> 4)];
 					uint16 bit = 0x8000u >> (x & 15);
-#ifdef ATARI_ST_ONLY
-					if (record != NULL ? (*word & bit) != 0 : pixels[line * entry->width + x] != 0) {
-#else
 					if (pixels[line * entry->width + x] != 0) {
-#endif
 						*word |= bit;
 						bounds->left = min(bounds->left, x);
 						bounds->top = min(bounds->top, line);
@@ -2591,6 +2611,9 @@ static void GCC_OPTIMIZE_SIZE GUI_InitViewportCpuResidents(bool bulletsOnly, boo
 						image->bounds.left += phase;
 						image->bounds.right += phase;
 					}
+#if defined(ATARI_ST_ONLY) && defined(ATARI_EXPERIMENT_SPRITE_COLUMNS)
+					GUI_ViewportSetImageColumns(image);
+#endif
 				}
 			}
 		}
@@ -2873,6 +2896,9 @@ static void GUI_ViewportSetPlanarImage(ViewportPlanarSprite *entry)
 	image->blitCode = &entry->blitCode;
 	image->submit = Video_Atari_ViewportBlitter() ?
 	    GUI_ViewportSubmitBlitterSprite : GUI_ViewportSubmitCpuSprite;
+#if defined(ATARI_ST_ONLY) && defined(ATARI_EXPERIMENT_SPRITE_COLUMNS)
+	if (image->submit == GUI_ViewportSubmitCpuSprite) GUI_ViewportSetImageColumns(image);
+#endif
 }
 
 static void GUI_ViewportSubmitBlitterSprite(const ViewportPlanarImage *entry, int16 left, int16 top,
@@ -2922,23 +2948,59 @@ static void GUI_ViewportSubmitVisible(const ViewportPlanarImage *entry, int16 le
 		entry->submit(entry, left, top, x, max(y, VIEWPORT_RADAR_Y), VIEWPORT_RADAR_X, bottom);
 }
 
-static void GUI_ViewportPlanarSpriteRepair(const ViewportPlanarImage *entry,
-                                         int16 left, int16 top, const uint32 damage[10])
+#if defined(ATARI_ST_ONLY) && defined(ATARI_EXPERIMENT_SPRITE_COLUMNS)
+static void GUI_ViewportSubmitCpuColumns(const ViewportPlanarImage *entry, int16 origin, int16 top,
+    uint16 first, uint16 end, uint16 y, uint16 bottom)
 {
-	int16 boundsLeft = left + entry->bounds.left;
-	int16 boundsTop = top + entry->bounds.top;
-	int16 start = max(0, boundsLeft), right = min(VIEWPORT_PIXEL_WIDTH, left + entry->bounds.right);
-	int16 firstLine = max(40, boundsTop), bottom = min(200, top + entry->bounds.bottom);
+	if (VIEWPORT_WIDE && end > VIEWPORT_RADAR_X / 16 && bottom > VIEWPORT_RADAR_Y) {
+		if (y < VIEWPORT_RADAR_Y)
+			GUI_ViewportSubmitCpuColumns(entry, origin, top, first, end, y, VIEWPORT_RADAR_Y);
+		y = max(y, VIEWPORT_RADAR_Y);
+		end = VIEWPORT_RADAR_X / 16;
+		if (first >= end) return;
+	}
+	uint16 offset = (y - top) * entry->strideColumns + (first - origin);
+	Video_Atari_PresentCpuSpriteColumns(entry->pixels + offset * 4, entry->masks + offset,
+	    end - first, bottom - y, first, y, entry->strideColumns);
+}
+
+#endif
+
+static void GUI_ViewportPlanarSpriteRepair(const ViewportPlanarImage *entry,
+                                         int16 left, int16 top, const uint32 damage[10]
+#if defined(ATARI_ST_ONLY) && defined(ATARI_EXPERIMENT_SPRITE_COLUMNS)
+                                         , bool nativeColumns
+#endif
+                                         )
+{
+	int16 start = 0, right = 0;
+	int16 firstLine = max(40, top + entry->bounds.top), bottom = min(200, top + entry->bounds.bottom);
 	uint16 first, end, firstRow, endRow, row;
 	uint32 rows[10], columns;
 
-	if (start >= right || firstLine >= bottom) return;
-	first = start >> 4;
-	end = (right + 15) >> 4;
+	if (firstLine >= bottom) return;
+#if defined(ATARI_ST_ONLY) && defined(ATARI_EXPERIMENT_SPRITE_COLUMNS)
+	if (nativeColumns) {
+		int16 firstColumn = max(0, left + entry->firstColumn);
+		int16 endColumn = min(g_viewportColumns, left + entry->endColumn);
+		if (firstColumn >= endColumn) return;
+		first = firstColumn;
+		end = endColumn;
+	} else
+#endif
+	{
+		start = max(0, left + entry->bounds.left);
+		right = min(VIEWPORT_PIXEL_WIDTH, left + entry->bounds.right);
+		if (start >= right) return;
+		first = start >> 4;
+		end = (right + 15) >> 4;
+	}
 	firstRow = (firstLine - 40) >> 4;
 	endRow = (bottom - 40 + 15) >> 4;
 	columns = VIEWPORT_COLUMNS_BETWEEN(first, end);
-	for (row = firstRow; row < endRow; row++) rows[row] = damage[row] & columns;
+	for (row = firstRow; row < endRow; row++) {
+		rows[row] = damage[row] & columns;
+	}
 	for (row = firstRow; row < endRow; row++) {
 		uint32 pending = rows[row] >> first;
 		uint16 col = first;
@@ -2957,6 +3019,12 @@ static void GUI_ViewportPlanarSpriteRepair(const ViewportPlanarImage *entry,
 				rows[next] &= ~mask;
 			y = max(firstLine, 40 + (row << 4));
 			endY = min(bottom, 40 + (next << 4));
+#if defined(ATARI_ST_ONLY) && defined(ATARI_EXPERIMENT_SPRITE_COLUMNS)
+			if (nativeColumns) {
+				GUI_ViewportSubmitCpuColumns(entry, left, top, run, col, y, endY);
+				continue;
+			}
+#endif
 			x = run << 4;
 			endX = col << 4;
 #ifndef ATARI_ST_ONLY
@@ -2976,6 +3044,28 @@ static void GUI_ViewportPlanarSpriteRepair(const ViewportPlanarImage *entry,
 static void GUI_ViewportPresentPlanarSprite(const ViewportPlanarImage *entry,
                                           int16 left, int16 top, uint16 highlight)
 {
+#if defined(ATARI_ST_ONLY) && defined(ATARI_EXPERIMENT_SPRITE_COLUMNS)
+	if (entry->submit == GUI_ViewportSubmitCpuSprite && !Video_Atari_Mono()) {
+		int16 origin = left / 16;
+		int16 first = max(0, origin + entry->firstColumn);
+		int16 end = min(g_viewportColumns, origin + entry->endColumn);
+		int16 y = max(40, top + entry->bounds.top);
+		int16 bottom = min(200, top + entry->bounds.bottom);
+		const uint32 *repair;
+
+		assert((left & 15) == 0);
+		if (entry->bounds.left == entry->bounds.right || first >= end || y >= bottom ||
+		    !GUI_Widget_Viewport_ShouldDrawSpriteColumns(first, end, y, bottom)) return;
+		repair = GUI_Widget_Viewport_SpriteRepairMask();
+		Video_Atari_SetSpriteHighlight(highlight);
+		if (repair != NULL) GUI_ViewportPlanarSpriteRepair(entry, origin, top, repair, true);
+		else {
+			GUI_ViewportSubmitCpuColumns(entry, origin, top, first, end, y, bottom);
+		}
+		Video_Atari_SetSpriteHighlight(0);
+		return;
+	}
+#endif
 	int16 boundsLeft = left + entry->bounds.left, boundsTop = top + entry->bounds.top;
 	int16 boundsRight = left + entry->bounds.right, boundsBottom = top + entry->bounds.bottom;
 	int16 firstRow = max(40, boundsTop), bottom = min(200, boundsBottom);
@@ -2987,7 +3077,11 @@ static void GUI_ViewportPresentPlanarSprite(const ViewportPlanarImage *entry,
 	repair = GUI_Widget_Viewport_SpriteRepairMask();
 	Video_Atari_SetSpriteHighlight(highlight);
 	if (repair != NULL) {
-		GUI_ViewportPlanarSpriteRepair(entry, left, top, repair);
+		GUI_ViewportPlanarSpriteRepair(entry, left, top, repair
+#if defined(ATARI_ST_ONLY) && defined(ATARI_EXPERIMENT_SPRITE_COLUMNS)
+		    , false
+#endif
+		    );
 	} else if (start < right && firstRow < bottom) {
 #ifndef ATARI_ST_ONLY
 		GUI_Widget_Viewport_RepairTiles(start & ~15, firstRow, (right + 15) & ~15, bottom);
@@ -9236,11 +9330,18 @@ void GUI_DrawScreen(Screen screenID)
 #ifdef TOS
 	if (nativeViewport) Map_SetViewportDamagePosition(g_minimapPosition);
 #endif
+#if defined(ATARI_ST_ONLY) && defined(ATARI_EXPERIMENT_DIRECT_TERRAIN)
+	if (nativeViewport) GUI_Widget_Viewport_BeginDirectTerrain();
+#endif
 	Explosion_Tick();
 	Animation_Tick();
 	Unit_Sort();
 
 	viewportMoved = g_viewportPosition != g_minimapPosition;
+#if defined(ATARI_ST_ONLY) && defined(ATARI_EXPERIMENT_DIRECT_TERRAIN)
+	GUI_Widget_Viewport_EndDirectTerrain(nativeViewport && !viewportMoved &&
+	    !g_viewport_forceRedraw && GFX_Screen_IsActive(SCREEN_0));
+#endif
 	if (!g_viewport_forceRedraw && viewportMoved) {
 		uint16 viewportX = Tile_GetPackedX(g_viewportPosition);
 		uint16 viewportY = Tile_GetPackedY(g_viewportPosition);

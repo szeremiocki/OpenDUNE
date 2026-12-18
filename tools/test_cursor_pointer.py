@@ -99,7 +99,8 @@ int main(void) {
             *(function(read("video/atari_shapes.c"), name) for name in (
                 "AtariUI_ShpRecord", "AtariUI_WriteRecord", "AtariUI_ReadShp",
                 "AtariUI_InstallButtons", "AtariUI_Install")),
-            function(read("sprites.c"), "Sprites_LoadCursorBank"),
+            *(function(read("sprites.c"), name) for name in (
+                "Sprites_GetCursorRecord", "Sprites_PrepareSelectionMarker", "Sprites_LoadCursorBank")),
             function(read("sprites.c"), "Sprites_LoadStrategicPieces"),
             function(read("sprites.c"), "Sprites_GetStrategicPiece"),
             function(read("sprites.c"), "Sprites_UnloadStrategicPieces"),
@@ -124,6 +125,7 @@ enum { SPRITE_DECODE_BUFFER_SIZE = 20000, CURSOR_PHASES = 16, FILE_INVALID = 255
 typedef uint8 AtariAsset;
 static FILE *input;
 static uint8 *s_cursorBank, *s_regionSprites, **g_sprites;
+static uint8 s_selectionMarker[10 + 2 * ATARI_CURSOR_EDGE * ATARI_CURSOR_EDGE];
 #define SCREEN_HEIGHT 200
 static uint16 s_spritesCount, *s_curPhases, s_curCachedIndex;
 static uint16 s_curIconPaletteGeneration, s_paletteGeneration;
@@ -173,9 +175,20 @@ static CursorIcon s_curActiveIcon;
 int main(void) {
     assert(AtariCursor_Install() && Sprites_LoadCursorBank());
     assert(s_spritesCount == ATARI_CURSOR_COUNT);
+    uint32 mouseSize;
+    uint8 *mouse = AtariUI_ReadShp("MOUSE.SHP", &mouseSize);
+    const uint8 *original = AtariUI_ShpRecord(mouse, mouseSize, ATARI_CURSOR_COUNT, 6);
+    uint8 expectedMarker[16 * 16] = {0}, actualMarker[16 * 16] = {0};
+    uint8 *decoded = malloc(SPRITE_DECODE_BUFFER_SIZE);
+    assert(original && decoded);
+    assert(AtariShapes_Decode(original, READ_LE_UINT16(original + 6), 16, 16, expectedMarker, NULL, decoded));
+    assert(AtariShapes_Decode(g_sprites[6], READ_LE_UINT16(g_sprites[6] + 6), 16, 16, actualMarker, NULL, decoded));
+    assert(!memcmp(expectedMarker, actualMarker, sizeof(actualMarker)));
+    free(decoded);
+    free(mouse);
     uint16 maxCells = 0;
     for (unsigned i = 0; i < s_spritesCount; i++) {
-        const uint8 *r = g_sprites[i];
+        const uint8 *r = Sprites_GetCursorRecord(i);
         uint16 cells = r[1] * (15 + r[0]);
         if (cells > maxCells) maxCells = cells;
     }
@@ -186,7 +199,7 @@ int main(void) {
         s_paletteGeneration++;
         for (unsigned n = 0; n < 256; n++) s_palette4BitMap[n] = (n + mode) & 15;
         for (unsigned i = 0; i < s_spritesCount; i++) {
-            const uint8 *r = g_sprites[i];
+            const uint8 *r = Sprites_GetCursorRecord(i);
             Video_Atari_CursorBuildActive(i);
             assert(s_curCachedIndex == i && s_curIconPaletteGeneration == s_paletteGeneration);
             for (unsigned p = 0; p < CURSOR_PHASES; p++) {

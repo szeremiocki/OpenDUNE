@@ -1336,12 +1336,18 @@ static void GameLoop_Main(void)
 
 			GUI_DrawCredits(g_playerHouseID, 0);
 
+#if defined(ATARI_ST_ONLY) && defined(ATARI_EXPERIMENT_DIRECT_TERRAIN)
+			GUI_Widget_Viewport_BeginDirectTerrain();
+#endif
 			GameLoop_Team();
 			GameLoop_Unit();
 			GameLoop_Structure();
 			GameLoop_House();
 
 			GUI_DrawScreen(SCREEN_0);
+#if defined(ATARI_ST_ONLY) && defined(ATARI_EXPERIMENT_DIRECT_TERRAIN)
+			GUI_Widget_Viewport_EndDirectTerrain(false);
+#endif
 		}
 
 		GUI_DisplayText(NULL, 0);

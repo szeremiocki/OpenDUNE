@@ -257,10 +257,18 @@ static bool __attribute__((noinline)) GUI_Widget_Viewport_PrepareRows(void)
 {
 	uint16 y;
 	bool updateDisplay = false;
+#if defined(ATARI_ST_ONLY) && defined(ATARI_EXPERIMENT_DIRECT_TERRAIN)
+	bool deferred = g_viewportDeferredTerrainPending;
+#endif
 
 	for (y = 0; y < 10; y++) {
 		uint32 viewport = (g_viewportCandidateDamage[y + 1] >> 1) & VIEWPORT_COLUMN_BITS;
+#if defined(ATARI_ST_ONLY) && defined(ATARI_EXPERIMENT_DIRECT_TERRAIN)
+		uint32 terrain = g_viewportDirectDamage[y];
+		if (deferred) terrain |= g_viewportTerrainDamage[y];
+#else
 		uint32 terrain = g_viewportTerrainDamage[y];
+#endif
 
 		if ((viewport | terrain) == 0) continue;
 		updateDisplay = true;
@@ -275,8 +283,40 @@ static void GUI_Widget_Viewport_BeginSpriteDamage(bool active)
 	s_viewportSpriteNeedsRedraw = true;
 	if (!active) return;
 	/* RepairTiles consumes pending rows; preserve the original sprite damage. */
+#if defined(ATARI_ST_ONLY) && defined(ATARI_EXPERIMENT_DIRECT_TERRAIN)
+	memcpy(s_viewportSpriteDamage, g_viewportDirectDamage, sizeof(s_viewportSpriteDamage));
+	if (g_viewportDeferredTerrainPending) {
+		for (uint16 y = 0; y < 10; y++) s_viewportSpriteDamage[y] |= g_viewportTerrainDamage[y];
+	}
+#else
 	memcpy(s_viewportSpriteDamage, g_viewportTerrainDamage, sizeof(s_viewportSpriteDamage));
+#endif
 }
+
+#if defined(ATARI_ST_ONLY) && defined(ATARI_EXPERIMENT_SPRITE_COLUMNS)
+static bool GUI_Widget_Viewport_SpriteDamageColumns(uint16 first, uint16 end, uint16 top, uint16 bottom, bool redraw)
+{
+	uint16 row, endRow = (bottom - 40 + 15) >> 4;
+	uint32 columns = VIEWPORT_COLUMNS_BETWEEN(first, end);
+
+	for (row = (top - 40) >> 4; row < endRow; row++) {
+		if (redraw) s_viewportSpriteDamage[row] |= columns;
+		else if ((s_viewportSpriteDamage[row] & columns) != 0) return true;
+	}
+	return redraw;
+}
+
+bool GUI_Widget_Viewport_ShouldDrawSpriteColumns(uint16 first, uint16 end, uint16 top, uint16 bottom)
+{
+	bool draw = !s_viewportSpriteFilterActive ||
+	    GUI_Widget_Viewport_SpriteDamageColumns(first, end, top, bottom, s_viewportSpriteNeedsRedraw);
+#ifdef VIEWPORT_DEBUG_DAMAGE
+	if (draw && (!s_viewportSpriteFilterActive || s_viewportSpriteNeedsRedraw))
+		GUI_Widget_Viewport_DebugRect(first << 4, top, end << 4, bottom);
+#endif
+	return draw;
+}
+#endif
 
 static bool GUI_Widget_Viewport_SpriteDamageRect(int16 left, int16 top, int16 right, int16 bottom, bool redraw)
 {
@@ -516,6 +556,52 @@ static bool GUI_Widget_Viewport_RippleRows(uint16 col, uint16 row, VideoAtariTer
 	}
 	return any;
 }
+
+#if defined(ATARI_ST_ONLY) && defined(ATARI_EXPERIMENT_DIRECT_TERRAIN)
+bool g_viewportDirectTerrainOpen;
+#endif
+
+
+#if defined(ATARI_ST_ONLY) && defined(ATARI_EXPERIMENT_DIRECT_TERRAIN)
+void GUI_Widget_Viewport_BeginDirectTerrain(void)
+{
+#ifdef ATARI_EXPERIMENT_UNGUARDED_TERRAIN
+	if (g_videoDisplayListActive || !s_viewportWasPlanar || g_viewport_forceRedraw) return;
+#else
+	if (g_videoDisplayListActive || !s_viewportWasPlanar || g_viewport_forceRedraw ||
+	    g_viewportPosition != g_minimapPosition || VIEWPORT_WIDE ||
+	    !GFX_Screen_IsActive(SCREEN_0) || !Video_Atari_CursorDirect() ||
+	    Video_Atari_Mono() || !GFX_PlanarTilesReady()) return;
+#endif
+
+	Map_SetViewportDamagePosition(g_minimapPosition);
+#ifdef ATARI_EXPERIMENT_UNGUARDED_TERRAIN
+	GFX_PrimeDirectTerrainPixels(g_minimapPosition);
+#endif
+	Video_Atari_DisplayListBegin();
+	g_viewportDirectTerrainOpen = true;
+}
+
+void GUI_Widget_Viewport_EndDirectTerrain(bool keepList)
+{
+	if (!g_viewportDirectTerrainOpen) return;
+	g_viewportDirectTerrainOpen = false;
+	if (!keepList) Video_Atari_DisplayListEnd();
+}
+
+#ifndef ATARI_EXPERIMENT_UNGUARDED_TERRAIN
+bool GUI_Widget_Viewport_TryQueueTerrain(uint16 packed, uint16 col, uint16 row)
+{
+	VideoAtariTerrainRipple ripple;
+
+	if (!g_videoDisplayListActive || g_viewportPosition != g_minimapPosition || g_viewport_forceRedraw ||
+	    !GFX_Screen_IsActive(SCREEN_0) || !GFX_PlanarTilesReady() ||
+	    s_viewportSelectionTiles[row][col] != 0 ||
+	    (s_viewportRippleCount != 0 && GUI_Widget_Viewport_RippleRows(col, row, &ripple))) return false;
+	return GFX_TryQueueTerrainTile(packed, col, row);
+}
+#endif
+#endif
 
 #ifdef ATARI_ST_ONLY
 static __attribute__((noinline))
@@ -1597,6 +1683,9 @@ void GUI_Widget_Viewport_Draw(bool forceRedraw, bool hasScrolled, GFX_ViewportSc
 #ifdef TOS
 		if (planarViewport) {
 			if (forceRedraw) {
+#if defined(ATARI_ST_ONLY) && defined(ATARI_EXPERIMENT_DIRECT_TERRAIN) && defined(ATARI_EXPERIMENT_UNGUARDED_TERRAIN)
+				GFX_InvalidateDirectTerrainPixels();
+#endif
 				for (y = 0; y < 10; y++) {
 					g_viewportTerrainDamage[y] = VIEWPORT_COLUMN_BITS;
 					g_viewportCandidateDamage[y + 1] |= VIEWPORT_COLUMN_BITS << 1;
@@ -1660,12 +1749,23 @@ void GUI_Widget_Viewport_Draw(bool forceRedraw, bool hasScrolled, GFX_ViewportSc
 	#ifdef VIEWPORT_DEBUG_DAMAGE
 	GUI_Widget_Viewport_DebugBegin(planarViewport);
 	#endif
-	if (planarViewport) Video_Atari_DisplayListBegin();
+	if (planarViewport
+#if defined(ATARI_ST_ONLY) && defined(ATARI_EXPERIMENT_DIRECT_TERRAIN)
+	    && !g_videoDisplayListActive
+#endif
+	   ) Video_Atari_DisplayListBegin();
 	GUI_Widget_Viewport_BeginSpriteDamage(planarViewport && !forceRedraw && !hasScrolled);
 #ifdef ATARI_ST_ONLY
 	/* Snapshot sprite damage before the terrain pass consumes it. */
+#if defined(ATARI_EXPERIMENT_DIRECT_TERRAIN)
+	if (planarViewport && (forceRedraw || g_viewportDeferredTerrainPending)) {
+		GUI_Widget_Viewport_RepairTiles();
+		g_viewportDeferredTerrainPending = false;
+	}
+#else
 	if (planarViewport && updateDisplay)
 		GUI_Widget_Viewport_RepairTiles();
+#endif
 #endif
 #endif
 
@@ -1874,7 +1974,8 @@ void GUI_Widget_Viewport_Draw(bool forceRedraw, bool hasScrolled, GFX_ViewportSc
 	s_viewportRepairActive = false;
 #endif
 	/* draw air units */
-	if (g_dirtyAirUnitCount != 0 || forceRedraw || updateDisplay) {
+	if (g_dirtyAirUnitCount != 0 || forceRedraw || updateDisplay
+	   ) {
 #ifdef TOS
 		/* Air slots are 0-15: walk them directly, highest first, so that
 		 * missiles and bullets (12-15) are drawn below aircraft (0-10). */
@@ -1979,6 +2080,9 @@ void GUI_Widget_Viewport_Draw(bool forceRedraw, bool hasScrolled, GFX_ViewportSc
 			GUI_DrawText_Planar(g_viewportMessageText, 112, 139, 15, 0, 0x132);
 		}
 		Video_Atari_DisplayListEnd();
+#if defined(ATARI_ST_ONLY) && defined(ATARI_EXPERIMENT_DIRECT_TERRAIN)
+		memset(g_viewportDirectDamage, 0, sizeof(g_viewportDirectDamage));
+#endif
 	}
 #endif
 	if (updateDisplay) {

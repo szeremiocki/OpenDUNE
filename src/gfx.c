@@ -448,6 +448,66 @@ void GFX_DrawPlanarViewportFog(uint16 col, uint16 row)
 	    s_viewportFogPixels);
 }
 
+#if defined(ATARI_ST_ONLY) && defined(ATARI_EXPERIMENT_DIRECT_TERRAIN)
+#ifdef ATARI_EXPERIMENT_UNGUARDED_TERRAIN
+static const uint16 *GFX_ResolveDirectTerrainPixels(uint16 packed)
+#else
+bool GFX_TryQueueTerrainTile(uint16 packed, uint16 col, uint16 row)
+#endif
+{
+	const Tile *t = &g_map[packed];
+	uint16 overlay = g_debugScenario ? 0 : t->overlayTileID;
+	const uint16 *pixels;
+
+	if (overlay == 0) {
+		uint16 index = GFX_GetPlanarTile(t->groundTileID, t->houseID);
+#ifndef ATARI_EXPERIMENT_UNGUARDED_TERRAIN
+		if (s_planarTileReady[index] != PLANAR_TILE_OPAQUE) return false;
+#endif
+		pixels = s_planarTiles + (uint32)index * 64;
+	} else if (overlay == g_veiledTileID || overlay == g_iconMap[g_iconMap[ICM_ICONGROUP_FOG_OF_WAR] + 15]) {
+		GFX_PreparePlanarFogTile();
+		pixels = s_viewportFogPixels;
+	} else {
+		uint16 slot = GFX_PlanarCompositeSlot(t->groundTileID, overlay, t->houseID, packed);
+#ifndef ATARI_EXPERIMENT_UNGUARDED_TERRAIN
+		if (s_planarCompositeReady[slot] != PLANAR_TILE_OPAQUE) return false;
+#endif
+		pixels = s_planarComposites[slot];
+	}
+#ifdef ATARI_EXPERIMENT_UNGUARDED_TERRAIN
+	return pixels;
+#else
+	Video_Atari_DisplayListCheck(VIDEO_ATARI_DISPLAY_TILE_ROW_BYTES / VIEWPORT_MAX_COLUMNS);
+	return Video_Atari_QueueViewportTile(pixels, col, row);
+#endif
+}
+
+#ifdef ATARI_EXPERIMENT_UNGUARDED_TERRAIN
+const uint16 *g_gfxDirectTerrainPixels[GFX_DIRECT_TERRAIN_ROWS][GFX_DIRECT_TERRAIN_COLUMNS];
+static uint16 s_directTerrainOrigin = 0xffff;
+
+void GFX_PrimeDirectTerrainPixels(uint16 origin)
+{
+	if (s_directTerrainOrigin == origin) return;
+	for (uint16 y = 0; y < GFX_DIRECT_TERRAIN_ROWS; y++)
+		for (uint16 x = 0; x < GFX_DIRECT_TERRAIN_COLUMNS; x++)
+			GFX_RefreshDirectTerrainPixels(origin + (y << 6) + x, x, y);
+	s_directTerrainOrigin = origin;
+}
+
+void GFX_RefreshDirectTerrainPixels(uint16 packed, uint16 col, uint16 row)
+{
+	g_gfxDirectTerrainPixels[row][col] = GFX_ResolveDirectTerrainPixels(packed);
+}
+
+void GFX_InvalidateDirectTerrainPixels(void)
+{
+	s_directTerrainOrigin = 0xffff;
+}
+#endif
+#endif
+
 void GFX_DrawPlanarViewportTile(uint16 tileID, uint16 overlayID, uint16 col, uint16 row, uint8 houseID, uint16 packed, const VideoAtariTerrainRipple *ripple)
 {
 	uint16 index, slot;

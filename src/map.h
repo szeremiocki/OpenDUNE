@@ -92,6 +92,10 @@ extern uint8 g_displayedViewport[512];
 #ifdef TOS
 extern uint16 g_viewportDamagePosition;
 extern uint32 g_viewportTerrainDamage[10];
+#if defined(ATARI_ST_ONLY) && defined(ATARI_EXPERIMENT_DIRECT_TERRAIN)
+extern uint32 g_viewportDirectDamage[10];
+extern bool g_viewportDeferredTerrainPending;
+#endif
 extern bool g_viewportNoHaloDamage;
 /* Candidate centres include Map_IsPositionInViewport()'s offscreen border. */
 extern uint32 g_viewportCandidateDamage[13];

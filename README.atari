@@ -983,9 +983,10 @@ it expands native words and handles flips in memory, without loading source
 SHPs or reading disk on sprite cache misses. The final composite cache and
 specialized resident draw paths remain in place.
 
-The USB3 format stores record and variant offsets calculated by INSTALL,
-and separates byte run markers from word-aligned literals. Variants that
-match the base image exactly share it. Rerun the matching INSTALL to
+The USB4 format adds installer-computed crop rectangles and omits the
+transparent outer columns and rows from the prepared streams. Decoding
+restores the original canvas and anchor. The format retains record and
+variant offsets and word-aligned literals. Rerun the matching INSTALL to
 regenerate older colour and mono banks before running the game.
 
 The ST/STE-only intro leaves the SHP banks and gameplay scripts unloaded.
